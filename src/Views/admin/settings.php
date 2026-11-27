@@ -1,0 +1,142 @@
+<?php
+declare(strict_types=1);
+
+use LeadOps\Core\Clock;
+use LeadOps\Security\CsrfGuard;
+use LeadOps\Security\Sanitizer;
+
+$e = static fn (?string $v): string => Sanitizer::e($v);
+$csrf = CsrfGuard::token();
+?>
+<div class="page-header">
+    <div>
+        <h1>System Settings &amp; Webhook API Keys</h1>
+        <p>Configure encrypted Vozon telephony credentials and issue scoped API keys for lead ingestion.</p>
+    </div>
+</div>
+
+<?php if ($newPlainApiKey !== ''): ?>
+    <div class="alert alert-success" role="status">
+        <div>
+            <strong>Copy your new API Key now (shown once only):</strong>
+            <div class="secret-reveal mt-12"><?= $e($newPlainApiKey) ?></div>
+        </div>
+    </div>
+<?php endif; ?>
+
+<div class="grid-2">
+    <section class="software-card">
+        <div class="card-header-clean">
+            <h2 class="card-title-clean">Vozon AI Configuration (AES-256-GCM Encrypted)</h2>
+            <button type="button" id="btnTestVozon" class="btn btn-secondary btn-sm">Test Connection</button>
+        </div>
+        <p id="testVozonResult" class="text-muted mb-12">Active API Key: <span class="mono"><?= $e($maskedVozonKey) ?></span> · Webhook Secret: <span class="mono"><?= $e($maskedWebhookSecret) ?></span></p>
+        <?php if (!$cryptoReady): ?>
+            <div class="alert alert-danger">Set <code>APP_KEY</code> in <code>.env</code> to enable encrypted credential updates.</div>
+        <?php endif; ?>
+        <form method="POST" action="/settings/vozon">
+            <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+            <div class="field">
+                <label for="sVozonKey">New Vozon API Key (leave blank to keep current)</label>
+                <input id="sVozonKey" name="vozon_api_key" type="password" class="form-control" autocomplete="off">
+            </div>
+            <div class="field">
+                <label for="sWebhookSecret">New Vozon Webhook Secret (HMAC-SHA256)</label>
+                <input id="sWebhookSecret" name="vozon_webhook_secret" type="password" class="form-control" autocomplete="off">
+            </div>
+            <button type="submit" class="btn btn-primary" <?= !$cryptoReady ? 'disabled' : '' ?>>Save Encrypted Secrets</button>
+        </form>
+    </section>
+
+    <section class="software-card">
+        <h2 class="card-title-clean mb-12">Create Ingestion API Key</h2>
+        <form method="POST" action="/settings/api-keys/create" data-validate="true">
+            <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+            <div class="field">
+                <label for="kLabel">Integration Label *</label>
+                <input id="kLabel" name="label" type="text" class="form-control" required placeholder="e.g. Facebook Lead Ads Webhook">
+            </div>
+            <div class="grid-2">
+                <div class="field">
+                    <label for="kDept">Scoped Department</label>
+                    <select id="kDept" name="department_id" class="form-control">
+                        <option value="0">Allow Payload Department</option>
+                        <?php foreach ($departments as $d): ?>
+                            <option value="<?= (int) $d['id'] ?>"><?= $e((string) $d['name']) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="kSrc">Default Source</label>
+                    <select id="kSrc" name="default_source" class="form-control">
+                        <?php foreach ($sources as $src): ?>
+                            <option value="<?= $e($src) ?>"><?= $e($src) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+            </div>
+            <div class="field">
+                <label for="kRate">Rate Limit (Requests / Minute)</label>
+                <input id="kRate" name="rate_limit_per_min" type="number" class="form-control" value="120" min="10" max="5000">
+            </div>
+            <button type="submit" class="btn btn-primary">Generate API Key</button>
+        </form>
+    </section>
+</div>
+
+<section class="software-card flush">
+    <div tabindex="0" role="region" aria-labelledby="keysCaption" class="table-wrapper responsive-stack">
+        <table class="software-table">
+            <caption id="keysCaption">Active &amp; Revoked API Keys</caption>
+            <thead>
+                <tr>
+                    <th>Label</th>
+                    <th>Prefix</th>
+                    <th>Department</th>
+                    <th>Default Source</th>
+                    <th>Rate Limit</th>
+                    <th>Last Used (IST)</th>
+                    <th>Status</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php if ($apiKeys === []): ?>
+                    <tr><td colspan="8">No API keys issued yet. Generate one above to authorize <code>POST /api/v1/leads</code>.</td></tr>
+                <?php else: ?>
+                    <?php foreach ($apiKeys as $k): ?>
+                        <tr>
+                            <td data-label="Label"><strong><?= $e((string) $k['label']) ?></strong></td>
+                            <td data-label="Prefix" class="mono"><?= $e((string) $k['key_prefix']) ?>...</td>
+                            <td data-label="Department"><?= $e((string) ($k['department_name'] ?: 'Dynamic')) ?></td>
+                            <td data-label="Source"><?= $e((string) $k['default_source']) ?></td>
+                            <td data-label="Rate"><?= (int) $k['rate_limit_per_min'] ?>/min</td>
+                            <td data-label="Last Used"><?= $e(Clock::formatUtcToIst($k['last_used_at'] ? (string) $k['last_used_at'] : null)) ?></td>
+                            <td data-label="Status">
+                                <span class="badge <?= (int) $k['is_active'] === 1 ? 'badge-success' : 'badge-danger' ?>">
+                                    <?= (int) $k['is_active'] === 1 ? 'Active' : 'Revoked' ?>
+                                </span>
+                            </td>
+                            <td data-label="Action">
+                                <?php if ((int) $k['is_active'] === 1): ?>
+                                    <form method="POST" action="/settings/api-keys/revoke" class="inline-form" data-confirm="Revoke API key '<?= $e((string) $k['label']) ?>'?">
+                                        <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                                        <input type="hidden" name="key_id" value="<?= (int) $k['id'] ?>">
+                                        <button type="submit" class="btn btn-danger btn-sm">Revoke</button>
+                                    </form>
+                                <?php endif; ?>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            </tbody>
+        </table>
+    </div>
+</section>
+
+<section class="software-card">
+    <h2 class="card-title-clean mb-12">Webhook Integration Reference</h2>
+    <p class="mb-12"><strong>Lead Ingestion:</strong> <code>POST <?= $e($baseUrl) ?>/api/v1/leads</code> with header <code>Authorization: Bearer &lt;API_KEY&gt;</code></p>
+    <p><strong>Vozon Call Webhook:</strong> <code>POST <?= $e($baseUrl) ?>/api/v1/webhooks/vozon</code> signed with <code>X-Vozon-Signature: sha256=&lt;HMAC&gt;</code></p>
+    <p class="text-muted mt-12">Active database driver: <strong><?= $e(strtoupper($dbDriver)) ?></strong>. DB credentials are managed strictly via <code>.env</code> outside the web root.</p>
+</section>

@@ -1,0 +1,50 @@
+<?php
+declare(strict_types=1);
+
+if (PHP_SAPI !== 'cli') {
+    http_response_code(404);
+    exit;
+}
+
+$root = dirname(__DIR__);
+require_once $root . '/src/Bootstrap.php';
+
+use LeadOps\Bootstrap;
+
+$daemon = in_array('--daemon', $argv, true);
+$container = Bootstrap::boot($root);
+
+$lockPath = $root . '/storage/leadops_worker.lock';
+$lock = fopen($lockPath, 'c+');
+if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
+    exit(0);
+}
+
+$runTick = static function () use ($container): void {
+    $scheduled = $container->campaignService->processDueScheduledCampaigns();
+    $batchSize = (int) $container->appConfig->get('worker.batch_size', 10);
+    $dispatched = $container->dispatchService->dispatchDueJobs($batchSize);
+    $synced = ['calls_synced' => 0];
+    if ($container->vozon->isConfigured()) {
+        $synced = $container->syncService->syncIncremental(false);
+    }
+    $container->logger->info('Worker tick completed', [
+        'scheduled_started' => $scheduled,
+        'dispatched' => $dispatched,
+        'calls_synced' => $synced['calls_synced'] ?? 0,
+    ]);
+};
+
+if (!$daemon) {
+    $runTick();
+} else {
+    $iterations = 0;
+    while ($iterations < 720) {
+        $runTick();
+        $iterations++;
+        sleep(30);
+    }
+}
+
+flock($lock, LOCK_UN);
+fclose($lock);

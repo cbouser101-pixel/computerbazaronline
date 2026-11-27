@@ -1,0 +1,599 @@
+(function () {
+    'use strict';
+
+    function csrfToken() {
+        var meta = document.querySelector('meta[name="csrf-token"]');
+        return meta ? meta.getAttribute('content') || '' : '';
+    }
+
+    function readJsonScript(id) {
+        var el = document.getElementById(id);
+        if (!el) return null;
+        try {
+            return JSON.parse(el.textContent || 'null');
+        } catch (e) {
+            return null;
+        }
+    }
+
+    // 1. Light-dismiss fallback for <dialog closedby="any"> when unsupported
+    if (typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElement.prototype)) {
+        var outside = function (e, dialog) {
+            var r = dialog.getBoundingClientRect();
+            return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+        };
+        document.querySelectorAll('dialog[closedby="any"]').forEach(function (dialog) {
+            var pressedOutside = false;
+            dialog.addEventListener('pointerdown', function (e) {
+                pressedOutside = outside(e, dialog);
+            });
+            dialog.addEventListener('pointerup', function (e) {
+                if (pressedOutside && outside(e, dialog)) dialog.close();
+            });
+        });
+    }
+
+    document.querySelectorAll('dialog').forEach(function (dialog) {
+        dialog.addEventListener('close', function () {
+            dialog.returnValue = '';
+            var audio = dialog.querySelector('audio');
+            if (audio) {
+                audio.pause();
+                audio.removeAttribute('src');
+            }
+        });
+    });
+
+    // Global declarative modal open/close triggers (CSP-safe: no inline onclick)
+    document.addEventListener('click', function (e) {
+        var openTrigger = e.target.closest('[data-open-dialog]');
+        if (openTrigger) {
+            var targetId = openTrigger.getAttribute('data-open-dialog');
+            var dlg = targetId ? document.getElementById(targetId) : null;
+            if (dlg && typeof dlg.showModal === 'function') {
+                dlg.showModal();
+            }
+            return;
+        }
+        var closeTrigger = e.target.closest('[data-close-dialog]');
+        if (closeTrigger) {
+            var parentDialog = closeTrigger.closest('dialog');
+            if (parentDialog) parentDialog.close();
+            return;
+        }
+        var dismissAlert = e.target.closest('[data-dismiss-alert]');
+        if (dismissAlert) {
+            var alertBox = dismissAlert.closest('.alert');
+            if (alertBox) alertBox.remove();
+        }
+    });
+
+    // 2. Mobile Navigation Drawer (scroll-snap + IntersectionObserver)
+    var drawer = document.getElementById('mobileDrawer');
+    var drawerOpenBtn = document.getElementById('drawer-open');
+    var drawerCloseBtn = document.getElementById('drawer-close');
+    if (drawer && drawerOpenBtn) {
+        var scroller = drawer.querySelector('.Drawer-scroller');
+        var sheet = drawer.querySelector('.Drawer-sheet');
+
+        var openDrawer = async function () {
+            drawer.showModal();
+            if (typeof CSS !== 'undefined' && CSS.supports && !CSS.supports('scroll-initial-target', 'nearest')) {
+                scroller.scrollTo({ left: scroller.offsetWidth, behavior: 'instant' });
+                await new Promise(function (r) {
+                    requestAnimationFrame(function () { requestAnimationFrame(r); });
+                });
+            }
+            scroller.scrollTo({ left: 0, behavior: 'auto' });
+        };
+
+        var closeDrawer = function () {
+            scroller.scrollTo({ left: scroller.offsetWidth, behavior: 'auto' });
+        };
+
+        var threshold = 1 / Math.max(window.innerWidth, 320);
+        var observer = new IntersectionObserver(function (entries) {
+            var entry = entries[entries.length - 1];
+            if (!entry) return;
+            if (entry.intersectionRatio < threshold && drawer.open) {
+                drawer.close();
+                drawerOpenBtn.setAttribute('aria-expanded', 'false');
+            } else if (entry.intersectionRatio === 1) {
+                drawerOpenBtn.setAttribute('aria-expanded', 'true');
+            }
+        }, { root: drawer, threshold: [threshold, 1] });
+        if (sheet) observer.observe(sheet);
+
+        drawerOpenBtn.addEventListener('click', openDrawer);
+        if (drawerCloseBtn) drawerCloseBtn.addEventListener('click', closeDrawer);
+        drawer.addEventListener('click', function (ev) {
+            if (sheet && !sheet.contains(ev.target)) closeDrawer();
+        });
+        drawer.addEventListener('cancel', function (ev) {
+            if (ev.cancelable) {
+                ev.preventDefault();
+                closeDrawer();
+            }
+        });
+    }
+
+    // 3. Password unmask toggle & blur-validated forms
+    document.querySelectorAll('[data-toggle-password]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+            var inputId = btn.getAttribute('data-toggle-password');
+            var input = inputId ? document.getElementById(inputId) : null;
+            if (!input) return;
+            var hidden = input.type === 'password';
+            input.type = hidden ? 'text' : 'password';
+            btn.setAttribute('aria-pressed', hidden ? 'true' : 'false');
+            btn.textContent = hidden ? 'Hide' : 'Show';
+        });
+    });
+
+    document.querySelectorAll('form[data-validate="true"]').forEach(function (form) {
+        var fields = form.querySelectorAll('input, select, textarea');
+        fields.forEach(function (field) {
+            field.addEventListener('blur', function () {
+                if (!field.checkValidity()) {
+                    field.setAttribute('aria-invalid', 'true');
+                } else {
+                    field.removeAttribute('aria-invalid');
+                }
+            });
+            field.addEventListener('input', function () {
+                if (field.checkValidity()) {
+                    field.removeAttribute('aria-invalid');
+                }
+            });
+        });
+        form.addEventListener('submit', function () {
+            var submitBtn = form.querySelector('button[type="submit"]');
+            if (submitBtn && form.checkValidity()) {
+                submitBtn.disabled = true;
+            }
+        });
+    });
+
+    // Confirmation dialogs for destructive forms
+    var confirmDlg = document.getElementById('confirmActionDialog');
+    var pendingForm = null;
+    if (confirmDlg) {
+        var confirmMsg = document.getElementById('confirmActionMessage');
+        var confirmBtn = document.getElementById('confirmActionProceed');
+        document.addEventListener('submit', function (e) {
+            var form = e.target;
+            if (!(form instanceof HTMLFormElement)) return;
+            var promptText = form.getAttribute('data-confirm');
+            if (!promptText || form.dataset.confirmed === '1') return;
+            e.preventDefault();
+            pendingForm = form;
+            if (confirmMsg) confirmMsg.textContent = promptText;
+            confirmDlg.showModal();
+        });
+        if (confirmBtn) {
+            confirmBtn.addEventListener('click', function () {
+                if (pendingForm) {
+                    pendingForm.dataset.confirmed = '1';
+                    var targetForm = pendingForm;
+                    pendingForm = null;
+                    confirmDlg.close();
+                    targetForm.submit();
+                }
+            });
+        }
+    }
+
+    // 4. Master checkbox & "Create campaign from selected"
+    var selectAllBox = document.getElementById('selectVisibleContacts');
+    if (selectAllBox) {
+        selectAllBox.addEventListener('change', function () {
+            document.querySelectorAll('.contact-select-check').forEach(function (cb) {
+                cb.checked = selectAllBox.checked;
+            });
+        });
+    }
+
+    var createCampFromSelBtn = document.getElementById('btnCreateCampaignFromSelected');
+    if (createCampFromSelBtn) {
+        createCampFromSelBtn.addEventListener('click', function () {
+            var ids = Array.prototype.slice.call(document.querySelectorAll('.contact-select-check:checked')).map(function (c) {
+                return Number(c.value);
+            });
+            if (!ids.length) {
+                window.alert('Select at least one contact first.');
+                return;
+            }
+            var form = document.getElementById('campaignPrefillForm');
+            var hiddenInput = document.getElementById('campaignPrefillIds');
+            if (form && hiddenInput) {
+                hiddenInput.value = JSON.stringify(ids);
+                form.submit();
+            }
+        });
+    }
+
+    // 5. Contacts: Transcript modal & Manual AI Call modal
+    var transcriptDialog = document.getElementById('transcriptModal');
+    document.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-view-transcript]');
+        if (!btn || !transcriptDialog) return;
+        var rowJson = btn.getAttribute('data-lead-json');
+        if (!rowJson) return;
+        var lead;
+        try { lead = JSON.parse(rowJson); } catch (err) { return; }
+
+        document.getElementById('tModalName').textContent = lead.name || 'Candidate';
+        document.getElementById('tModalMeta').textContent = (lead.phone_e164 || '') + (lead.city ? ' • ' + lead.city : '') + ' • ' + (lead.source || '');
+        document.getElementById('tModalSummary').textContent = lead.interest_summary || lead.ai_notes || 'No summary recorded yet.';
+
+        var audioBox = document.getElementById('tModalAudioBox');
+        var audioPlayer = document.getElementById('tModalAudio');
+        if (lead.call_id) {
+            audioPlayer.src = '/calls/' + encodeURIComponent(lead.call_id) + '/audio';
+            audioBox.classList.remove('hidden');
+        } else {
+            audioPlayer.removeAttribute('src');
+            audioBox.classList.add('hidden');
+        }
+
+        var container = document.getElementById('tModalTurns');
+        container.replaceChildren();
+        var raw = lead.transcript || '';
+        var lines = raw ? raw.split(/\r?\n/) : [];
+        if (!lines.length) {
+            var empty = document.createElement('p');
+            empty.className = 'text-muted';
+            empty.textContent = 'No transcript turns recorded.';
+            container.appendChild(empty);
+        } else {
+            lines.forEach(function (line) {
+                var trimmed = line.trim();
+                if (!trimmed) return;
+                var isAgent = /^(assistant|ai|agent|bot)\s*:/i.test(trimmed);
+                var div = document.createElement('div');
+                div.className = 'transcript-turn ' + (isAgent ? 'agent' : 'customer');
+                var sp = document.createElement('div');
+                sp.className = 'transcript-speaker';
+                sp.textContent = isAgent ? 'AI Voice Agent' : (lead.name || 'Candidate');
+                var msg = document.createElement('p');
+                msg.className = 'transcript-message';
+                msg.textContent = trimmed.replace(/^(assistant|ai|agent|bot|user|candidate|caller|customer)\s*:\s*/i, '');
+                div.appendChild(sp);
+                div.appendChild(msg);
+                container.appendChild(div);
+            });
+        }
+        transcriptDialog.showModal();
+    });
+
+    var aiCallDialog = document.getElementById('aiCallDialog');
+    var timerHandle = null;
+    document.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-trigger-call]');
+        if (!btn || !aiCallDialog) return;
+        var leadId = btn.getAttribute('data-lead-id');
+        var leadName = btn.getAttribute('data-lead-name') || 'Candidate';
+        var leadPhone = btn.getAttribute('data-lead-phone') || '';
+
+        document.getElementById('aiCallName').textContent = leadName;
+        document.getElementById('aiCallPhone').textContent = leadPhone;
+        document.getElementById('aiCallStatus').textContent = 'Submitting outbound call to Vozon AI...';
+        document.getElementById('aiCallNotes').textContent = 'Waiting for telephony gateway response...';
+        document.getElementById('aiCallTimer').textContent = '00:00';
+        aiCallDialog.showModal();
+
+        var secs = 0;
+        clearInterval(timerHandle);
+        timerHandle = setInterval(function () {
+            secs++;
+            var m = String(Math.floor(secs / 60)).padStart(2, '0');
+            var s = String(secs % 60).padStart(2, '0');
+            document.getElementById('aiCallTimer').textContent = m + ':' + s;
+        }, 1000);
+
+        var body = new URLSearchParams();
+        body.set('lead_id', leadId || '');
+        fetch('/calls/trigger', {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/x-www-form-urlencoded',
+                'X-CSRF-Token': csrfToken(),
+                'Accept': 'application/json'
+            },
+            body: body.toString(),
+            credentials: 'same-origin'
+        })
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+                clearInterval(timerHandle);
+                document.getElementById('aiCallStatus').textContent = data.success
+                    ? (data.status || 'Queued')
+                    : ('Rejected: ' + (data.telecom_error || data.error || 'Call failed'));
+                document.getElementById('aiCallNotes').textContent = data.ai_notes || data.transcript || '';
+            })
+            .catch(function (err) {
+                clearInterval(timerHandle);
+                document.getElementById('aiCallStatus').textContent = 'Request failed';
+                document.getElementById('aiCallNotes').textContent = String(err);
+            });
+    });
+
+    // 6. Vozon Agent Loader (Department Setup + Campaign Launch)
+    function populateAgentSelect(selectEl, errorEl, selectedVal, filterToId) {
+        if (!selectEl) return;
+        selectEl.disabled = true;
+        fetch('/api/v1/vozon/agents', { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+                selectEl.replaceChildren();
+                var blank = document.createElement('option');
+                blank.value = '';
+                blank.textContent = 'Choose Vozon agent...';
+                selectEl.appendChild(blank);
+                if (!data.success || !Array.isArray(data.agents)) {
+                    if (errorEl) errorEl.textContent = data.error || 'Unable to load Vozon agents.';
+                    selectEl.disabled = false;
+                    return;
+                }
+                data.agents.forEach(function (agent) {
+                    if (filterToId && String(agent.id) !== String(filterToId)) return;
+                    var opt = document.createElement('option');
+                    opt.value = agent.id;
+                    var st = String(agent.status || '');
+                    opt.textContent = agent.name + (st ? ' (' + st + ')' : '');
+                    if (st && st.toLowerCase() !== 'live') opt.disabled = true;
+                    if (selectedVal && String(selectedVal) === String(agent.id)) opt.selected = true;
+                    selectEl.appendChild(opt);
+                });
+                selectEl.disabled = false;
+            })
+            .catch(function () {
+                if (errorEl) errorEl.textContent = 'Check Vozon API key in System Settings.';
+                selectEl.disabled = false;
+            });
+    }
+
+    var deptAgentSelects = document.querySelectorAll('.department-agent-select');
+    if (deptAgentSelects.length) {
+        fetch('/api/v1/vozon/agents', { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+            .then(function (r) { return r.json(); })
+            .then(function (data) {
+                deptAgentSelects.forEach(function (sel) {
+                    var selected = sel.getAttribute('data-selected') || '';
+                    sel.replaceChildren();
+                    var defOpt = document.createElement('option');
+                    defOpt.value = '';
+                    defOpt.textContent = 'Unassigned';
+                    sel.appendChild(defOpt);
+                    if (data.success && Array.isArray(data.agents)) {
+                        data.agents.forEach(function (a) {
+                            var opt = document.createElement('option');
+                            opt.value = a.id;
+                            opt.textContent = a.name + (a.status ? ' (' + a.status + ')' : '');
+                            if (selected === String(a.id)) opt.selected = true;
+                            sel.appendChild(opt);
+                        });
+                    }
+                });
+            })
+            .catch(function () {});
+    }
+
+    // 7. Campaign Wizard & Modals
+    var campBoot = readJsonScript('campaignPageState');
+    var wizardDlg = document.getElementById('campaignWizardDialog');
+    if (campBoot && wizardDlg) {
+        var step = 1;
+        var wizardContacts = [];
+        var s1 = document.getElementById('wizStep1');
+        var s2 = document.getElementById('wizStep2');
+        var s3 = document.getElementById('wizStep3');
+        var btnBack = document.getElementById('wizBack');
+        var btnNext = document.getElementById('wizNext');
+        var btnSubmit = document.getElementById('wizSubmit');
+        var dataTypeSel = document.getElementById('wizDataType');
+        var hiddenIds = document.getElementById('wizContactIdsJson');
+        var srcSelInput = document.getElementById('wizSourceSelection');
+
+        var renderStep = function () {
+            s1.classList.toggle('hidden', step !== 1);
+            s2.classList.toggle('hidden', step !== 2);
+            s3.classList.toggle('hidden', step !== 3);
+            btnBack.classList.toggle('hidden', step === 1);
+            btnNext.classList.toggle('hidden', step === 3);
+            btnSubmit.classList.toggle('hidden', step !== 3);
+            if (step === 2) {
+                var box = document.getElementById('wizContactsPreview');
+                box.replaceChildren();
+                document.getElementById('wizContactCount').textContent = wizardContacts.length + ' contacts loaded';
+                wizardContacts.slice(0, 30).forEach(function (c, i) {
+                    var row = document.createElement('div');
+                    row.textContent = (i + 1) + '. ' + c.name + ' (' + (c.phone_e164 || c.phone || '') + ')';
+                    box.appendChild(row);
+                });
+            }
+            if (step === 3) {
+                hiddenIds.value = JSON.stringify(wizardContacts.map(function (c) { return c.id; }));
+                document.getElementById('wizRevName').textContent = document.getElementById('wizName').value;
+                document.getElementById('wizRevSource').textContent = dataTypeSel.value;
+                document.getElementById('wizRevCount').textContent = String(wizardContacts.length);
+            }
+        };
+
+        var openWizard = function (prefill) {
+            step = 1;
+            wizardContacts = prefill ? prefill.slice() : [];
+            if (prefill && prefill.length) {
+                dataTypeSel.value = 'Selected Contacts';
+                srcSelInput.value = 'directory';
+                document.getElementById('wizName').value = (prefill[0].department_name || 'Department') + ' Calling Campaign';
+                document.getElementById('wizAudience').value = prefill[0].department_name || 'Selected Contacts';
+            } else {
+                srcSelInput.value = '';
+            }
+            renderStep();
+            wizardDlg.showModal();
+        };
+
+        document.querySelectorAll('[data-open-campaign-wizard]').forEach(function (btn) {
+            btn.addEventListener('click', function () { openWizard(null); });
+        });
+
+        btnNext.addEventListener('click', function () {
+            if (step === 1) {
+                var dt = dataTypeSel.value;
+                if (!dt || !document.getElementById('wizName').value.trim() || !document.getElementById('wizAudience').value.trim()) {
+                    window.alert('Select a data type and enter Campaign Name and Target Audience.');
+                    return;
+                }
+                if (!wizardContacts.length && campBoot.leadsBySource && campBoot.leadsBySource[dt]) {
+                    wizardContacts = campBoot.leadsBySource[dt].slice();
+                }
+                step = 2;
+                renderStep();
+            } else if (step === 2) {
+                if (!wizardContacts.length) {
+                    window.alert('No contacts loaded for this campaign.');
+                    return;
+                }
+                step = 3;
+                renderStep();
+            }
+        });
+        btnBack.addEventListener('click', function () {
+            if (step > 1) { step--; renderStep(); }
+        });
+
+        if (campBoot.autoOpenWizard && campBoot.prefilledContacts && campBoot.prefilledContacts.length) {
+            openWizard(campBoot.prefilledContacts);
+        }
+    }
+
+    var launchDlg = document.getElementById('launchCampaignDialog');
+    if (launchDlg) {
+        var openLaunch = function (camp) {
+            document.getElementById('launchCampId').value = camp.id;
+            document.getElementById('launchCampName').textContent = camp.name;
+            document.getElementById('launchCampContacts').textContent = (camp.total_contacts || 0) + ' Contacts';
+            var deptFilter = (campBoot && campBoot.deptAgentId) ? campBoot.deptAgentId : '';
+            populateAgentSelect(
+                document.getElementById('launchAgentSelect'),
+                document.getElementById('launchAgentError'),
+                camp.vozon_agent_id || deptFilter,
+                deptFilter
+            );
+            launchDlg.showModal();
+        };
+        document.addEventListener('click', function (e) {
+            var btn = e.target.closest('[data-launch-campaign]');
+            if (!btn) return;
+            try { openLaunch(JSON.parse(btn.getAttribute('data-launch-campaign') || '{}')); } catch (err) {}
+        });
+        if (campBoot && campBoot.autoLaunchCampaign) {
+            openLaunch(campBoot.autoLaunchCampaign);
+        }
+    }
+
+    var editCampDlg = document.getElementById('editCampaignDialog');
+    if (editCampDlg) {
+        document.addEventListener('click', function (e) {
+            var btn = e.target.closest('[data-edit-campaign]');
+            if (!btn) return;
+            try {
+                var c = JSON.parse(btn.getAttribute('data-edit-campaign') || '{}');
+                document.getElementById('editCampId').value = c.id || '';
+                document.getElementById('editCampName').value = c.name || '';
+                document.getElementById('editCampAudience').value = c.target_audience || '';
+                document.getElementById('editCampLimit').value = c.daily_limit || 250;
+                document.getElementById('editCampConcurrency').value = c.concurrency || 3;
+                editCampDlg.showModal();
+            } catch (err) {}
+        });
+    }
+
+    var schedCampDlg = document.getElementById('scheduleCampaignDialog');
+    if (schedCampDlg) {
+        document.addEventListener('click', function (e) {
+            var btn = e.target.closest('[data-schedule-campaign]');
+            if (!btn) return;
+            document.getElementById('schedCampId').value = btn.getAttribute('data-camp-id') || '';
+            document.getElementById('schedCampName').textContent = btn.getAttribute('data-camp-name') || '';
+            schedCampDlg.showModal();
+        });
+    }
+
+    // 8. Interview Edit Dialog
+    var ivEditDlg = document.getElementById('interviewEditDialog');
+    if (ivEditDlg) {
+        document.addEventListener('click', function (e) {
+            var btn = e.target.closest('[data-edit-interview]');
+            if (!btn) return;
+            try {
+                var iv = JSON.parse(btn.getAttribute('data-edit-interview') || '{}');
+                document.getElementById('ivEditId').value = iv.id || '';
+                document.getElementById('ivEditStage').value = iv.stage || 'Today Total';
+                document.getElementById('ivEditDate').value = iv.scheduled_date || '';
+                document.getElementById('ivEditTime').value = (iv.scheduled_time || '').slice(0, 5);
+                document.getElementById('ivEditNotes').value = iv.interview_notes || '';
+                ivEditDlg.showModal();
+            } catch (err) {}
+        });
+    }
+
+    // 9. Call Ledger Accordion + Non-Disruptive Live Refresh
+    document.addEventListener('click', function (e) {
+        var toggleBtn = e.target.closest('[data-toggle-drawer]');
+        if (!toggleBtn) return;
+        var targetId = toggleBtn.getAttribute('data-toggle-drawer');
+        var drawerEl = targetId ? document.getElementById(targetId) : null;
+        if (!drawerEl) return;
+        var willOpen = drawerEl.classList.contains('hidden');
+        drawerEl.classList.toggle('hidden', !willOpen);
+        toggleBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
+    });
+
+    var callRefreshBtn = document.getElementById('btnRefreshCalls');
+    if (callRefreshBtn) {
+        var refreshCalls = function () {
+            var url = window.location.pathname + window.location.search + (window.location.search ? '&' : '?') + 'ajax=1';
+            fetch(url, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+                .then(function (r) { return r.json(); })
+                .then(function (data) {
+                    if (data && data.summary) {
+                        document.getElementById('metricTotal').textContent = data.summary.total;
+                        document.getElementById('metricDone').textContent = data.summary.done;
+                        document.getElementById('metricAvg').textContent = data.summary.avg_duration;
+                        document.getElementById('metricInbound').textContent = data.summary.inbound;
+                    }
+                    var statusEl = document.getElementById('callRefreshStatus');
+                    if (statusEl) statusEl.textContent = 'Synced at ' + new Date().toLocaleTimeString();
+                })
+                .catch(function () {});
+        };
+        callRefreshBtn.addEventListener('click', refreshCalls);
+        setInterval(function () {
+            if (document.visibilityState === 'visible') refreshCalls();
+        }, 30000);
+    }
+
+    // 10. Settings: Test Vozon API Connectivity
+    var testVozonBtn = document.getElementById('btnTestVozon');
+    if (testVozonBtn) {
+        testVozonBtn.addEventListener('click', function () {
+            var out = document.getElementById('testVozonResult');
+            out.textContent = 'Testing connection...';
+            fetch('/settings/test-vozon', {
+                method: 'POST',
+                headers: { 'X-CSRF-Token': csrfToken(), 'Accept': 'application/json' },
+                credentials: 'same-origin'
+            })
+                .then(function (r) { return r.json(); })
+                .then(function (d) {
+                    out.textContent = d.success
+                        ? ('Connected! Found ' + d.agent_count + ' Vozon agent(s).')
+                        : ('Failed: ' + (d.error || 'Unknown error'));
+                })
+                .catch(function (err) { out.textContent = 'Error: ' + String(err); });
+        });
+    }
+})();

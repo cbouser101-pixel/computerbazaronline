@@ -1,19 +1,22 @@
-# Local environment and credentials
+# Secrets & Environment
 .env
 .env.*
+!.env.example
 config.local.php
 
-# Runtime data and user records
+# Runtime storage, databases, sessions, logs & backups
 /storage/
 *.sqlite
 *.sqlite3
 *.db
 *.log
+*.lock
 
-# Generated deployment bundles
+# Deployment packages & vendor
 /deployment/
+/vendor/
 *.zip
 
-# Editor and operating system files
+# OS & Editor files
 .DS_Store
 Thumbs.db

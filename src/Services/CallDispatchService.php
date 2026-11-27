@@ -1,0 +1,386 @@
+<?php
+declare(strict_types=1);
+
+namespace LeadOps\Services;
+
+use LeadOps\Core\Clock;
+use LeadOps\Core\Database;
+use LeadOps\Core\Logger;
+use LeadOps\Domain\Lead\PhoneNormalizer;
+use LeadOps\Infrastructure\Persistence\AuditRepository;
+use LeadOps\Infrastructure\Persistence\CallRepository;
+use LeadOps\Infrastructure\Persistence\CampaignRepository;
+use LeadOps\Infrastructure\Persistence\JobRepository;
+use LeadOps\Infrastructure\Persistence\LeadRepository;
+use LeadOps\Infrastructure\Vozon\VozonClientInterface;
+
+final class CallDispatchService
+{
+    private Database $db;
+    private JobRepository $jobs;
+    private LeadRepository $leads;
+    private CallRepository $calls;
+    private CampaignRepository $campaigns;
+    private VozonClientInterface $vozon;
+    private AuditRepository $audit;
+    private Logger $logger;
+    private string $defaultAgentId;
+    private int $leaseSeconds;
+
+    public function __construct(
+        Database $db,
+        JobRepository $jobs,
+        LeadRepository $leads,
+        CallRepository $calls,
+        CampaignRepository $campaigns,
+        VozonClientInterface $vozon,
+        AuditRepository $audit,
+        Logger $logger,
+        string $defaultAgentId = '',
+        int $leaseSeconds = 120
+    ) {
+        $this->db = $db;
+        $this->jobs = $jobs;
+        $this->leads = $leads;
+        $this->calls = $calls;
+        $this->campaigns = $campaigns;
+        $this->vozon = $vozon;
+        $this->audit = $audit;
+        $this->logger = $logger;
+        $this->defaultAgentId = $defaultAgentId;
+        $this->leaseSeconds = $leaseSeconds;
+    }
+
+    /**
+     * @return array{sent: int, waiting: int, failed: int, reclaimed: int}
+     */
+    public function dispatchDueJobs(int $batchSize = 10, string $workerId = ''): array
+    {
+        $worker = $workerId !== '' ? $workerId : ('w-' . getmypid() . '-' . bin2hex(random_bytes(3)));
+        $reclaimed = $this->jobs->reclaimExpiredLeases();
+        $result = ['sent' => 0, 'waiting' => 0, 'failed' => 0, 'reclaimed' => $reclaimed];
+
+        if (!$this->vozon->isConfigured()) {
+            return $result;
+        }
+
+        $candidates = $this->jobs->fetchDueCandidates($batchSize);
+        if ($candidates === []) {
+            return $result;
+        }
+
+        // Fetch agents ONCE per batch instead of N+1 API requests
+        $agentsResp = $this->vozon->listAgents();
+        if (!$agentsResp['success']) {
+            $result['waiting'] = count($candidates);
+            return $result;
+        }
+        $liveAgents = [];
+        foreach ($agentsResp['agents'] as $agent) {
+            $st = strtolower((string) $agent['status']);
+            if ($st === '' || $st === 'live') {
+                $liveAgents[(string) $agent['id']] = (string) $agent['name'];
+            }
+        }
+
+        $nowIstHm = Clock::istTimeHm();
+        $touchedCampaigns = [];
+
+        foreach ($candidates as $job) {
+            $jobId = (int) $job['id'];
+            $leadId = (int) $job['lead_id'];
+            $campaignId = $job['campaign_id'] !== null ? (int) $job['campaign_id'] : null;
+
+            if ((int) $job['do_not_call'] === 1) {
+                $this->jobs->markFailedOrRetry($jobId, 'cancelled', 'Lead marked Do Not Call.');
+                $this->updateCampaignContact($campaignId, $leadId, 'failed', 'Do Not Call');
+                $result['failed']++;
+                continue;
+            }
+
+            if ($campaignId === null && (int) $job['auto_call_enabled'] !== 1) {
+                $result['waiting']++;
+                continue;
+            }
+
+            if ($campaignId !== null) {
+                $campStatus = strtolower((string) ($job['campaign_status'] ?? ''));
+                if ($campStatus !== 'active') {
+                    $result['waiting']++;
+                    continue;
+                }
+                $touchedCampaigns[$campaignId] = true;
+                $dailyLimit = max(1, (int) ($job['camp_daily_limit'] ?? 250));
+                $concurrency = max(1, (int) ($job['camp_concurrency'] ?? 3));
+                if ($this->jobs->countCampaignCallsTodayIst($campaignId) >= $dailyLimit) {
+                    $result['waiting']++;
+                    continue;
+                }
+                if ($this->jobs->countCampaignActiveCalls($campaignId) >= $concurrency) {
+                    $result['waiting']++;
+                    continue;
+                }
+            }
+
+            $winStart = ($campaignId !== null && !empty($job['camp_window_start']))
+                ? (string) $job['camp_window_start']
+                : (string) $job['calling_start'];
+            $winEnd = ($campaignId !== null && !empty($job['camp_window_end']))
+                ? (string) $job['camp_window_end']
+                : (string) $job['calling_end'];
+
+            if (!$this->isWithinWindow($nowIstHm, $winStart, $winEnd)) {
+                $result['waiting']++;
+                continue;
+            }
+
+            $agentId = ($campaignId !== null && !empty($job['camp_agent_id']))
+                ? (string) $job['camp_agent_id']
+                : (string) $job['dept_agent_id'];
+            if ($agentId === '' || !isset($liveAgents[$agentId])) {
+                $result['waiting']++;
+                continue;
+            }
+
+            $phone = PhoneNormalizer::toE164((string) $job['phone_e164']);
+            if ($phone === null) {
+                $this->jobs->markFailedOrRetry($jobId, 'failed', 'Invalid international E.164 phone number.');
+                $this->updateCampaignContact($campaignId, $leadId, 'failed', 'Invalid phone number');
+                $result['failed']++;
+                continue;
+            }
+
+            if (!$this->jobs->claimJob($jobId, $worker, $this->leaseSeconds)) {
+                continue;
+            }
+
+            $agentName = $liveAgents[$agentId];
+            $metadata = [
+                'leadId' => (string) $leadId,
+                'name' => (string) $job['lead_name'],
+                'department' => (string) $job['department_name'],
+                'source' => (string) $job['source'],
+                'trigger' => (string) $job['trigger_type'],
+            ];
+            if ($campaignId !== null) {
+                $metadata['campaignId'] = (string) $campaignId;
+            }
+
+            $callRes = $this->vozon->triggerOutboundCall(
+                $agentId,
+                $phone,
+                $metadata,
+                (string) $job['idempotency_key']
+            );
+
+            if (!$callRes['success']) {
+                if ($callRes['uncertain_timeout']) {
+                    $this->jobs->markFailedOrRetry($jobId, 'uncertain', 'Provider timeout; verify Vozon history before retry.');
+                    $this->updateCampaignContact($campaignId, $leadId, 'failed', 'Timeout - uncertain state');
+                    $result['failed']++;
+                    continue;
+                }
+
+                $attemptNumber = (int) $job['attempts'] + 1;
+                $maxAttempts = (int) $job['max_attempts'];
+                $retryHours = max(1, (int) ($job['retry_delay_hours'] ?? 24));
+                $isRetryableHttp = $callRes['http_code'] === 0 || $callRes['http_code'] >= 500 || $callRes['http_code'] === 429;
+
+                if ($attemptNumber < $maxAttempts && $isRetryableHttp) {
+                    $nextAt = Clock::utcAfterSeconds($retryHours * 3600);
+                    $this->jobs->markFailedOrRetry($jobId, 'queued', $callRes['error'], $nextAt);
+                    $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $callRes['error'], $nextAt);
+                    $result['waiting']++;
+                } else {
+                    $this->jobs->markFailedOrRetry($jobId, 'failed', $callRes['error']);
+                    $this->updateCampaignContact($campaignId, $leadId, 'failed', $callRes['error']);
+                    $result['failed']++;
+                }
+                continue;
+            }
+
+            $callId = $callRes['call_id'];
+            $this->jobs->markAccepted($jobId, $callId);
+            $this->updateCampaignContact($campaignId, $leadId, 'accepted', '');
+
+            if ($callId !== '') {
+                $data = $callRes['data'];
+                $from = (string) ($data['callerNumber'] ?? '');
+                $to = (string) ($data['calledNumber'] ?? $phone);
+                $status = (string) ($data['status'] ?? 'queued');
+                $started = Clock::parseProviderIsoToUtc(isset($data['startedAt']) ? (string) $data['startedAt'] : null);
+
+                $this->calls->upsertByProviderCallId([
+                    'provider_call_id' => $callId,
+                    'lead_id' => $leadId,
+                    'department_id' => (int) $job['department_id'],
+                    'campaign_id' => $campaignId,
+                    'agent_id' => $agentId,
+                    'agent_name' => $agentName,
+                    'from_number' => $from,
+                    'to_number' => $to,
+                    'direction' => 'outbound',
+                    'status' => $status,
+                    'duration_sec' => 0,
+                    'analysis_json' => json_encode(['automatic' => $campaignId === null, 'leadId' => $leadId], JSON_UNESCAPED_UNICODE),
+                    'started_at' => $started,
+                ]);
+
+                $this->db->pdo()->prepare('UPDATE `leads` SET `vozon_call_id` = ?, `updated_at` = ? WHERE `id` = ?')
+                    ->execute([$callId, Clock::utcNow(), $leadId]);
+            }
+
+            $result['sent']++;
+        }
+
+        foreach (array_keys($touchedCampaigns) as $cid) {
+            $this->campaigns->refreshAggregates((int) $cid);
+        }
+
+        return $result;
+    }
+
+    /**
+     * Immediate manual outbound call triggered from Directory UI (no blocking usleep, no fake fallback phone).
+     *
+     * @return array<string, mixed>
+     */
+    public function triggerManualCall(int $leadId, int $actorUserId, string $actorName, string $ip): array
+    {
+        $lead = $this->leads->findById($leadId);
+        if ($lead === null) {
+            return ['success' => false, 'http_code' => 404, 'error' => 'Lead not found.'];
+        }
+        if ((int) $lead['do_not_call'] === 1) {
+            return ['success' => false, 'http_code' => 422, 'error' => 'This contact is marked Do Not Call.'];
+        }
+
+        $phone = PhoneNormalizer::toE164((string) $lead['phone_e164']);
+        if ($phone === null) {
+            return ['success' => false, 'http_code' => 422, 'error' => 'Contact does not have a valid E.164 phone number.'];
+        }
+
+        $agentId = trim((string) ($lead['department_agent_id'] ?? ''));
+        if ($agentId === '') {
+            $agentId = $this->defaultAgentId;
+        }
+        if ($agentId === '') {
+            return ['success' => false, 'http_code' => 422, 'error' => 'No Vozon agent is configured for this department.'];
+        }
+
+        $agentsResp = $this->vozon->listAgents();
+        if (!$agentsResp['success']) {
+            return ['success' => false, 'http_code' => $agentsResp['http_code'] ?: 503, 'error' => $agentsResp['error']];
+        }
+        $agentName = $agentId;
+        $agentIsLive = false;
+        foreach ($agentsResp['agents'] as $agent) {
+            if ($agent['id'] === $agentId) {
+                $agentName = $agent['name'];
+                $st = strtolower((string) $agent['status']);
+                $agentIsLive = ($st === '' || $st === 'live');
+                break;
+            }
+        }
+        if (!$agentIsLive) {
+            return ['success' => false, 'http_code' => 422, 'error' => 'Assigned Vozon agent is not Live in the connected account.'];
+        }
+
+        $idemKey = 'manual:lead:' . $leadId . ':' . gmdate('YmdHi') . ':' . bin2hex(random_bytes(3));
+        $callRes = $this->vozon->triggerOutboundCall($agentId, $phone, [
+            'leadId' => (string) $leadId,
+            'name' => (string) $lead['name'],
+            'department' => (string) $lead['department_name'],
+            'source' => (string) $lead['source'],
+            'trigger' => 'manual_dashboard',
+        ], $idemKey);
+
+        if (!$callRes['success']) {
+            $this->db->pdo()->prepare(
+                "UPDATE `leads` SET `call_status` = 'Call Failed', `ai_notes` = ?, `updated_at` = ? WHERE `id` = ?"
+            )->execute(['Vozon call failed: ' . $callRes['error'], Clock::utcNow(), $leadId]);
+
+            $this->audit->log($actorUserId, $actorName, 'manual_call_failed', 'lead', (string) $leadId, ['error' => $callRes['error']], $ip);
+
+            return [
+                'success' => false,
+                'http_code' => $callRes['http_code'] ?: 502,
+                'lead_id' => $leadId,
+                'name' => $lead['name'],
+                'phone' => $phone,
+                'status' => 'Call Failed',
+                'telecom_error' => $callRes['error'],
+                'ai_notes' => 'Vozon call request failed: ' . $callRes['error'],
+                'transcript' => '',
+            ];
+        }
+
+        $callId = $callRes['call_id'];
+        $data = $callRes['data'];
+        $providerStatus = (string) ($data['status'] ?? 'queued');
+        $started = Clock::parseProviderIsoToUtc(isset($data['startedAt']) ? (string) $data['startedAt'] : null);
+
+        $localCallId = null;
+        if ($callId !== '') {
+            $localCallId = $this->calls->upsertByProviderCallId([
+                'provider_call_id' => $callId,
+                'lead_id' => $leadId,
+                'department_id' => (int) $lead['department_id'],
+                'agent_id' => $agentId,
+                'agent_name' => $agentName,
+                'from_number' => (string) ($data['callerNumber'] ?? ''),
+                'to_number' => (string) ($data['calledNumber'] ?? $phone),
+                'direction' => 'outbound',
+                'status' => $providerStatus,
+                'duration_sec' => 0,
+                'analysis_json' => json_encode(['manual' => true, 'triggeredBy' => $actorName], JSON_UNESCAPED_UNICODE),
+                'started_at' => $started,
+            ]);
+
+            $this->db->pdo()->prepare(
+                "INSERT INTO `call_logs` (`lead_id`, `call_id`, `provider_call_id`, `duration_sec`, `status_assigned`, `called_at`) VALUES (?, ?, ?, 0, 'Queued', ?)"
+            )->execute([$leadId, $localCallId, $callId, $started]);
+
+            $this->db->pdo()->prepare(
+                'UPDATE `leads` SET `vozon_call_id` = ?, `ai_notes` = ?, `updated_at` = ? WHERE `id` = ?'
+            )->execute([$callId, 'Call queued via Vozon (' . $agentName . '). Transcript and final outcome update via webhook/sync.', Clock::utcNow(), $leadId]);
+        }
+
+        $this->audit->log($actorUserId, $actorName, 'manual_call_triggered', 'lead', (string) $leadId, ['call_id' => $callId], $ip);
+
+        return [
+            'success' => true,
+            'http_code' => 200,
+            'vozon_call_id' => $callId,
+            'local_call_id' => $localCallId,
+            'lead_id' => $leadId,
+            'name' => $lead['name'],
+            'phone' => $phone,
+            'status' => 'Queued (' . $providerStatus . ')',
+            'ai_notes' => 'Outbound call accepted by Vozon (' . $agentName . '). Outcomes sync automatically when the call ends.',
+            'transcript' => 'Call accepted by Vozon telephony gateway (ID: ' . ($callId ?: 'pending') . ').',
+            'recording_url' => '',
+            'interview_created' => false,
+        ];
+    }
+
+    private function updateCampaignContact(?int $campaignId, int $leadId, string $status, string $error = '', ?string $nextAttemptUtc = null): void
+    {
+        if ($campaignId === null) {
+            return;
+        }
+        $stmt = $this->db->pdo()->prepare(
+            'UPDATE `campaign_contacts` SET `status` = ?, `attempts` = `attempts` + 1, `last_error` = ?, `next_attempt_at` = ?, `last_attempt_at` = ?, `updated_at` = ? WHERE `campaign_id` = ? AND `lead_id` = ?'
+        );
+        $now = Clock::utcNow();
+        $stmt->execute([$status, substr($error, 0, 1000), $nextAttemptUtc, $now, $now, $campaignId, $leadId]);
+    }
+
+    private function isWithinWindow(string $nowHm, string $startHm, string $endHm): bool
+    {
+        if ($startHm <= $endHm) {
+            return $nowHm >= $startHm && $nowHm <= $endHm;
+        }
+        return $nowHm >= $startHm || $nowHm <= $endHm;
+    }
+}

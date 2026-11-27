@@ -1,0 +1,147 @@
+<?php
+declare(strict_types=1);
+
+namespace LeadOps\Infrastructure\Persistence;
+
+use LeadOps\Core\Clock;
+use PDO;
+
+final class JobRepository
+{
+    private PDO $pdo;
+
+    public function __construct(PDO $pdo)
+    {
+        $this->pdo = $pdo;
+    }
+
+    public function enqueue(
+        int $leadId,
+        int $departmentId,
+        ?int $campaignId,
+        string $idempotencyKey,
+        string $triggerType = 'auto_new_lead',
+        int $maxAttempts = 1,
+        ?string $runAfterUtc = null
+    ): bool {
+        $chk = $this->pdo->prepare('SELECT `id` FROM `outbound_call_jobs` WHERE `idempotency_key` = ? LIMIT 1');
+        $chk->execute([$idempotencyKey]);
+        if ($chk->fetchColumn()) {
+            return false;
+        }
+        $now = Clock::utcNow();
+        $stmt = $this->pdo->prepare(
+            "INSERT INTO `outbound_call_jobs` (`lead_id`, `department_id`, `campaign_id`, `idempotency_key`, `trigger_type`, `status`, `attempts`, `max_attempts`, `run_after`, `created_at`, `updated_at`)
+             VALUES (?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?)"
+        );
+        $stmt->execute([
+            $leadId,
+            $departmentId,
+            $campaignId,
+            $idempotencyKey,
+            $triggerType,
+            max(1, $maxAttempts),
+            $runAfterUtc ?? $now,
+            $now,
+            $now,
+        ]);
+        return true;
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function fetchDueCandidates(int $limit = 10): array
+    {
+        $now = Clock::utcNow();
+        $sql = "SELECT j.*, l.name AS lead_name, l.phone_e164, l.source, l.do_not_call,
+                       d.name AS department_name, d.vozon_agent_id AS dept_agent_id, d.calling_start, d.calling_end, d.auto_call_enabled, d.enabled AS dept_enabled,
+                       c.status AS campaign_status, c.vozon_agent_id AS camp_agent_id, c.daily_limit AS camp_daily_limit, c.concurrency AS camp_concurrency,
+                       c.window_start AS camp_window_start, c.window_end AS camp_window_end, c.retry_attempts, c.retry_delay_hours
+                FROM `outbound_call_jobs` j
+                INNER JOIN `leads` l ON l.id = j.lead_id AND l.deleted_at IS NULL
+                INNER JOIN `departments` d ON d.id = j.department_id
+                LEFT JOIN `campaigns` c ON c.id = j.campaign_id
+                WHERE j.status = 'queued' AND j.run_after <= ? AND d.enabled = 1
+                ORDER BY j.id ASC
+                LIMIT ?";
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->bindValue(1, $now);
+        $stmt->bindValue(2, max(1, min(50, $limit)), PDO::PARAM_INT);
+        $stmt->execute();
+        return $stmt->fetchAll();
+    }
+
+    public function claimJob(int $jobId, string $workerId, int $leaseSeconds = 120): bool
+    {
+        $now = Clock::utcNow();
+        $leaseUntil = Clock::utcAfterSeconds($leaseSeconds);
+        $stmt = $this->pdo->prepare(
+            "UPDATE `outbound_call_jobs`
+             SET `status` = 'sending', `worker_id` = ?, `locked_until` = ?, `attempts` = `attempts` + 1, `updated_at` = ?
+             WHERE `id` = ? AND `status` = 'queued'"
+        );
+        $stmt->execute([$workerId, $leaseUntil, $now, $jobId]);
+        return $stmt->rowCount() === 1;
+    }
+
+    public function markAccepted(int $jobId, string $providerCallId): void
+    {
+        $stmt = $this->pdo->prepare(
+            "UPDATE `outbound_call_jobs` SET `status` = 'accepted', `provider_call_id` = ?, `last_error` = '', `locked_until` = NULL, `updated_at` = ? WHERE `id` = ?"
+        );
+        $stmt->execute([$providerCallId, Clock::utcNow(), $jobId]);
+    }
+
+    public function markFailedOrRetry(int $jobId, string $status, string $error, ?string $nextRunAfterUtc = null): void
+    {
+        if ($status === 'queued' && $nextRunAfterUtc !== null) {
+            $stmt = $this->pdo->prepare(
+                "UPDATE `outbound_call_jobs` SET `status` = 'queued', `last_error` = ?, `run_after` = ?, `locked_until` = NULL, `updated_at` = ? WHERE `id` = ?"
+            );
+            $stmt->execute([substr($error, 0, 2000), $nextRunAfterUtc, Clock::utcNow(), $jobId]);
+            return;
+        }
+        $stmt = $this->pdo->prepare(
+            'UPDATE `outbound_call_jobs` SET `status` = ?, `last_error` = ?, `locked_until` = NULL, `updated_at` = ? WHERE `id` = ?'
+        );
+        $stmt->execute([$status, substr($error, 0, 2000), Clock::utcNow(), $jobId]);
+    }
+
+    public function reclaimExpiredLeases(): int
+    {
+        $now = Clock::utcNow();
+        $stmt = $this->pdo->prepare(
+            "UPDATE `outbound_call_jobs`
+             SET `status` = 'uncertain', `last_error` = 'Worker lease expired during provider request; check Vozon call history before retrying.', `locked_until` = NULL, `updated_at` = ?
+             WHERE `status` = 'sending' AND `locked_until` IS NOT NULL AND `locked_until` < ?"
+        );
+        $stmt->execute([$now, $now]);
+        return $stmt->rowCount();
+    }
+
+    public function countCampaignActiveCalls(int $campaignId): int
+    {
+        $stmt = $this->pdo->prepare("SELECT COUNT(*) FROM `outbound_call_jobs` WHERE `campaign_id` = ? AND `status` = 'sending'");
+        $stmt->execute([$campaignId]);
+        return (int) $stmt->fetchColumn();
+    }
+
+    public function countCampaignCallsTodayIst(int $campaignId): int
+    {
+        [$startUtc, $endUtc] = Clock::istDayRangeUtc();
+        $stmt = $this->pdo->prepare(
+            "SELECT COUNT(*) FROM `outbound_call_jobs` WHERE `campaign_id` = ? AND `status` IN ('accepted', 'sending', 'uncertain') AND `updated_at` BETWEEN ? AND ?"
+        );
+        $stmt->execute([$campaignId, $startUtc, $endUtc]);
+        return (int) $stmt->fetchColumn();
+    }
+
+    public function latestStatusForLead(int $leadId): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT `status`, `last_error` FROM `outbound_call_jobs` WHERE `lead_id` = ? ORDER BY `id` DESC LIMIT 1');
+        $stmt->execute([$leadId]);
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+}

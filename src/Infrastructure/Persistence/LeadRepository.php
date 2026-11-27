@@ -1,0 +1,493 @@
+<?php
+declare(strict_types=1);
+
+namespace LeadOps\Infrastructure\Persistence;
+
+use LeadOps\Core\Clock;
+use LeadOps\Domain\Department\StageCatalog;
+use LeadOps\Domain\Lead\PhoneNormalizer;
+use LeadOps\Domain\Lead\SourceCatalog;
+use PDO;
+
+final class LeadRepository
+{
+    private PDO $pdo;
+
+    public function __construct(PDO $pdo)
+    {
+        $this->pdo = $pdo;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function findById(int $id): ?array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT l.*, d.name AS department_name, d.vozon_agent_id AS department_agent_id
+             FROM `leads` l
+             INNER JOIN `departments` d ON d.id = l.department_id
+             WHERE l.id = ? AND l.deleted_at IS NULL
+             LIMIT 1'
+        );
+        $stmt->execute([$id]);
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function findByPhoneAndOptionalDepartment(string $phoneE164, ?int $departmentId = null): ?array
+    {
+        $last10 = PhoneNormalizer::last10Digits($phoneE164);
+        $likeSuffix = $last10 !== '' ? ('%' . $last10) : $phoneE164;
+
+        if ($departmentId !== null && $departmentId > 0) {
+            $stmt = $this->pdo->prepare(
+                "SELECT * FROM `leads`
+                 WHERE `deleted_at` IS NULL AND `department_id` = ? AND (`phone_e164` = ? OR `phone_e164` LIKE ?)
+                 ORDER BY CASE WHEN `phone_e164` = ? THEN 0 ELSE 1 END,
+                          CASE WHEN `name` = 'Name unavailable' OR `name` = '' THEN 1 ELSE 0 END,
+                          `id` DESC
+                 LIMIT 1"
+            );
+            $stmt->execute([$departmentId, $phoneE164, $likeSuffix, $phoneE164]);
+            $row = $stmt->fetch();
+            if ($row) {
+                return $row;
+            }
+        }
+
+        $stmt = $this->pdo->prepare(
+            "SELECT * FROM `leads`
+             WHERE `deleted_at` IS NULL AND (`phone_e164` = ? OR `phone_e164` LIKE ?)
+             ORDER BY CASE WHEN `phone_e164` = ? THEN 0 ELSE 1 END, `id` DESC
+             LIMIT 1"
+        );
+        $stmt->execute([$phoneE164, $likeSuffix, $phoneE164]);
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
+    /**
+     * @param array<string, mixed> $filters
+     * @return array{rows: list<array<string, mixed>>, total: int, kpis: array<string, int>, cities: list<string>}
+     */
+    public function searchDirectory(array $filters, int $page = 1, int $perPage = 25): array
+    {
+        [$whereSql, $params] = $this->buildDirectoryWhere($filters);
+
+        $sortMap = [
+            'id_desc' => 'l.id DESC',
+            'id_asc' => 'l.id ASC',
+            'name_asc' => 'l.name ASC, l.id DESC',
+            'duration_desc' => 'l.call_duration DESC, l.id DESC',
+        ];
+        $orderBy = $sortMap[(string) ($filters['sort'] ?? 'id_desc')] ?? 'l.id DESC';
+
+        $countStmt = $this->pdo->prepare("SELECT COUNT(*) FROM `leads` l INNER JOIN `departments` d ON d.id = l.department_id $whereSql");
+        $countStmt->execute($params);
+        $total = (int) $countStmt->fetchColumn();
+
+        $offset = max(0, ($page - 1) * $perPage);
+        $dataSql = "SELECT l.*, d.name AS department_name,
+                           (SELECT q.status FROM `outbound_call_jobs` q WHERE q.lead_id = l.id ORDER BY q.id DESC LIMIT 1) AS auto_call_status,
+                           (SELECT c.id FROM `calls` c WHERE c.provider_call_id = l.vozon_call_id AND c.deleted_at IS NULL LIMIT 1) AS call_id
+                    FROM `leads` l
+                    INNER JOIN `departments` d ON d.id = l.department_id
+                    $whereSql
+                    ORDER BY $orderBy
+                    LIMIT ? OFFSET ?";
+        $stmt = $this->pdo->prepare($dataSql);
+        $idx = 1;
+        foreach ($params as $p) {
+            $stmt->bindValue($idx++, $p);
+        }
+        $stmt->bindValue($idx++, $perPage, PDO::PARAM_INT);
+        $stmt->bindValue($idx, $offset, PDO::PARAM_INT);
+        $stmt->execute();
+        $rows = $stmt->fetchAll();
+
+        // Department-scoped KPIs & cities
+        $deptId = (int) ($filters['department_id'] ?? 0);
+        $kpiWhere = 'WHERE l.deleted_at IS NULL' . ($deptId > 0 ? ' AND l.department_id = ?' : '');
+        $kpiParams = $deptId > 0 ? [$deptId] : [];
+        $kpiStmt = $this->pdo->prepare(
+            "SELECT COUNT(*) AS total,
+                    SUM(CASE WHEN l.call_status = 'Interview Interested' THEN 1 ELSE 0 END) AS interested,
+                    SUM(CASE WHEN l.call_status = 'Not Interested' THEN 1 ELSE 0 END) AS not_interested,
+                    SUM(CASE WHEN l.follow_up_date IS NOT NULL AND l.follow_up_date != '' THEN 1 ELSE 0 END) AS followups
+             FROM `leads` l $kpiWhere"
+        );
+        $kpiStmt->execute($kpiParams);
+        $kpiRow = $kpiStmt->fetch() ?: [];
+
+        $queueSql = "SELECT COUNT(*) FROM `outbound_call_jobs` q INNER JOIN `leads` l ON l.id = q.lead_id WHERE q.status = 'queued' AND l.deleted_at IS NULL"
+            . ($deptId > 0 ? ' AND l.department_id = ?' : '');
+        $qStmt = $this->pdo->prepare($queueSql);
+        $qStmt->execute($kpiParams);
+        $queuedCount = (int) $qStmt->fetchColumn();
+
+        $citySql = "SELECT DISTINCT l.city FROM `leads` l $kpiWhere AND l.city != '' ORDER BY l.city ASC";
+        $cStmt = $this->pdo->prepare($citySql);
+        $cStmt->execute($kpiParams);
+        $cities = $cStmt->fetchAll(PDO::FETCH_COLUMN) ?: [];
+
+        return [
+            'rows' => $rows,
+            'total' => $total,
+            'kpis' => [
+                'total' => (int) ($kpiRow['total'] ?? 0),
+                'interested' => (int) ($kpiRow['interested'] ?? 0),
+                'not_interested' => (int) ($kpiRow['not_interested'] ?? 0),
+                'followups' => (int) ($kpiRow['followups'] ?? 0),
+                'queued' => $queuedCount,
+            ],
+            'cities' => array_map('strval', $cities),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $filters
+     * @return list<array<string, mixed>>
+     */
+    public function exportDirectory(array $filters, int $limit = 10000): array
+    {
+        [$whereSql, $params] = $this->buildDirectoryWhere($filters);
+        $sql = "SELECT l.*, d.name AS department_name
+                FROM `leads` l
+                INNER JOIN `departments` d ON d.id = l.department_id
+                $whereSql
+                ORDER BY l.id DESC
+                LIMIT ?";
+        $stmt = $this->pdo->prepare($sql);
+        $idx = 1;
+        foreach ($params as $p) {
+            $stmt->bindValue($idx++, $p);
+        }
+        $stmt->bindValue($idx, $limit, PDO::PARAM_INT);
+        $stmt->execute();
+        return $stmt->fetchAll();
+    }
+
+    /**
+     * @param array<string, mixed> $filters
+     * @return array{0: string, 1: list<mixed>}
+     */
+    private function buildDirectoryWhere(array $filters): array
+    {
+        $clauses = ['l.deleted_at IS NULL'];
+        $params = [];
+
+        $deptId = (int) ($filters['department_id'] ?? 0);
+        if ($deptId > 0) {
+            $clauses[] = 'l.department_id = ?';
+            $params[] = $deptId;
+        }
+        $source = trim((string) ($filters['source'] ?? ''));
+        if ($source !== '') {
+            $clauses[] = 'l.source = ?';
+            $params[] = SourceCatalog::normalize($source);
+        }
+        $status = trim((string) ($filters['status'] ?? ''));
+        if ($status !== '') {
+            $clauses[] = 'l.call_status = ?';
+            $params[] = $status;
+        }
+        $stage = trim((string) ($filters['stage'] ?? ''));
+        if ($stage !== '') {
+            $clauses[] = 'l.department_stage = ?';
+            $params[] = $stage;
+        }
+        $interest = (string) ($filters['interest'] ?? '');
+        if ($interest === 'interested') {
+            $clauses[] = "l.call_status = 'Interview Interested'";
+        } elseif ($interest === 'not_interested') {
+            $clauses[] = "l.call_status = 'Not Interested'";
+        } elseif ($interest === 'pending') {
+            $clauses[] = "l.call_status = 'Pending Call'";
+        }
+        $followup = (string) ($filters['followup'] ?? '');
+        if ($followup === 'has_followup') {
+            $clauses[] = "(l.follow_up_date IS NOT NULL AND l.follow_up_date != '')";
+        } elseif ($followup === 'no_followup') {
+            $clauses[] = "(l.follow_up_date IS NULL OR l.follow_up_date = '')";
+        }
+        $city = trim((string) ($filters['city'] ?? ''));
+        if ($city !== '') {
+            $clauses[] = 'l.city = ?';
+            $params[] = $city;
+        }
+        $duration = (string) ($filters['duration'] ?? '');
+        if ($duration === '0') {
+            $clauses[] = 'l.call_duration = 0';
+        } elseif ($duration === 'short') {
+            $clauses[] = 'l.call_duration > 0 AND l.call_duration < 60';
+        } elseif ($duration === 'medium') {
+            $clauses[] = 'l.call_duration >= 60 AND l.call_duration <= 120';
+        } elseif ($duration === 'long') {
+            $clauses[] = 'l.call_duration > 120';
+        }
+        $dateFrom = trim((string) ($filters['date_from'] ?? ''));
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom)) {
+            [$startUtc] = Clock::istDayRangeUtc($dateFrom);
+            $clauses[] = 'l.created_at >= ?';
+            $params[] = $startUtc;
+        }
+        $dateTo = trim((string) ($filters['date_to'] ?? ''));
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) {
+            [, $endUtc] = Clock::istDayRangeUtc($dateTo);
+            $clauses[] = 'l.created_at <= ?';
+            $params[] = $endUtc;
+        }
+        $q = trim((string) ($filters['q'] ?? ''));
+        if ($q !== '') {
+            $term = '%' . $q . '%';
+            $clauses[] = '(l.name LIKE ? OR l.phone_e164 LIKE ? OR l.phone_raw LIKE ? OR l.email LIKE ? OR l.city LIKE ? OR l.ai_notes LIKE ?)';
+            array_push($params, $term, $term, $term, $term, $term, $term);
+        }
+
+        return ['WHERE ' . implode(' AND ', $clauses), $params];
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     */
+    public function create(array $data): int
+    {
+        $now = Clock::utcNow();
+        $stmt = $this->pdo->prepare(
+            'INSERT INTO `leads` (`department_id`, `source`, `name`, `phone_raw`, `phone_e164`, `email`, `city`, `call_status`, `department_stage`, `call_duration`, `ai_notes`, `interest_summary`, `vozon_call_id`, `recording_url`, `transcript`, `follow_up_date`, `followup_consent`, `do_not_call`, `created_at`, `updated_at`)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+        );
+        $stmt->execute([
+            (int) $data['department_id'],
+            (string) ($data['source'] ?? SourceCatalog::SOURCE_OTHER),
+            (string) $data['name'],
+            (string) ($data['phone_raw'] ?? $data['phone_e164']),
+            (string) $data['phone_e164'],
+            (string) ($data['email'] ?? ''),
+            (string) ($data['city'] ?? ''),
+            (string) ($data['call_status'] ?? 'Pending Call'),
+            (string) ($data['department_stage'] ?? 'Pending Call'),
+            (int) ($data['call_duration'] ?? 0),
+            $data['ai_notes'] ?? null,
+            $data['interest_summary'] ?? null,
+            (string) ($data['vozon_call_id'] ?? ''),
+            $data['recording_url'] ?? null,
+            $data['transcript'] ?? null,
+            $data['follow_up_date'] ?? null,
+            (int) ($data['followup_consent'] ?? 0),
+            (int) ($data['do_not_call'] ?? 0),
+            $data['created_at'] ?? $now,
+            $now,
+        ]);
+        return (int) $this->pdo->lastInsertId();
+    }
+
+    public function updateName(int $leadId, string $name, ?int $departmentId = null): bool
+    {
+        $sql = 'UPDATE `leads` SET `name` = ?, `updated_at` = ? WHERE `id` = ? AND `deleted_at` IS NULL'
+            . ($departmentId ? ' AND `department_id` = ?' : '');
+        $stmt = $this->pdo->prepare($sql);
+        $params = [$name, Clock::utcNow(), $leadId];
+        if ($departmentId) {
+            $params[] = $departmentId;
+        }
+        $stmt->execute($params);
+        return $stmt->rowCount() > 0;
+    }
+
+    public function updateStage(int $leadId, int $departmentId, string $departmentName, string $newStage): bool
+    {
+        $syncCallStatus = $departmentName === 'HR Calling';
+        $sql = $syncCallStatus
+            ? 'UPDATE `leads` SET `department_stage` = ?, `call_status` = ?, `updated_at` = ? WHERE `id` = ? AND `department_id` = ? AND `deleted_at` IS NULL'
+            : 'UPDATE `leads` SET `department_stage` = ?, `updated_at` = ? WHERE `id` = ? AND `department_id` = ? AND `deleted_at` IS NULL';
+        $stmt = $this->pdo->prepare($sql);
+        $params = $syncCallStatus
+            ? [$newStage, $newStage, Clock::utcNow(), $leadId, $departmentId]
+            : [$newStage, Clock::utcNow(), $leadId, $departmentId];
+        $stmt->execute($params);
+        return $stmt->rowCount() > 0;
+    }
+
+    public function moveDepartment(int $leadId, int $fromDeptId, int $toDeptId, string $initialStage): bool
+    {
+        $stmt = $this->pdo->prepare(
+            'UPDATE `leads` SET `department_id` = ?, `department_stage` = ?, `updated_at` = ? WHERE `id` = ? AND `department_id` = ? AND `deleted_at` IS NULL'
+        );
+        $stmt->execute([$toDeptId, $initialStage, Clock::utcNow(), $leadId, $fromDeptId]);
+        return $stmt->rowCount() > 0;
+    }
+
+    public function setComplianceFlags(int $leadId, bool $doNotCall, bool $followupConsent): void
+    {
+        $stmt = $this->pdo->prepare('UPDATE `leads` SET `do_not_call` = ?, `followup_consent` = ?, `updated_at` = ? WHERE `id` = ? AND `deleted_at` IS NULL');
+        $stmt->execute([$doNotCall ? 1 : 0, $followupConsent ? 1 : 0, Clock::utcNow(), $leadId]);
+    }
+
+    public function softDelete(int $leadId, ?int $departmentId = null): bool
+    {
+        $sql = 'UPDATE `leads` SET `deleted_at` = ?, `updated_at` = ? WHERE `id` = ? AND `deleted_at` IS NULL'
+            . ($departmentId ? ' AND `department_id` = ?' : '');
+        $stmt = $this->pdo->prepare($sql);
+        $now = Clock::utcNow();
+        $params = [$now, $now, $leadId];
+        if ($departmentId) {
+            $params[] = $departmentId;
+        }
+        $stmt->execute($params);
+        return $stmt->rowCount() > 0;
+    }
+
+    /**
+     * @param list<int> $ids
+     * @return list<array<string, mixed>>
+     */
+    public function findByIdsInDepartment(array $ids, ?int $departmentId = null): array
+    {
+        $clean = array_values(array_unique(array_filter(array_map('intval', $ids), static fn (int $x): bool => $x > 0)));
+        if ($clean === []) {
+            return [];
+        }
+        $placeholders = implode(',', array_fill(0, count($clean), '?'));
+        $sql = "SELECT l.*, d.name AS department_name
+                FROM `leads` l INNER JOIN `departments` d ON d.id = l.department_id
+                WHERE l.id IN ($placeholders) AND l.deleted_at IS NULL"
+            . ($departmentId ? ' AND l.department_id = ?' : '')
+            . ' ORDER BY l.id DESC';
+        $params = $clean;
+        if ($departmentId) {
+            $params[] = $departmentId;
+        }
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        return $stmt->fetchAll();
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function recentForDepartmentGroup(string $groupKey, int $limit = 15): array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT l.id, l.name, l.phone_e164, l.department_stage, l.call_status, l.created_at, d.name AS department_name
+             FROM `leads` l
+             INNER JOIN `departments` d ON d.id = l.department_id
+             WHERE d.group_key = ? AND l.deleted_at IS NULL
+             ORDER BY l.id DESC
+             LIMIT ?'
+        );
+        $stmt->bindValue(1, $groupKey);
+        $stmt->bindValue(2, $limit, PDO::PARAM_INT);
+        $stmt->execute();
+        return $stmt->fetchAll();
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    public function stageCounts(int $departmentId): array
+    {
+        $stmt = $this->pdo->prepare(
+            'SELECT `department_stage`, COUNT(*) AS cnt FROM `leads` WHERE `department_id` = ? AND `deleted_at` IS NULL GROUP BY `department_stage`'
+        );
+        $stmt->execute([$departmentId]);
+        $out = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $out[(string) $row['department_stage']] = (int) $row['cnt'];
+        }
+        return $out;
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    public function departmentStats(int $departmentId): array
+    {
+        [$startUtc, $endUtc] = Clock::istDayRangeUtc();
+        $stmt = $this->pdo->prepare(
+            "SELECT COUNT(*) AS total,
+                    SUM(CASE WHEN `created_at` BETWEEN ? AND ? THEN 1 ELSE 0 END) AS added_today,
+                    SUM(CASE WHEN `call_status` != 'Pending Call' THEN 1 ELSE 0 END) AS called,
+                    SUM(CASE WHEN `call_status` = 'Pending Call' THEN 1 ELSE 0 END) AS pending,
+                    SUM(CASE WHEN `call_status` = 'Call Received' THEN 1 ELSE 0 END) AS received,
+                    SUM(CASE WHEN `call_status` = 'Not Received' THEN 1 ELSE 0 END) AS not_received,
+                    SUM(CASE WHEN `call_status` = 'Interview Interested' THEN 1 ELSE 0 END) AS interested,
+                    SUM(CASE WHEN `call_status` = 'Not Interested' THEN 1 ELSE 0 END) AS not_interested,
+                    SUM(CASE WHEN `call_status` = 'Wrong Number' THEN 1 ELSE 0 END) AS wrong_number
+             FROM `leads`
+             WHERE `department_id` = ? AND `deleted_at` IS NULL"
+        );
+        $stmt->execute([$startUtc, $endUtc, $departmentId]);
+        $row = $stmt->fetch() ?: [];
+
+        $callsTodayStmt = $this->pdo->prepare(
+            "SELECT COUNT(*) FROM `calls` WHERE `department_id` = ? AND `direction` = 'outbound' AND `started_at` BETWEEN ? AND ? AND `deleted_at` IS NULL"
+        );
+        $callsTodayStmt->execute([$departmentId, $startUtc, $endUtc]);
+
+        return [
+            'total' => (int) ($row['total'] ?? 0),
+            'added_today' => (int) ($row['added_today'] ?? 0),
+            'today_calls' => (int) $callsTodayStmt->fetchColumn(),
+            'called' => (int) ($row['called'] ?? 0),
+            'pending' => (int) ($row['pending'] ?? 0),
+            'received' => (int) ($row['received'] ?? 0),
+            'not_received' => (int) ($row['not_received'] ?? 0),
+            'interested' => (int) ($row['interested'] ?? 0),
+            'not_interested' => (int) ($row['not_interested'] ?? 0),
+            'wrong_number' => (int) ($row['wrong_number'] ?? 0),
+        ];
+    }
+
+    public function queueTwoDayFollowUps(int $departmentId, bool $requireConsent = false): int
+    {
+        $twoDaysIst = (new \DateTimeImmutable('+2 days', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+        $sql = "SELECT `id` FROM `leads`
+                WHERE `department_id` = ? AND `deleted_at` IS NULL
+                  AND `call_status` = 'Not Interested' AND `do_not_call` = 0
+                  AND (`follow_up_date` IS NULL OR `follow_up_date` = '')"
+            . ($requireConsent ? ' AND `followup_consent` = 1' : '');
+
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute([$departmentId]);
+        $leadIds = $stmt->fetchAll(PDO::FETCH_COLUMN) ?: [];
+        $count = 0;
+        $now = Clock::utcNow();
+
+        foreach ($leadIds as $lidRaw) {
+            $lid = (int) $lidRaw;
+            $upd = $this->pdo->prepare(
+                'UPDATE `leads` SET `follow_up_date` = ?, `interest_summary` = ?, `updated_at` = ? WHERE `id` = ? AND `department_id` = ?'
+            );
+            $upd->execute([
+                $twoDaysIst,
+                'Follow-up scheduled for ' . $twoDaysIst . ' (operator-queued re-engagement).',
+                $now,
+                $lid,
+                $departmentId,
+            ]);
+
+            $chk = $this->pdo->prepare('SELECT `id` FROM `interviews` WHERE `lead_id` = ? LIMIT 1');
+            $chk->execute([$lid]);
+            if (!$chk->fetchColumn()) {
+                $ins = $this->pdo->prepare(
+                    "INSERT INTO `interviews` (`lead_id`, `stage`, `scheduled_date`, `scheduled_time`, `interview_notes`, `created_at`, `updated_at`)
+                     VALUES (?, 'Next Followup', ?, '11:00:00', ?, ?, ?)"
+                );
+                $ins->execute([
+                    $lid,
+                    $twoDaysIst,
+                    '2-Day Re-engagement Follow-up queued for ' . $twoDaysIst . '.',
+                    $now,
+                    $now,
+                ]);
+            }
+            $count++;
+        }
+        return $count;
+    }
+}

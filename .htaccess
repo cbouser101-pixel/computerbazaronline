@@ -1,0 +1,13 @@
+# Defense-in-depth when Plesk/Apache serves from repository root instead of public/
+Options -Indexes
+
+<FilesMatch "(^\.env|\.sqlite|\.sqlite3|\.db|\.sql|\.log|\.md|\.bat|composer\.(json|lock))$">
+    Require all denied
+</FilesMatch>
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule ^(\.git|src|config|database|storage|bin|tests|vendor|deployment)(/|$) - [F,L]
+    RewriteCond %{REQUEST_URI} !^/public/
+    RewriteRule ^(.*)$ public/$1 [L]
+</IfModule>

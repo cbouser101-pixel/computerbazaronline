@@ -1,10 +1,18 @@
 @echo off
-title LeadOps Enterprise Dashboard Launcher
+title LeadOps Enterprise v4 Launcher
 echo ========================================================
-echo   LeadOps Enterprise CRM & Voice Calling Dashboard
+echo   LeadOps Enterprise CRM ^& AI Voice Operations (v4.0)
 echo ========================================================
 echo.
-echo Launching your local web dashboard at http://localhost:8000/index.php ...
-start "" http://localhost:8000/index.php
-"C:\xampp\php\php.exe" -S localhost:8000 -t "%~dp0"
+set APP_ENV=development
+set DB_DRIVER=sqlite
+set SQLITE_PATH=%~dp0storage\leadops_v4.sqlite
+
+"C:\xampp\php\php.exe" "%~dp0bin\migrate.php"
+"C:\xampp\php\php.exe" "%~dp0bin\seed.php"
+
+echo.
+echo Starting local server at http://localhost:8000 (Document Root: public/) ...
+start "" http://localhost:8000/
+"C:\xampp\php\php.exe" -S localhost:8000 -t "%~dp0public"
 pause

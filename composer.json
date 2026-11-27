@@ -1,0 +1,29 @@
+{
+    "name": "leadops/enterprise-crm",
+    "description": "LeadOps Enterprise - Multi-Department CRM & AI Voice Calling Orchestrator",
+    "type": "project",
+    "require": {
+        "php": ">=8.0",
+        "ext-pdo": "*",
+        "ext-curl": "*",
+        "ext-json": "*",
+        "ext-mbstring": "*",
+        "ext-openssl": "*",
+        "ext-fileinfo": "*"
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^9.6",
+        "phpstan/phpstan": "^1.11"
+    },
+    "autoload": {
+        "psr-4": {
+            "LeadOps\\": "src/"
+        }
+    },
+    "scripts": {
+        "test": "php tests/run.php",
+        "migrate": "php bin/migrate.php",
+        "seed": "php bin/seed.php",
+        "worker": "php bin/worker.php --once"
+    }
+}
