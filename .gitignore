@@ -1,0 +1,19 @@
+# Local environment and credentials
+.env
+.env.*
+config.local.php
+
+# Runtime data and user records
+/storage/
+*.sqlite
+*.sqlite3
+*.db
+*.log
+
+# Generated deployment bundles
+/deployment/
+*.zip
+
+# Editor and operating system files
+.DS_Store
+Thumbs.db
