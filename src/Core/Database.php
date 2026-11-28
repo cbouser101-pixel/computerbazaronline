@@ -80,6 +80,19 @@ final class Database
         return $this->driver;
     }
 
+    public function hasTable(string $table): bool
+    {
+        if (!preg_match('/^[A-Za-z0-9_]+$/', $table)) {
+            return false;
+        }
+        try {
+            $this->pdo->query("SELECT 1 FROM `{$table}` LIMIT 1");
+            return true;
+        } catch (PDOException $e) {
+            return false;
+        }
+    }
+
     /**
      * @template T
      * @param callable(PDO): T $fn

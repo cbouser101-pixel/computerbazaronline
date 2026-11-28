@@ -33,11 +33,10 @@ final class VozonClient implements VozonClientInterface
 
     public function resolveApiKey(): string
     {
-        $stored = $this->settings->get('vozon_api_key', '');
-        if ($stored !== '') {
-            return $stored;
+        if ($this->envApiKey !== '') {
+            return $this->envApiKey;
         }
-        return $this->envApiKey;
+        return $this->settings->get('vozon_api_key', '');
     }
 
     public function isConfigured(): bool
@@ -109,7 +108,7 @@ final class VozonClient implements VozonClientInterface
         $res = $this->request('GET', 'calls/' . rawurlencode($callId));
         $call = isset($res['data']['call']) && is_array($res['data']['call'])
             ? $res['data']['call']
-            : ($res['data'] ?? []);
+            : (isset($res['data']['data']) && is_array($res['data']['data']) ? $res['data']['data'] : ($res['data'] ?? []));
         return [
             'success' => $res['success'],
             'http_code' => $res['http_code'],
@@ -118,15 +117,23 @@ final class VozonClient implements VozonClientInterface
         ];
     }
 
-    public function listCalls(string $agentId, int $page = 1, int $limit = 100): array
+    public function listCalls(string $agentId = '', int $page = 1, int $limit = 100): array
     {
-        $query = 'calls?' . http_build_query(['agentId' => $agentId, 'limit' => $limit, 'page' => $page]);
+        $params = ['limit' => $limit, 'page' => $page];
+        if (trim($agentId) !== '') {
+            $params['agentId'] = trim($agentId);
+        }
+        $query = 'calls?' . http_build_query($params);
         $res = $this->request('GET', $query);
         if (!$res['success']) {
             return ['success' => false, 'http_code' => $res['http_code'], 'calls' => [], 'total_pages' => 1, 'error' => $res['error']];
         }
         $calls = self::extractItems($res['data'], ['calls', 'data', 'results']);
-        $totalPages = (int) ($res['data']['pagination']['pages'] ?? 1);
+        $paging = $res['data']['pagination'] ?? ($res['data']['meta'] ?? []);
+        $totalPages = (int) ($paging['pages'] ?? ($paging['totalPages'] ?? ($paging['total_pages'] ?? ($paging['last_page'] ?? ($res['data']['totalPages'] ?? 1)))));
+        if ($totalPages <= 1 && count($calls) >= $limit) {
+            $totalPages = $page + 1;
+        }
         return [
             'success' => true,
             'http_code' => $res['http_code'],
@@ -136,48 +143,151 @@ final class VozonClient implements VozonClientInterface
         ];
     }
 
-    public function fetchMedia(string $url): array
+    /**
+     * @param list<string> $allowedHosts
+     * @return array{success: bool, status: int, content_type: string, content_range?: string, body: string, error: string}
+     */
+    public function fetchMedia(string $url, ?string $rangeHeader = null, array $allowedHosts = []): array
     {
-        $ch = curl_init($url);
-        if ($ch === false) {
-            return ['success' => false, 'status' => 502, 'content_type' => '', 'body' => '', 'error' => 'Failed to initialize media fetch.'];
-        }
-        $headers = [];
+        $currentUrl = $url;
         $apiKey = $this->resolveApiKey();
-        if ($apiKey !== '' && str_contains(strtolower($url), 'vozon.ai')) {
-            $headers[] = 'Authorization: Bearer ' . $apiKey;
-        }
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_FOLLOWLOCATION => false,
-            CURLOPT_SSL_VERIFYPEER => true,
-            CURLOPT_SSL_VERIFYHOST => 2,
-            CURLOPT_CONNECTTIMEOUT => 8,
-            CURLOPT_TIMEOUT => 30,
-            CURLOPT_HTTPHEADER => $headers,
-        ]);
-        $body = curl_exec($ch);
-        $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
-        $contentType = (string) curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
-        $err = curl_error($ch);
-        curl_close($ch);
+        $maxRedirects = 5;
 
-        if ($body === false || $status < 200 || $status >= 300) {
+        for ($hop = 0; $hop <= $maxRedirects; $hop++) {
+            $host = strtolower((string) (parse_url($currentUrl, PHP_URL_HOST) ?? ''));
+            if (!\LeadOps\Security\Sanitizer::isPublicHostIp($host)) {
+                return ['success' => false, 'status' => 403, 'content_type' => '', 'body' => '', 'error' => 'Media host failed public IP check.'];
+            }
+
+            $ch = curl_init($currentUrl);
+            if ($ch === false) {
+                return ['success' => false, 'status' => 502, 'content_type' => '', 'body' => '', 'error' => 'Failed to initialize media fetch.'];
+            }
+
+            $headers = ['Accept: audio/*,application/octet-stream,*/*'];
+            if ($apiKey !== '' && ($host === 'vozon.ai' || str_ends_with($host, '.vozon.ai'))) {
+                $headers[] = 'Authorization: Bearer ' . $apiKey;
+            }
+            if ($rangeHeader !== null && preg_match('/^bytes=\d*-\d*$/', trim($rangeHeader))) {
+                $headers[] = 'Range: ' . trim($rangeHeader);
+            }
+
+            $respHeaders = [];
+            curl_setopt_array($ch, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_FOLLOWLOCATION => false,
+                CURLOPT_SSL_VERIFYPEER => true,
+                CURLOPT_SSL_VERIFYHOST => 2,
+                CURLOPT_CONNECTTIMEOUT => 8,
+                CURLOPT_TIMEOUT => 30,
+                CURLOPT_HTTPHEADER => $headers,
+                CURLOPT_HEADERFUNCTION => static function ($curl, string $headerLine) use (&$respHeaders): int {
+                    $len = strlen($headerLine);
+                    $parts = explode(':', $headerLine, 2);
+                    if (count($parts) === 2) {
+                        $respHeaders[strtolower(trim($parts[0]))] = trim($parts[1]);
+                    }
+                    return $len;
+                },
+            ]);
+
+            $body = curl_exec($ch);
+            $status = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            $contentType = (string) curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
+            $err = curl_error($ch);
+            curl_close($ch);
+
+            if (in_array($status, [301, 302, 303, 307, 308], true) && !empty($respHeaders['location'])) {
+                $nextUrl = self::resolveRedirectUrl($currentUrl, $respHeaders['location']);
+                $validatedNext = \LeadOps\Security\Sanitizer::validateExternalMediaUrl($nextUrl, $allowedHosts);
+                if ($validatedNext === null) {
+                    return ['success' => false, 'status' => 403, 'content_type' => '', 'body' => '', 'error' => 'Redirect target rejected by media host allowlist.'];
+                }
+                $currentUrl = $validatedNext;
+                continue;
+            }
+
+            if ($body === false || ($status !== 200 && $status !== 206)) {
+                return [
+                    'success' => false,
+                    'status' => $status > 0 ? $status : 502,
+                    'content_type' => '',
+                    'body' => '',
+                    'error' => $err !== '' ? $err : ('Media upstream HTTP ' . $status),
+                ];
+            }
+
+            $rawBody = (string) $body;
+            $mimeLower = strtolower(trim(explode(';', $contentType)[0]));
+            if ($mimeLower === 'application/json' || $mimeLower === 'text/html' || $mimeLower === 'text/plain' || str_starts_with(ltrim($rawBody), '<!DOCTYPE') || str_starts_with(ltrim($rawBody), '<html')) {
+                return [
+                    'success' => false,
+                    'status' => 502,
+                    'content_type' => '',
+                    'body' => '',
+                    'error' => 'Media endpoint returned non-audio content (' . ($mimeLower ?: 'unknown') . ').',
+                ];
+            }
+
+            $resolvedType = self::resolveAudioContentType($contentType, $currentUrl, $rawBody);
             return [
-                'success' => false,
-                'status' => $status > 0 ? $status : 502,
-                'content_type' => '',
-                'body' => '',
-                'error' => $err !== '' ? $err : ('Media upstream HTTP ' . $status),
+                'success' => true,
+                'status' => $status,
+                'content_type' => $resolvedType,
+                'content_range' => (string) ($respHeaders['content-range'] ?? ''),
+                'body' => $rawBody,
+                'error' => '',
             ];
         }
-        return [
-            'success' => true,
-            'status' => 200,
-            'content_type' => $contentType !== '' ? $contentType : 'audio/mpeg',
-            'body' => (string) $body,
-            'error' => '',
-        ];
+
+        return ['success' => false, 'status' => 502, 'content_type' => '', 'body' => '', 'error' => 'Too many media redirects.'];
+    }
+
+    private static function resolveRedirectUrl(string $baseUrl, string $location): string
+    {
+        $location = trim($location);
+        if (str_starts_with($location, 'https://') || str_starts_with($location, 'http://')) {
+            return $location;
+        }
+        $parts = parse_url($baseUrl);
+        if (!is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
+            return $location;
+        }
+        $origin = $parts['scheme'] . '://' . $parts['host'] . (isset($parts['port']) ? ':' . $parts['port'] : '');
+        if (str_starts_with($location, '/')) {
+            return $origin . $location;
+        }
+        $basePath = (string) ($parts['path'] ?? '/');
+        $dir = rtrim(dirname($basePath), '/\\');
+        return $origin . ($dir !== '' ? '/' . ltrim($dir, '/') : '') . '/' . $location;
+    }
+
+    private static function resolveAudioContentType(string $headerType, string $url, string $bytes): string
+    {
+        $clean = strtolower(trim(explode(';', $headerType)[0]));
+        if ($clean !== '' && $clean !== 'application/octet-stream' && $clean !== 'binary/octet-stream') {
+            return $headerType;
+        }
+        if (str_starts_with($bytes, 'OggS')) {
+            return 'audio/ogg';
+        }
+        if (str_starts_with($bytes, 'RIFF') && substr($bytes, 8, 4) === 'WAVE') {
+            return 'audio/wav';
+        }
+        if (str_starts_with($bytes, 'ID3') || (strlen($bytes) >= 2 && ord($bytes[0]) === 0xFF && (ord($bytes[1]) & 0xE0) === 0xE0)) {
+            return 'audio/mpeg';
+        }
+        if (strlen($bytes) >= 12 && substr($bytes, 4, 4) === 'ftyp') {
+            return 'audio/mp4';
+        }
+        $path = strtolower((string) (parse_url($url, PHP_URL_PATH) ?? ''));
+        return match (true) {
+            str_ends_with($path, '.ogg'), str_ends_with($path, '.opus') => 'audio/ogg',
+            str_ends_with($path, '.wav') => 'audio/wav',
+            str_ends_with($path, '.m4a'), str_ends_with($path, '.mp4') => 'audio/mp4',
+            str_ends_with($path, '.webm') => 'audio/webm',
+            default => 'audio/mpeg',
+        };
     }
 
     /**

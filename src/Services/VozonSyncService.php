@@ -89,24 +89,78 @@ final class VozonSyncService
     }
 
     /**
+     * Cooldown-throttled sync safe for first-visit / periodic web triggers.
+     *
+     * @return array{attempted: bool, success: bool, error: string}
+     */
+    public function syncIfDue(int $cooldownSeconds = 60, string $stateFile = ''): array
+    {
+        if (!$this->vozon->isConfigured()) {
+            return ['attempted' => false, 'success' => false, 'error' => 'Vozon API key is not configured in backend (.env or ~/.leadops/vozon-api-key.txt).'];
+        }
+        $lockPath = $stateFile !== '' ? $stateFile : (sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'leadops_vozon_sync.stamp');
+        $fp = @fopen($lockPath, 'c+');
+        if ($fp === false) {
+            return ['attempted' => false, 'success' => false, 'error' => ''];
+        }
+        if (!@flock($fp, LOCK_EX | LOCK_NB)) {
+            @fclose($fp);
+            return ['attempted' => false, 'success' => false, 'error' => ''];
+        }
+        try {
+            $rawState = trim((string) @stream_get_contents($fp));
+            $state = json_decode($rawState, true);
+            $lastTs = is_array($state) ? (int) ($state['ts'] ?? 0) : (int) $rawState;
+            $lastErr = is_array($state) ? (string) ($state['error'] ?? '') : '';
+            $hasCalls = (int) $this->db->pdo()->query('SELECT COUNT(*) FROM `calls` WHERE `deleted_at` IS NULL')->fetchColumn() > 0;
+            $effectiveCooldown = $hasCalls ? $cooldownSeconds : 10;
+            if ($lastTs > 0 && (time() - $lastTs) < $effectiveCooldown) {
+                return ['attempted' => false, 'success' => $lastErr === '', 'error' => $lastErr];
+            }
+            $res = $this->syncIncremental(!$hasCalls, 5, 10);
+            $errMsg = !empty($res['success']) ? '' : (string) ($res['error'] ?? 'Vozon sync failed.');
+            @ftruncate($fp, 0);
+            @rewind($fp);
+            @fwrite($fp, (string) json_encode(['ts' => time(), 'error' => $errMsg]));
+            @fflush($fp);
+            return ['attempted' => true, 'success' => !empty($res['success']), 'error' => $errMsg];
+        } catch (\Throwable $e) {
+            $this->logger->warning('Throttled Vozon sync skipped on error', ['error' => $e->getMessage()]);
+            return ['attempted' => true, 'success' => false, 'error' => $e->getMessage()];
+        } finally {
+            @flock($fp, LOCK_UN);
+            @fclose($fp);
+        }
+    }
+
+    /**
      * @return array{success: bool, active_refreshed: int, calls_synced: int, created_leads: int, updated_leads: int, error?: string}
      */
-    public function syncIncremental(bool $fullHistory = false): array
+    public function syncIncremental(bool $fullHistory = false, int $detailBudget = 15, int $timeBudgetSeconds = 12): array
     {
         if (!$this->vozon->isConfigured()) {
             return ['success' => false, 'active_refreshed' => 0, 'calls_synced' => 0, 'created_leads' => 0, 'updated_leads' => 0, 'error' => 'Vozon API key not configured.'];
         }
+        $startedAt = microtime(true);
 
         $agentsResp = $this->vozon->listAgents(true);
         if (!$agentsResp['success']) {
             return ['success' => false, 'active_refreshed' => 0, 'calls_synced' => 0, 'created_leads' => 0, 'updated_leads' => 0, 'error' => $agentsResp['error']];
         }
 
+        $this->bindDiscoveredAgentsToDepartments($agentsResp['agents']);
         $agentMap = [];
         foreach ($agentsResp['agents'] as $agent) {
             $agentMap[$agent['id']] = $agent['name'];
         }
         $deptByAgent = $this->departmentAgentMap();
+
+        if (!$fullHistory) {
+            $existingCallsCount = (int) $this->db->pdo()->query('SELECT COUNT(*) FROM `calls` WHERE `deleted_at` IS NULL')->fetchColumn();
+            if ($existingCallsCount === 0) {
+                $fullHistory = true;
+            }
+        }
 
         $activeRefreshed = 0;
         $callsSynced = 0;
@@ -125,9 +179,10 @@ final class VozonSyncService
             }
         }
 
-        // 2. Fetch recent pages (max 3 pages incremental, up to 25 on explicit fullHistory)
+        // 2. Fetch pages across ALL connected agents (and fallback account-wide /calls if needed)
         $maxPages = $fullHistory ? 25 : 3;
         $allCalls = [];
+        $seenIds = [];
         foreach ($agentMap as $agentId => $agentName) {
             for ($page = 1; $page <= $maxPages; $page++) {
                 $pageRes = $this->vozon->listCalls($agentId, $page, 100);
@@ -138,8 +193,10 @@ final class VozonSyncService
                     if (isset($item['call']) && is_array($item['call'])) {
                         $item = $item['call'];
                     }
-                    $itemAgent = (string) ($item['agentId'] ?? $agentId);
-                    if ($itemAgent === $agentId) {
+                    $cid = (string) ($item['id'] ?? ($item['callId'] ?? ($item['_id'] ?? '')));
+                    $itemAgent = (string) ($item['agentId'] ?? ($item['assistantId'] ?? (is_array($item['agent'] ?? null) ? ($item['agent']['id'] ?? ($item['agent']['_id'] ?? $agentId)) : $agentId)));
+                    if ($cid !== '' && !isset($seenIds[$cid]) && ($itemAgent === $agentId || $itemAgent === '')) {
+                        $seenIds[$cid] = true;
                         $item['_syncAgentId'] = $agentId;
                         $item['_syncAgentName'] = $agentName;
                         $allCalls[] = $item;
@@ -151,11 +208,67 @@ final class VozonSyncService
             }
         }
 
+        if ($allCalls === []) {
+            for ($page = 1; $page <= min($maxPages, 5); $page++) {
+                $pageRes = $this->vozon->listCalls('', $page, 100);
+                if (!$pageRes['success'] || $pageRes['calls'] === []) {
+                    break;
+                }
+                foreach ($pageRes['calls'] as $item) {
+                    if (isset($item['call']) && is_array($item['call'])) {
+                        $item = $item['call'];
+                    }
+                    $cid = (string) ($item['id'] ?? ($item['callId'] ?? ($item['_id'] ?? '')));
+                    if ($cid !== '' && !isset($seenIds[$cid])) {
+                        $seenIds[$cid] = true;
+                        $allCalls[] = $item;
+                    }
+                }
+                if ($page >= $pageRes['total_pages']) {
+                    break;
+                }
+            }
+        }
+
         usort($allCalls, static function (array $a, array $b): int {
             $ta = isset($a['startedAt']) ? (int) strtotime((string) $a['startedAt']) : 0;
             $tb = isset($b['startedAt']) ? (int) strtotime((string) $b['startedAt']) : 0;
             return $ta <=> $tb;
         });
+
+        $detailFetches = 0;
+        for ($idx = count($allCalls) - 1; $idx >= 0; $idx--) {
+            if ($detailFetches >= $detailBudget || (microtime(true) - $startedAt) >= $timeBudgetSeconds) {
+                break;
+            }
+            $call = $allCalls[$idx];
+            $cid = (string) ($call['id'] ?? ($call['callId'] ?? ($call['_id'] ?? '')));
+            $st = strtolower((string) ($call['status'] ?? ($call['call_status'] ?? '')));
+            $dur = (int) ($call['durationSeconds'] ?? ($call['duration'] ?? 0));
+            $needsEnrich = $cid !== ''
+                && ($dur > 0 || in_array($st, ['completed', 'ended', 'user-ended', 'agent-ended', 'success'], true))
+                && (CallClassifier::transcriptText($call) === '' || CallClassifier::extractRecordingUrl($call) === '');
+            if (!$needsEnrich) {
+                continue;
+            }
+            $existing = $this->calls->findByProviderCallId($cid);
+            if ($existing !== null) {
+                $hasStoredRec = !empty($existing['recording_url']);
+                $hasStoredTrans = !empty($existing['transcription']);
+                if ($hasStoredRec && $hasStoredTrans) {
+                    continue;
+                }
+                if ((time() - strtotime((string) ($existing['updated_at'] ?? '1970-01-01'))) > 3600) {
+                    // Older already-synced record; avoid wasting detail budget repeatedly
+                    continue;
+                }
+            }
+            $detail = $this->vozon->getCall($cid);
+            $detailFetches++;
+            if ($detail['success'] && !empty($detail['data'])) {
+                $allCalls[$idx] = array_replace($call, $detail['data']);
+            }
+        }
 
         foreach ($allCalls as $call) {
             $res = $this->ingestSingleProviderCall($call, $agentMap, $deptByAgent);
@@ -205,7 +318,7 @@ final class VozonSyncService
         $phoneE164 = PhoneNormalizer::toE164($rawContactPhone);
 
         $transcript = CallClassifier::transcriptText($call);
-        $recording = (string) ($call['recordingUrl'] ?? ($call['recording']['downloadUrl'] ?? ''));
+        $recording = CallClassifier::extractRecordingUrl($call);
         $mappedOutcome = CallClassifier::classify($call);
         $metadata = isset($call['metadata']) && is_array($call['metadata']) ? $call['metadata'] : [];
         $structured = isset($call['structuredOutput']) && is_array($call['structuredOutput']) ? $call['structuredOutput'] : [];
@@ -244,8 +357,27 @@ final class VozonSyncService
         if ($phoneE164 !== null) {
             $metaLeadId = isset($metadata['leadId']) ? (int) $metadata['leadId'] : 0;
             $existingLead = $metaLeadId > 0 ? $this->leads->findById($metaLeadId) : null;
+            if ($existingLead !== null && $deptId !== null && (int) $existingLead['department_id'] !== $deptId) {
+                // Only keep cross-dept match if HR Calling lead moved into HR Interview
+                $hrIntDept = $deptName === 'HR Calling' ? $this->departments->findByName('HR Interview') : null;
+                $isHrInterview = $hrIntDept !== null && (int) $existingLead['department_id'] === (int) $hrIntDept['id'];
+                if (!$isHrInterview) {
+                    $existingLead = null;
+                }
+            }
             if ($existingLead === null) {
-                $existingLead = $this->leads->findByPhoneAndOptionalDepartment($phoneE164, $deptId);
+                if ($deptId !== null) {
+                    $searchDepts = [$deptId];
+                    if ($deptName === 'HR Calling') {
+                        $hrIntDept = $this->departments->findByName('HR Interview');
+                        if ($hrIntDept !== null) {
+                            $searchDepts[] = (int) $hrIntDept['id'];
+                        }
+                    }
+                    $existingLead = $this->leads->findByPhoneInDepartments($phoneE164, $searchDepts);
+                } else {
+                    $existingLead = $this->leads->findByPhoneAndOptionalDepartment($phoneE164, null);
+                }
             }
 
             $notes = 'Synced from Vozon (' . $agentName . '); outcome: ' . $status . '.';
@@ -388,24 +520,116 @@ final class VozonSyncService
     }
 
     /**
+     * Fetch latest details for one Vozon call and persist transcript, recording, and outcome.
+     *
      * @return array<string, mixed>|null
      */
-    private function inferDepartmentFromAgentName(string $agentName): ?array
+    public function refreshSingleCallById(string $providerCallId): ?array
+    {
+        if (!$this->vozon->isConfigured() || trim($providerCallId) === '') {
+            return null;
+        }
+        $detail = $this->vozon->getCall($providerCallId);
+        if (!$detail['success'] || empty($detail['data'])) {
+            return $this->calls->findByProviderCallId($providerCallId);
+        }
+        $agentsResp = $this->vozon->listAgents();
+        $agentMap = [];
+        if ($agentsResp['success']) {
+            $this->bindDiscoveredAgentsToDepartments($agentsResp['agents']);
+            foreach ($agentsResp['agents'] as $a) {
+                $agentMap[$a['id']] = $a['name'];
+            }
+        }
+        $deptByAgent = $this->departmentAgentMap();
+        $this->ingestSingleProviderCall($detail['data'], $agentMap, $deptByAgent);
+        return $this->calls->findByProviderCallId($providerCallId);
+    }
+
+    /**
+     * Bind live Vozon agents (e.g. HR/HBO -> HR Calling, Parcel -> Parcel) when unassigned or stale.
+     *
+     * @param list<array{id: string, name: string, status: string}> $agents
+     */
+    private function bindDiscoveredAgentsToDepartments(array $agents): void
+    {
+        if ($agents === []) {
+            return;
+        }
+        $liveIds = [];
+        foreach ($agents as $agent) {
+            $liveIds[(string) $agent['id']] = true;
+        }
+        $allDepts = $this->departments->allEnabledWithCounts();
+        $byName = [];
+        $boundAgentIds = [];
+        foreach ($allDepts as $dept) {
+            $byName[(string) $dept['name']] = $dept;
+            $curId = trim((string) ($dept['vozon_agent_id'] ?? ''));
+            if ($curId !== '' && isset($liveIds[$curId])) {
+                $boundAgentIds[$curId] = true;
+            }
+        }
+        foreach ($agents as $agent) {
+            $aid = trim((string) ($agent['id'] ?? ''));
+            $aname = trim((string) ($agent['name'] ?? ''));
+            if ($aid === '' || isset($boundAgentIds[$aid])) {
+                continue;
+            }
+            $targetDeptName = $this->inferDepartmentNameFromAgentName($aname);
+            $deptRow = $byName[$targetDeptName] ?? null;
+            if ($deptRow === null) {
+                continue;
+            }
+            $curAgent = trim((string) ($deptRow['vozon_agent_id'] ?? ''));
+            if ($curAgent === '' || !isset($liveIds[$curAgent])) {
+                $this->departments->updateSettings(
+                    (int) $deptRow['id'],
+                    (string) $deptRow['calling_start'],
+                    (string) $deptRow['calling_end'],
+                    $aid,
+                    (int) $deptRow['auto_call_enabled'] === 1
+                );
+                $boundAgentIds[$aid] = true;
+                $byName[$targetDeptName]['vozon_agent_id'] = $aid;
+            }
+        }
+    }
+
+    private function inferDepartmentNameFromAgentName(string $agentName): string
     {
         $map = [
             'parcel' => 'Parcel',
+            'courier' => 'Parcel',
+            'delivery' => 'Parcel',
+            'dispatch' => 'Parcel',
+            'logistics' => 'Parcel',
             'account' => 'Accounts',
             'sales' => 'Sales',
             'payment' => 'Field Payment',
             'feedback' => 'Feedback',
             'complaint' => 'Complaints',
             'interview' => 'HR Interview',
+            'hbo' => 'HR Calling',
+            'hr-cbo' => 'HR Calling',
+            'cbo' => 'HR Calling',
+            'recruit' => 'HR Calling',
+            'hiring' => 'HR Calling',
+            'hr' => 'HR Calling',
         ];
         foreach ($map as $needle => $deptName) {
             if (stripos($agentName, $needle) !== false) {
-                return $this->departments->findByName($deptName);
+                return $deptName;
             }
         }
-        return $this->departments->findByName('HR Calling');
+        return 'HR Calling';
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function inferDepartmentFromAgentName(string $agentName): ?array
+    {
+        return $this->departments->findByName($this->inferDepartmentNameFromAgentName($agentName));
     }
 }

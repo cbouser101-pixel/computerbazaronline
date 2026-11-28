@@ -20,4 +20,10 @@ $createdAdmin = $container->userRepo->seedInitialAdmin(
     Env::get('DASHBOARD_ADMIN_PASSWORD', '')
 );
 
-echo "Seed complete. Departments ready. Initial admin created: " . ($createdAdmin ? 'yes' : 'no (already exists or env password < 12 chars)') . PHP_EOL;
+$syncCount = 0;
+if ($container->vozon->isConfigured()) {
+    $syncRes = $container->syncService->syncIncremental(true, 40, 45);
+    $syncCount = (int) ($syncRes['calls_synced'] ?? 0);
+}
+
+echo "Seed complete. Departments ready. Initial admin created: " . ($createdAdmin ? 'yes' : 'no (already exists or env password < 12 chars)') . ". Vozon calls synced: {$syncCount}." . PHP_EOL;

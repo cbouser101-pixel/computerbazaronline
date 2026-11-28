@@ -7,6 +7,7 @@ use LeadOps\Core\Clock;
 use LeadOps\Core\Container;
 use LeadOps\Core\Request;
 use LeadOps\Core\Response;
+use LeadOps\Domain\Call\CallClassifier;
 use LeadOps\Domain\Department\StageCatalog;
 use LeadOps\Security\RbacPolicy;
 use LeadOps\Security\Sanitizer;
@@ -185,6 +186,69 @@ final class CallController
         return Response::json($res, $code >= 400 ? $code : 200);
     }
 
+    public function syncNow(Request $req): Response
+    {
+        $user = $this->c->auth->user();
+        $returnTo = $req->postString('return_to', '/calls');
+        if (!in_array($returnTo, ['/calls', '/settings', '/contacts'], true)) {
+            $returnTo = '/calls';
+        }
+        $full = $req->postString('full', '0') === '1';
+        $res = $this->c->syncService->syncIncremental($full);
+        if ($req->wantsJson()) {
+            return Response::json($res, !empty($res['success']) ? 200 : 503);
+        }
+        if (!$res['success']) {
+            $_SESSION['flash_err'] = 'Vozon sync failed: ' . ($res['error'] ?? 'Check backend VOZON_API_KEY configuration.');
+        } else {
+            if ($user !== null) {
+                $this->c->auditRepo->log((int) $user['id'], (string) $user['username'], 'vozon_manual_sync', 'calls', 'sync', $res, $req->ip());
+            }
+            $_SESSION['flash_msg'] = sprintf(
+                'Synced %d Vozon call(s): %d new lead(s), %d updated lead(s).',
+                (int) $res['calls_synced'],
+                (int) $res['created_leads'],
+                (int) $res['updated_leads']
+            );
+        }
+        return Response::redirect($returnTo);
+    }
+
+    public function pollCall(Request $req): Response
+    {
+        $user = $this->c->auth->user();
+        $providerCallId = trim($req->param('id', ''));
+        if ($providerCallId === '') {
+            return Response::json(['success' => false, 'error' => 'Call ID is required.'], 400);
+        }
+        $call = $this->c->syncService->refreshSingleCallById($providerCallId);
+        if ($call === null) {
+            return Response::json(['success' => false, 'error' => 'Call not found yet.'], 404);
+        }
+        $deptId = $call['department_id'] !== null ? (int) $call['department_id'] : 0;
+        if ($deptId > 0 && $user !== null && !RbacPolicy::canAccessDepartment($user, $deptId)) {
+            return Response::json(['success' => false, 'error' => 'Forbidden.'], 403);
+        }
+        $status = strtolower((string) ($call['status'] ?? ''));
+        $isTerminal = in_array($status, ['completed', 'ended', 'user-ended', 'agent-ended', 'success', 'failed', 'no-answer', 'busy', 'missed', 'cancelled', 'canceled'], true);
+        $rawTranscript = (string) ($call['transcription'] ?? '');
+        $turns = CallClassifier::parseTurnsFromRaw($rawTranscript);
+        $hasRecording = !empty($call['recording_url']);
+
+        return Response::json([
+            'success' => true,
+            'local_call_id' => (int) $call['id'],
+            'provider_call_id' => (string) $call['provider_call_id'],
+            'status' => (string) $call['status'],
+            'duration_sec' => (int) ($call['duration_sec'] ?? 0),
+            'has_recording' => $hasRecording,
+            'audio_proxy_url' => $hasRecording ? ('/calls/' . (int) $call['id'] . '/audio') : '',
+            'transcript_turns' => $turns,
+            'transcript' => $rawTranscript,
+            'is_terminal' => $isTerminal,
+        ]);
+    }
+
     public function streamAudio(Request $req): Response
     {
         $user = $this->c->auth->user();
@@ -199,24 +263,87 @@ final class CallController
         }
 
         $allowedHosts = (array) $this->c->appConfig->get('vozon.allowed_media_hosts', []);
-        $safeUrl = Sanitizer::validateExternalMediaUrl((string) ($call['recording_url'] ?? ''), $allowedHosts);
-        if ($safeUrl === null) {
-            return Response::json(['success' => false, 'error' => 'Recording URL unavailable or rejected by media host allowlist.'], 404);
+        $rawUrl = (string) ($call['recording_url'] ?? '');
+        $safeUrl = Sanitizer::validateExternalMediaUrl($rawUrl, $allowedHosts);
+        $rangeHeader = $req->header('Range');
+
+        // Refresh expired or missing recording URL directly from Vozon API when possible
+        $isExpiredSignedUrl = $safeUrl !== null && preg_match('/[?&]expires=(\d+)/i', $safeUrl, $expMatch) && ((int) $expMatch[1] < (time() + 15));
+        $media = ($safeUrl !== null && !$isExpiredSignedUrl)
+            ? $this->c->vozon->fetchMedia($safeUrl, $rangeHeader !== '' ? $rangeHeader : null, $allowedHosts)
+            : ['success' => false, 'status' => 404, 'content_type' => '', 'body' => '', 'error' => 'Recording URL unavailable or expired.'];
+
+        if (
+            !$media['success']
+            && in_array((int) $media['status'], [401, 403, 404, 410], true)
+            && !empty($call['provider_call_id'])
+            && $this->c->vozon->isConfigured()
+        ) {
+            $detail = $this->c->vozon->getCall((string) $call['provider_call_id']);
+            if ($detail['success'] && !empty($detail['data'])) {
+                $freshUrl = CallClassifier::extractRecordingUrl($detail['data']);
+                $freshSafe = Sanitizer::validateExternalMediaUrl($freshUrl, $allowedHosts);
+                $freshTranscript = CallClassifier::transcriptText($detail['data']);
+                if ($freshSafe !== null || $freshTranscript !== '') {
+                    $this->c->db->pdo()->prepare(
+                        'UPDATE `calls` SET `recording_url` = COALESCE(NULLIF(?, \'\'), `recording_url`), `transcription` = COALESCE(NULLIF(?, \'\'), `transcription`), `updated_at` = ? WHERE `id` = ?'
+                    )->execute([$freshSafe ?? '', $freshTranscript, Clock::utcNow(), $callId]);
+                    if (!empty($call['lead_id'])) {
+                        $this->c->db->pdo()->prepare(
+                            'UPDATE `leads` SET `recording_url` = COALESCE(NULLIF(?, \'\'), `recording_url`), `transcript` = COALESCE(NULLIF(?, \'\'), `transcript`), `updated_at` = ? WHERE `id` = ?'
+                        )->execute([$freshSafe ?? '', $freshTranscript, Clock::utcNow(), (int) $call['lead_id']]);
+                    }
+                }
+                if ($freshSafe !== null) {
+                    $media = $this->c->vozon->fetchMedia($freshSafe, $rangeHeader !== '' ? $rangeHeader : null, $allowedHosts);
+                }
+            }
         }
 
-        $media = $this->c->vozon->fetchMedia($safeUrl);
         if (!$media['success']) {
-            return Response::json(['success' => false, 'error' => $media['error']], $media['status']);
+            return Response::json(['success' => false, 'error' => $media['error']], (int) $media['status']);
         }
 
         $body = $media['body'];
+        $totalLen = strlen($body);
         $contentType = $media['content_type'];
-        return Response::stream(200, [
+        $statusCode = (int) $media['status'];
+        $isDownload = $req->query('download') === '1';
+        $ext = match (strtolower(trim(explode(';', $contentType)[0]))) {
+            'audio/ogg', 'audio/opus' => 'ogg',
+            'audio/wav', 'audio/x-wav' => 'wav',
+            'audio/mp4', 'audio/m4a' => 'm4a',
+            'audio/webm' => 'webm',
+            default => 'mp3',
+        };
+        $disposition = ($isDownload ? 'attachment' : 'inline') . '; filename="call-' . $callId . '.' . $ext . '"';
+
+        $headers = [
             'Content-Type' => $contentType,
-            'Content-Length' => (string) strlen($body),
-            'Content-Disposition' => 'inline; filename="call-' . $callId . '.audio"',
+            'Accept-Ranges' => 'bytes',
+            'Content-Disposition' => $disposition,
             'Cache-Control' => 'private, max-age=300',
-        ], static function () use ($body): void {
+        ];
+
+        if ($statusCode === 206 && !empty($media['content_range'])) {
+            $headers['Content-Range'] = (string) $media['content_range'];
+            $headers['Content-Length'] = (string) $totalLen;
+        } elseif ($rangeHeader !== '' && $totalLen > 0 && preg_match('/^bytes=(\d+)-(\d*)$/i', trim($rangeHeader), $rm)) {
+            $start = (int) $rm[1];
+            $end = $rm[2] !== '' ? min((int) $rm[2], $totalLen - 1) : ($totalLen - 1);
+            if ($start <= $end && $start < $totalLen) {
+                $body = substr($body, $start, $end - $start + 1);
+                $statusCode = 206;
+                $headers['Content-Range'] = "bytes {$start}-{$end}/{$totalLen}";
+                $headers['Content-Length'] = (string) strlen($body);
+            } else {
+                return Response::stream(416, ['Content-Range' => "bytes */{$totalLen}"], static function (): void {});
+            }
+        } else {
+            $headers['Content-Length'] = (string) $totalLen;
+        }
+
+        return Response::stream($statusCode, $headers, static function () use ($body): void {
             echo $body;
         });
     }

@@ -80,19 +80,36 @@ final class FakeVozonClient implements VozonClientInterface
         ];
     }
 
+    public array $mediaResponses = [];
+    public array $detailCalls = [];
+
     public function getCall(string $callId): array
     {
+        if (isset($this->detailCalls[$callId])) {
+            return ['success' => true, 'http_code' => 200, 'data' => $this->detailCalls[$callId], 'error' => ''];
+        }
         return ['success' => true, 'http_code' => 200, 'data' => ['id' => $callId, 'status' => 'completed', 'durationSeconds' => 42], 'error' => ''];
     }
 
-    public function listCalls(string $agentId, int $page = 1, int $limit = 100): array
+    public array $listedCalls = [];
+
+    public function listCalls(string $agentId = '', int $page = 1, int $limit = 100): array
     {
-        return ['success' => true, 'http_code' => 200, 'calls' => [], 'total_pages' => 1, 'error' => ''];
+        if (isset($this->listedCallsByAgent[$agentId])) {
+            return ['success' => true, 'http_code' => 200, 'calls' => $this->listedCallsByAgent[$agentId], 'total_pages' => 1, 'error' => ''];
+        }
+        return ['success' => true, 'http_code' => 200, 'calls' => $this->listedCalls, 'total_pages' => 1, 'error' => ''];
     }
 
-    public function fetchMedia(string $url): array
+    /** @var array<string, list<array<string, mixed>>> */
+    public array $listedCallsByAgent = [];
+
+    public function fetchMedia(string $url, ?string $rangeHeader = null, array $allowedHosts = []): array
     {
-        return ['success' => true, 'status' => 200, 'content_type' => 'audio/mpeg', 'body' => 'FAKE_MP3_BYTES', 'error' => ''];
+        if ($this->mediaResponses !== []) {
+            return array_shift($this->mediaResponses);
+        }
+        return ['success' => true, 'status' => 200, 'content_type' => 'audio/mpeg', 'content_range' => '', 'body' => 'FAKE_MP3_BYTES_1234', 'error' => ''];
     }
 }
 
@@ -438,7 +455,7 @@ $t->run('Security headers, CSP nonce, Clear-Site-Data on logout, and audio proxy
     $t->assertSame('DENY', $headers['X-Frame-Options']);
     $t->assertSame('nosniff', $headers['X-Content-Type-Options']);
 
-    // Audio proxy
+    // Audio proxy: standard 200 + Accept-Ranges + Range 206 + expired signed URL refresh
     $hr = $c->deptRepo->findByName('HR Calling');
     $callId = $c->callRepo->upsertByProviderCallId([
         'provider_call_id' => 'vz_aud_1',
@@ -447,6 +464,35 @@ $t->run('Security headers, CSP nonce, Clear-Site-Data on logout, and audio proxy
     ]);
     $audioResp = $kernel->handle(new Request('GET', '/calls/' . $callId . '/audio', [], [], [], []));
     $t->assertSame(200, $audioResp->status());
+    $t->assertSame('bytes', $audioResp->headers()['Accept-Ranges'] ?? '');
+
+    $rangeResp = $kernel->handle(new Request('GET', '/calls/' . $callId . '/audio', [], [], [], ['HTTP_RANGE' => 'bytes=0-3']));
+    $t->assertSame(206, $rangeResp->status());
+    $t->assertSame('bytes 0-3/19', $rangeResp->headers()['Content-Range'] ?? '');
+
+    // Expired Vozon signed URL auto-refreshes via getCall()
+    $vozonRefresh = new FakeVozonClient();
+    [$cRef] = makeTestContainer($root, $vozonRefresh);
+    $_SESSION = [];
+    $cRef->userRepo->create('admin2', 'admin2@test.local', 'Admin2', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $cRef->auth->attemptLogin('admin2', 'VeryStrongPass123!', '127.0.0.1');
+    $hrRef = $cRef->deptRepo->findByName('HR Calling');
+    $refCallId = $cRef->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'vz_expired_1',
+        'department_id' => (int) $hrRef['id'],
+        'recording_url' => 'https://api.vozon.ai/api/public/recordings/old?expires=1000',
+    ]);
+    $vozonRefresh->detailCalls['vz_expired_1'] = [
+        'id' => 'vz_expired_1',
+        'recordingUrl' => 'https://cdn.vozon.ai/recordings/fresh.ogg',
+        'transcript' => [['role' => 'assistant', 'message' => 'Hello candidate'], ['role' => 'user', 'message' => 'Yes interested']],
+    ];
+    $refKernel = new AppKernel($cRef);
+    $refResp = $refKernel->handle(new Request('GET', '/calls/' . $refCallId . '/audio', [], [], [], []));
+    $t->assertSame(200, $refResp->status());
+    $updatedCall = $cRef->callRepo->findById($refCallId);
+    $t->assertSame('https://cdn.vozon.ai/recordings/fresh.ogg', $updatedCall['recording_url']);
+    $t->assertTrue(str_contains((string) $updatedCall['transcription'], 'Assistant: Hello candidate'));
 
     // Logout sets Clear-Site-Data
     $logoutResp = $kernel->handle(new Request('POST', '/logout', [], ['_csrf' => $csrf], [], []));
@@ -546,6 +592,11 @@ $t->run('MySQL and SQLite migration SQL files are well-formed and legacy snapsho
     $t->assertTrue(is_string($mysqlSql) && str_contains($mysqlSql, 'CREATE TABLE IF NOT EXISTS `outbound_call_jobs`'));
     $t->assertTrue(str_contains($mysqlSql, 'CREATE TABLE IF NOT EXISTS `call_logs`'));
 
+    $freshDb = Database::connect(['driver' => 'sqlite', 'sqlite' => ['path' => ':memory:']]);
+    $t->assertSame(false, $freshDb->hasTable('users'));
+    $freshDb->migrate($root . '/database/migrations');
+    $t->assertSame(true, $freshDb->hasTable('users'));
+
     $legacySnapshot = $root . '/storage/backups/app_database-legacy-snapshot.sqlite';
     if (is_file($legacySnapshot)) {
         $tmpTarget = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lo_mig_' . bin2hex(random_bytes(6)) . '.sqlite';
@@ -586,6 +637,160 @@ $t->run('CsvImportService imports valid rows, normalizes phones/sources, and ski
     $t->assertSame(1, $res['queued_calls'], json_encode($res));
     $savedLead = $c->leadRepo->findByPhoneAndOptionalDepartment('+919876512345');
     $t->assertTrue($savedLead !== null && $savedLead['source'] === 'WorkIndia Data', json_encode($savedLead));
+});
+
+$t->run('CallClassifier, VozonSyncService detail enrichment & Call views render structured transcripts and recordings cleanly', function () use ($root, $t): void {
+    // 1. JSON array & wrapper transcript parsing + candidate utterance classification
+    $jsonTurns = json_encode([
+        ['role' => 'assistant', 'message' => 'Hello Priya, calling from HR team.'],
+        ['role' => 'user', 'message' => 'Yes, I am interested in this job, schedule an interview.'],
+    ]);
+    $turns = CallClassifier::parseTurnsFromRaw($jsonTurns);
+    $t->assertSame(2, count($turns));
+    $t->assertSame('AI Voice Agent', $turns[0]['label']);
+    $t->assertSame('Candidate', $turns[1]['label']);
+    $t->assertSame('Interview Interested', CallClassifier::classify([
+        'status' => 'completed',
+        'durationSeconds' => 45,
+        'transcript' => $jsonTurns,
+    ]));
+
+    $t->assertSame('https://cdn.vozon.ai/a.ogg', CallClassifier::extractRecordingUrl([
+        'artifact' => ['recordingUrl' => 'https://cdn.vozon.ai/a.ogg'],
+    ]));
+
+    // 2. Sync enriches missing transcript/recording via getCall() when listCalls() omits them
+    $vozon = new FakeVozonClient();
+    $vozon->listedCalls = [
+        [
+            'id' => 'vz_real_sync_1',
+            'agentId' => 'agent_hr_live',
+            'callerNumber' => '+918071583001',
+            'calledNumber' => '+919876543210',
+            'direction' => 'outbound',
+            'status' => 'completed',
+            'durationSeconds' => 52,
+            'startedAt' => gmdate('c'),
+        ],
+    ];
+    $vozon->detailCalls['vz_real_sync_1'] = [
+        'id' => 'vz_real_sync_1',
+        'agentId' => 'agent_hr_live',
+        'callerNumber' => '+918071583001',
+        'calledNumber' => '+919876543210',
+        'direction' => 'outbound',
+        'status' => 'completed',
+        'durationSeconds' => 52,
+        'recordingUrl' => 'https://api.vozon.ai/api/public/recordings/vz_real_sync_1?expires=9999999999',
+        'transcription' => json_encode([
+            ['speaker' => 'assistant', 'text' => 'Good morning! Are you looking for a role?'],
+            ['speaker' => 'user', 'text' => 'Yes I am interested!'],
+        ]),
+        'metadata' => ['candidateName' => 'Priya Sharma'],
+    ];
+    [$c] = makeTestContainer($root, $vozon);
+    $syncRes = $c->syncService->syncIncremental(false);
+    $t->assertTrue($syncRes['success']);
+    $t->assertSame(1, $syncRes['calls_synced']);
+
+    $syncedCall = $c->callRepo->findByProviderCallId('vz_real_sync_1');
+    $t->assertTrue($syncedCall !== null);
+    $t->assertSame('https://api.vozon.ai/api/public/recordings/vz_real_sync_1?expires=9999999999', $syncedCall['recording_url']);
+    $t->assertTrue(str_contains((string) $syncedCall['transcription'], 'Assistant: Good morning!'));
+
+    // 3. Render /calls and /contacts views cleanly (speaker bubbles, no raw JSON dump)
+    $_SESSION = [];
+    $c->userRepo->create('ops', 'ops@test.local', 'Ops', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('ops', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+    $callsPage = $kernel->handle(new Request('GET', '/calls', [], [], [], []));
+    $t->assertSame(200, $callsPage->status());
+    $t->assertTrue(str_contains($callsPage->body(), 'AI Voice Agent'));
+    $t->assertTrue(!str_contains($callsPage->body(), '{"speaker":'));
+
+    $contactsPage = $kernel->handle(new Request('GET', '/contacts', ['department' => 'all'], [], [], []));
+    $t->assertSame(200, $contactsPage->status());
+    $t->assertTrue(str_contains($contactsPage->body(), 'Transcript &amp; Audio'));
+});
+
+$t->run('Single Vozon key routes HBO/HR and Parcel agents cleanly to their own departments & polls end-to-end', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents = [
+        ['id' => 'ag_hbo_real', 'name' => 'HBO Recruiting Agent', 'status' => 'active'],
+        ['id' => 'ag_parcel_real', 'name' => 'Parcel Delivery Support', 'status' => 'Live'],
+    ];
+    $vozon->listedCallsByAgent = [
+        'ag_hbo_real' => [[
+            'id' => 'call_hbo_1',
+            'agentId' => 'ag_hbo_real',
+            'callerNumber' => '+918071583001',
+            'calledNumber' => '+919900112233',
+            'direction' => 'outbound',
+            'status' => 'completed',
+            'durationSeconds' => 30,
+            'recordingUrl' => 'https://cdn.vozon.ai/hbo_1.mp3',
+            'transcript' => [['role' => 'assistant', 'message' => 'HR role call'], ['role' => 'user', 'message' => 'Not interested']],
+            'startedAt' => gmdate('c'),
+        ]],
+        'ag_parcel_real' => [[
+            'id' => 'call_parcel_1',
+            'agentId' => 'ag_parcel_real',
+            'callerNumber' => '+918071583002',
+            'calledNumber' => '+919900112233',
+            'direction' => 'outbound',
+            'status' => 'completed',
+            'durationSeconds' => 25,
+            'recordingUrl' => 'https://cdn.vozon.ai/parcel_1.mp3',
+            'transcript' => [['role' => 'assistant', 'message' => 'Parcel delivery check'], ['role' => 'user', 'message' => 'Delivered']],
+            'startedAt' => gmdate('c'),
+        ]],
+    ];
+
+    [$c] = makeTestContainer($root, $vozon);
+    $res = $c->syncService->syncIncremental();
+    $t->assertTrue($res['success']);
+    $t->assertSame(2, $res['calls_synced']);
+
+    // Departments automatically bound to live HBO and Parcel agent IDs
+    $hrDept = $c->deptRepo->findByName('HR Calling');
+    $parcelDept = $c->deptRepo->findByName('Parcel');
+    $t->assertSame('ag_hbo_real', $hrDept['vozon_agent_id']);
+    $t->assertSame('ag_parcel_real', $parcelDept['vozon_agent_id']);
+
+    // Same phone has isolated lead records in HR Calling and Parcel
+    $hrLead = $c->leadRepo->findByPhoneInDepartments('+919900112233', [(int) $hrDept['id']]);
+    $parcelLead = $c->leadRepo->findByPhoneInDepartments('+919900112233', [(int) $parcelDept['id']]);
+    $t->assertTrue($hrLead !== null && $parcelLead !== null);
+    $t->assertTrue((int) $hrLead['id'] !== (int) $parcelLead['id'], 'HR and Parcel leads must remain isolated');
+
+    // End-to-end manual call + /calls/poll/{id}
+    $_SESSION = [];
+    $c->userRepo->create('caller1', 'caller1@test.local', 'Caller', 'VeryStrongPass123!', RbacPolicy::ROLE_MANAGER, null);
+    $c->auth->attemptLogin('caller1', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+    $csrf = CsrfGuard::token();
+
+    $trig = $kernel->handle(new Request('POST', '/calls/trigger', [], ['_csrf' => $csrf, 'lead_id' => (string) $parcelLead['id']], [], []));
+    $t->assertSame(200, $trig->status());
+    $trigData = json_decode($trig->body(), true);
+    $t->assertTrue(!empty($trigData['vozon_call_id']));
+
+    $vozon->detailCalls[$trigData['vozon_call_id']] = [
+        'id' => $trigData['vozon_call_id'],
+        'agentId' => 'ag_parcel_real',
+        'callerNumber' => '+918071583002',
+        'calledNumber' => '+919900112233',
+        'status' => 'completed',
+        'durationSeconds' => 18,
+        'recordingUrl' => 'https://cdn.vozon.ai/parcel_live.mp3',
+        'transcript' => [['role' => 'assistant', 'message' => 'Your parcel arrived']],
+    ];
+    $poll = $kernel->handle(new Request('GET', '/calls/poll/' . $trigData['vozon_call_id'], [], [], [], []));
+    $t->assertSame(200, $poll->status());
+    $pollData = json_decode($poll->body(), true);
+    $t->assertSame(true, $pollData['has_recording']);
+    $t->assertSame(true, $pollData['is_terminal']);
+    $t->assertSame('Your parcel arrived', $pollData['transcript_turns'][0]['text']);
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

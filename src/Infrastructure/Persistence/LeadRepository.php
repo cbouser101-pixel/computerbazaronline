@@ -36,6 +36,34 @@ final class LeadRepository
     }
 
     /**
+     * Find lead matching phone strictly within one or more department IDs.
+     *
+     * @param list<int> $departmentIds
+     * @return array<string, mixed>|null
+     */
+    public function findByPhoneInDepartments(string $phoneE164, array $departmentIds): ?array
+    {
+        $cleanIds = array_values(array_unique(array_filter(array_map('intval', $departmentIds), static fn (int $x): bool => $x > 0)));
+        if ($cleanIds === []) {
+            return null;
+        }
+        $last10 = PhoneNormalizer::last10Digits($phoneE164);
+        $likeSuffix = $last10 !== '' ? ('%' . $last10) : $phoneE164;
+        $placeholders = implode(',', array_fill(0, count($cleanIds), '?'));
+        $stmt = $this->pdo->prepare(
+            "SELECT * FROM `leads`
+             WHERE `deleted_at` IS NULL AND `department_id` IN ($placeholders) AND (`phone_e164` = ? OR `phone_e164` LIKE ?)
+             ORDER BY CASE WHEN `phone_e164` = ? THEN 0 ELSE 1 END,
+                      CASE WHEN `name` = 'Name unavailable' OR `name` = '' THEN 1 ELSE 0 END,
+                      `id` DESC
+             LIMIT 1"
+        );
+        $stmt->execute(array_merge($cleanIds, [$phoneE164, $likeSuffix, $phoneE164]));
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
+    /**
      * @return array<string, mixed>|null
      */
     public function findByPhoneAndOptionalDepartment(string $phoneE164, ?int $departmentId = null): ?array
@@ -93,7 +121,20 @@ final class LeadRepository
         $offset = max(0, ($page - 1) * $perPage);
         $dataSql = "SELECT l.*, d.name AS department_name,
                            (SELECT q.status FROM `outbound_call_jobs` q WHERE q.lead_id = l.id ORDER BY q.id DESC LIMIT 1) AS auto_call_status,
-                           (SELECT c.id FROM `calls` c WHERE c.provider_call_id = l.vozon_call_id AND c.deleted_at IS NULL LIMIT 1) AS call_id
+                           COALESCE(
+                               (SELECT c1.id FROM `calls` c1 WHERE c1.provider_call_id = l.vozon_call_id AND l.vozon_call_id != '' AND c1.deleted_at IS NULL AND c1.recording_url IS NOT NULL AND c1.recording_url != '' ORDER BY c1.id DESC LIMIT 1),
+                               (SELECT c2.id FROM `calls` c2 WHERE c2.lead_id = l.id AND c2.deleted_at IS NULL AND c2.recording_url IS NOT NULL AND c2.recording_url != '' ORDER BY c2.id DESC LIMIT 1),
+                               (SELECT c3.id FROM `calls` c3 WHERE c3.provider_call_id = l.vozon_call_id AND l.vozon_call_id != '' AND c3.deleted_at IS NULL ORDER BY c3.id DESC LIMIT 1),
+                               (SELECT c4.id FROM `calls` c4 WHERE c4.lead_id = l.id AND c4.deleted_at IS NULL ORDER BY c4.id DESC LIMIT 1)
+                           ) AS call_id,
+                           COALESCE(
+                               (SELECT c1r.recording_url FROM `calls` c1r WHERE c1r.provider_call_id = l.vozon_call_id AND l.vozon_call_id != '' AND c1r.deleted_at IS NULL AND c1r.recording_url IS NOT NULL AND c1r.recording_url != '' ORDER BY c1r.id DESC LIMIT 1),
+                               (SELECT c2r.recording_url FROM `calls` c2r WHERE c2r.lead_id = l.id AND c2r.deleted_at IS NULL AND c2r.recording_url IS NOT NULL AND c2r.recording_url != '' ORDER BY c2r.id DESC LIMIT 1)
+                           ) AS call_recording_url,
+                           COALESCE(
+                               (SELECT c1t.transcription FROM `calls` c1t WHERE c1t.provider_call_id = l.vozon_call_id AND l.vozon_call_id != '' AND c1t.deleted_at IS NULL AND c1t.transcription IS NOT NULL AND c1t.transcription != '' ORDER BY c1t.id DESC LIMIT 1),
+                               (SELECT c2t.transcription FROM `calls` c2t WHERE c2t.lead_id = l.id AND c2t.deleted_at IS NULL AND c2t.transcription IS NOT NULL AND c2t.transcription != '' ORDER BY c2t.id DESC LIMIT 1)
+                           ) AS call_transcription
                     FROM `leads` l
                     INNER JOIN `departments` d ON d.id = l.department_id
                     $whereSql

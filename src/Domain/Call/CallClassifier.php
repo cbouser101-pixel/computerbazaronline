@@ -73,27 +73,28 @@ final class CallClassifier
      */
     public static function transcriptText(array $call): string
     {
-        foreach (['transcription_text', 'transcript_text'] as $field) {
-            if (!empty($call[$field]) && is_string($call[$field])) {
-                return trim($call[$field]);
+        foreach (['transcript', 'transcription', 'messages', 'turns', 'conversation'] as $arrField) {
+            if (!empty($call[$arrField]) && is_array($call[$arrField])) {
+                $turns = self::normalizeTurnArray($call[$arrField]);
+                if ($turns !== []) {
+                    return self::formatTurnsToText($turns);
+                }
             }
         }
-        if (!empty($call['transcript']) && is_array($call['transcript'])) {
-            $lines = [];
-            foreach ($call['transcript'] as $turn) {
-                if (!is_array($turn)) {
+        foreach (['transcription_text', 'transcript_text', 'transcriptText', 'transcript', 'transcription', 'dialogue'] as $strField) {
+            if (!empty($call[$strField]) && is_string($call[$strField])) {
+                $raw = trim($call[$strField]);
+                if ($raw === '') {
                     continue;
                 }
-                $role = isset($turn['role']) ? ucfirst((string) $turn['role']) : 'Speaker';
-                $text = (string) ($turn['text'] ?? ($turn['message'] ?? ($turn['content'] ?? '')));
-                if (trim($text) !== '') {
-                    $lines[] = $role . ': ' . trim($text);
+                if ($raw[0] === '[' || $raw[0] === '{') {
+                    $turns = self::parseTurnsFromRaw($raw);
+                    if ($turns !== []) {
+                        return self::formatTurnsToText($turns);
+                    }
                 }
+                return $raw;
             }
-            return implode("\n", $lines);
-        }
-        if (!empty($call['transcript']) && is_string($call['transcript'])) {
-            return trim($call['transcript']);
         }
         return '';
     }
@@ -103,25 +104,190 @@ final class CallClassifier
      */
     private static function extractCandidateUtterances(array $call): string
     {
-        if (!empty($call['transcript']) && is_array($call['transcript'])) {
-            $parts = [];
-            foreach ($call['transcript'] as $turn) {
-                if (!is_array($turn)) {
-                    continue;
+        foreach (['transcript', 'transcription', 'messages', 'turns'] as $arrField) {
+            if (!empty($call[$arrField]) && is_array($call[$arrField])) {
+                $parts = [];
+                foreach (self::normalizeTurnArray($call[$arrField]) as $turn) {
+                    if ($turn['role'] === 'user') {
+                        $parts[] = $turn['text'];
+                    }
                 }
-                $role = strtolower((string) ($turn['role'] ?? ''));
-                if (in_array($role, ['user', 'customer', 'caller', 'candidate'], true)) {
-                    $parts[] = (string) ($turn['text'] ?? ($turn['message'] ?? ''));
+                if ($parts !== []) {
+                    return strtolower(implode(' ', $parts));
                 }
             }
-            return strtolower(implode(' ', $parts));
         }
 
         $raw = self::transcriptText($call);
-        if ($raw !== '' && preg_match_all('/(?:customer|candidate|user|caller)\s*:\s*([^\n]+)/iu', $raw, $matches)) {
-            return strtolower(implode(' ', $matches[1]));
+        if ($raw === '') {
+            return '';
+        }
+        $parts = [];
+        foreach (self::parseTurnsFromRaw($raw) as $turn) {
+            if ($turn['role'] === 'user') {
+                $parts[] = $turn['text'];
+            }
+        }
+        return strtolower(implode(' ', $parts));
+    }
+
+    /**
+     * @param array<string, mixed> $call
+     */
+    public static function extractRecordingUrl(array $call): string
+    {
+        $candidates = [
+            $call['recordingUrl'] ?? null,
+            $call['recording_url'] ?? null,
+            $call['audioUrl'] ?? null,
+            $call['audio_url'] ?? null,
+            $call['mediaUrl'] ?? null,
+            isset($call['recording']) && is_array($call['recording'])
+                ? ($call['recording']['downloadUrl'] ?? ($call['recording']['url'] ?? ($call['recording']['mp3Url'] ?? null)))
+                : null,
+            isset($call['artifact']) && is_array($call['artifact'])
+                ? ($call['artifact']['recordingUrl'] ?? ($call['artifact']['stereoRecordingUrl'] ?? null))
+                : null,
+        ];
+        foreach ($candidates as $url) {
+            if (is_string($url) && trim($url) !== '') {
+                return trim($url);
+            }
         }
         return '';
+    }
+
+    /**
+     * Parse raw DB/API transcript (JSON turns or plain text) into clean dialog turns.
+     *
+     * @return list<array{role: string, label: string, text: string}>
+     */
+    public static function parseTurnsFromRaw(?string $raw): array
+    {
+        $trimmed = trim(str_replace("\r", '', (string) $raw));
+        if ($trimmed === '') {
+            return [];
+        }
+
+        if ($trimmed[0] === '[' || $trimmed[0] === '{') {
+            $decoded = json_decode($trimmed, true);
+            if (is_array($decoded)) {
+                $items = $decoded;
+                foreach (['transcript', 'transcription', 'messages', 'turns', 'conversation', 'dialogue'] as $wrapper) {
+                    if (isset($decoded[$wrapper]) && is_array($decoded[$wrapper])) {
+                        $items = $decoded[$wrapper];
+                        break;
+                    }
+                }
+                if (isset($items[0]) || $items === []) {
+                    $turns = self::normalizeTurnArray($items);
+                    if ($turns !== []) {
+                        return $turns;
+                    }
+                }
+            }
+        }
+
+        $turns = [];
+        $lines = preg_split('/\n+/', $trimmed) ?: [];
+        foreach ($lines as $line) {
+            $line = trim($line);
+            if ($line === '') {
+                continue;
+            }
+            if (preg_match('/^(assistant|ai voice agent|ai agent|agent|ai|bot|model|system|user|candidate|caller|customer|human)\s*:\s*(.*)$/iu', $line, $m)) {
+                $role = self::normalizeSpeakerRole($m[1]);
+                $text = trim($m[2]);
+                if ($text !== '') {
+                    $turns[] = [
+                        'role' => $role,
+                        'label' => self::speakerLabelForRole($role),
+                        'text' => $text,
+                    ];
+                }
+            } elseif ($turns !== []) {
+                $last = count($turns) - 1;
+                $turns[$last]['text'] .= "\n" . $line;
+            } else {
+                $turns[] = [
+                    'role' => 'system',
+                    'label' => 'Transcript',
+                    'text' => $line,
+                ];
+            }
+        }
+        return $turns;
+    }
+
+    /**
+     * @param array<mixed> $items
+     * @return list<array{role: string, label: string, text: string}>
+     */
+    public static function normalizeTurnArray(array $items): array
+    {
+        $turns = [];
+        foreach ($items as $item) {
+            if (!is_array($item)) {
+                if (is_string($item) && trim($item) !== '') {
+                    $turns[] = ['role' => 'system', 'label' => 'Transcript', 'text' => trim($item)];
+                }
+                continue;
+            }
+            $rawRole = (string) ($item['role'] ?? ($item['speaker'] ?? ($item['sender'] ?? ($item['participant'] ?? ($item['from'] ?? ($item['type'] ?? ''))))));
+            $role = self::normalizeSpeakerRole($rawRole);
+            $rawText = $item['text'] ?? ($item['message'] ?? ($item['content'] ?? ($item['utterance'] ?? ($item['transcript'] ?? ''))));
+            if (is_array($rawText)) {
+                $rawText = implode(' ', array_map(static fn ($x): string => is_scalar($x) ? (string) $x : '', $rawText));
+            }
+            $text = trim((string) $rawText);
+            if ($text === '') {
+                continue;
+            }
+            $turns[] = [
+                'role' => $role,
+                'label' => self::speakerLabelForRole($role),
+                'text' => $text,
+            ];
+        }
+        return $turns;
+    }
+
+    private static function normalizeSpeakerRole(string $rawRole): string
+    {
+        $r = strtolower(trim($rawRole));
+        if (in_array($r, ['assistant', 'ai voice agent', 'ai agent', 'agent', 'ai', 'bot', 'model'], true)) {
+            return 'assistant';
+        }
+        if (in_array($r, ['user', 'candidate', 'caller', 'customer', 'human'], true)) {
+            return 'user';
+        }
+        return 'system';
+    }
+
+    private static function speakerLabelForRole(string $role): string
+    {
+        return match ($role) {
+            'assistant' => 'AI Voice Agent',
+            'user' => 'Candidate',
+            default => 'Transcript',
+        };
+    }
+
+    /**
+     * @param list<array{role: string, label: string, text: string}> $turns
+     */
+    private static function formatTurnsToText(array $turns): string
+    {
+        $lines = [];
+        foreach ($turns as $turn) {
+            $prefix = match ($turn['role']) {
+                'assistant' => 'Assistant',
+                'user' => 'User',
+                default => 'Transcript',
+            };
+            $lines[] = $prefix . ': ' . $turn['text'];
+        }
+        return implode("\n", $lines);
     }
 
     public static function validContactName($value): string

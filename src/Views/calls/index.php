@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 use LeadOps\Core\Clock;
+use LeadOps\Domain\Call\CallClassifier;
 use LeadOps\Http\Controllers\CallController;
 use LeadOps\Security\CsrfGuard;
 use LeadOps\Security\RbacPolicy;
@@ -14,6 +15,7 @@ $rows = $data['rows'];
 $agents = $data['agents'];
 $total = (int) $data['total'];
 $canDelete = RbacPolicy::can($user, 'calls.delete');
+$canSync = RbacPolicy::can($user, 'leads.call');
 $deptName = $selectedDept ? (string) $selectedDept['name'] : '';
 ?>
 <div class="page-header">
@@ -22,8 +24,15 @@ $deptName = $selectedDept ? (string) $selectedDept['name'] : '';
         <p id="callRefreshStatus">Live Call Ledger · All timestamps rendered in IST</p>
     </div>
     <div class="header-actions">
+        <?php if ($canSync): ?>
+            <form method="POST" action="/calls/sync" class="inline-form">
+                <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                <input type="hidden" name="return_to" value="/calls">
+                <button type="submit" class="btn btn-primary">Sync Vozon Calls</button>
+            </form>
+        <?php endif; ?>
         <button type="button" id="btnRefreshCalls" class="btn btn-secondary">Refresh Metrics</button>
-        <a href="/calls?<?= $e(http_build_query(array_merge($_GET, ['export' => 'csv']))) ?>" class="btn btn-primary">Export CSV</a>
+        <a href="/calls?<?= $e(http_build_query(array_merge($_GET, ['export' => 'csv']))) ?>" class="btn btn-secondary">Export CSV</a>
     </div>
 </div>
 
@@ -106,7 +115,7 @@ $deptName = $selectedDept ? (string) $selectedDept['name'] : '';
             </thead>
             <tbody>
                 <?php if ($rows === []): ?>
-                    <tr><td colspan="7">No call records found.</td></tr>
+                    <tr><td colspan="7">No Vozon call records synced yet. Configure your Vozon API key in <a href="/settings">System Settings</a> and click <strong>Sync Vozon Calls</strong> above.</td></tr>
                 <?php else: ?>
                     <?php foreach ($rows as $c):
                         $cid = (int) $c['id'];
@@ -151,11 +160,27 @@ $deptName = $selectedDept ? (string) $selectedDept['name'] : '';
                                 <?php endif; ?>
                                 <?php if (!empty($c['recording_url'])): ?>
                                     <div class="mb-12">
-                                        <audio controls preload="none" src="/calls/<?= $cid ?>/audio" class="audio-player"></audio>
+                                        <audio controls preload="metadata" src="/calls/<?= $cid ?>/audio" class="audio-player" data-audio-player></audio>
+                                        <div class="flex-between mt-12">
+                                            <span class="text-muted audio-error-msg hidden"></span>
+                                            <a href="/calls/<?= $cid ?>/audio?download=1" class="btn btn-secondary btn-sm">Download Audio</a>
+                                        </div>
                                     </div>
+                                <?php else: ?>
+                                    <p class="text-muted mb-12">No voice recording URL returned for this call.</p>
                                 <?php endif; ?>
-                                <?php if ($transcript !== ''): ?>
-                                    <pre class="transcript-message"><?= $e($transcript) ?></pre>
+                                <?php $turns = CallClassifier::parseTurnsFromRaw($transcript); ?>
+                                <?php if ($turns !== []): ?>
+                                    <div class="transcript-thread">
+                                        <?php foreach ($turns as $turn):
+                                            $turnCls = $turn['role'] === 'assistant' ? 'agent' : ($turn['role'] === 'user' ? 'customer' : '');
+                                            ?>
+                                            <div class="transcript-turn <?= $turnCls ?>">
+                                                <div class="transcript-speaker"><?= $e($turn['label']) ?></div>
+                                                <p class="transcript-message"><?= $e($turn['text']) ?></p>
+                                            </div>
+                                        <?php endforeach; ?>
+                                    </div>
                                 <?php else: ?>
                                     <span class="text-muted">No transcript recorded.</span>
                                 <?php endif; ?>

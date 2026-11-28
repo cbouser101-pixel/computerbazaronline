@@ -77,8 +77,7 @@ final class CallDispatchService
         }
         $liveAgents = [];
         foreach ($agentsResp['agents'] as $agent) {
-            $st = strtolower((string) $agent['status']);
-            if ($st === '' || $st === 'live') {
+            if (self::isAgentUsable((string) ($agent['status'] ?? ''))) {
                 $liveAgents[(string) $agent['id']] = (string) $agent['name'];
             }
         }
@@ -272,14 +271,29 @@ final class CallDispatchService
         if (!$agentsResp['success']) {
             return ['success' => false, 'http_code' => $agentsResp['http_code'] ?: 503, 'error' => $agentsResp['error']];
         }
+        $deptName = (string) ($lead['department_name'] ?? '');
         $agentName = $agentId;
         $agentIsLive = false;
+        $matchedConfigured = false;
         foreach ($agentsResp['agents'] as $agent) {
-            if ($agent['id'] === $agentId) {
-                $agentName = $agent['name'];
-                $st = strtolower((string) $agent['status']);
-                $agentIsLive = ($st === '' || $st === 'live');
+            if ((string) $agent['id'] === $agentId) {
+                $matchedConfigured = true;
+                $agentName = (string) $agent['name'];
+                $agentIsLive = self::isAgentUsable((string) ($agent['status'] ?? ''));
                 break;
+            }
+        }
+        if (!$matchedConfigured) {
+            foreach ($agentsResp['agents'] as $agent) {
+                if (!self::isAgentUsable((string) ($agent['status'] ?? ''))) {
+                    continue;
+                }
+                if (self::agentMatchesDepartment((string) $agent['name'], $deptName)) {
+                    $agentId = (string) $agent['id'];
+                    $agentName = (string) $agent['name'];
+                    $agentIsLive = true;
+                    break;
+                }
             }
         }
         if (!$agentIsLive) {
@@ -382,5 +396,23 @@ final class CallDispatchService
             return $nowHm >= $startHm && $nowHm <= $endHm;
         }
         return $nowHm >= $startHm || $nowHm <= $endHm;
+    }
+
+    private static function isAgentUsable(string $status): bool
+    {
+        $st = strtolower(trim($status));
+        return !in_array($st, ['draft', 'inactive', 'paused', 'disabled', 'archived', 'deleted'], true);
+    }
+
+    private static function agentMatchesDepartment(string $agentName, string $departmentName): bool
+    {
+        $an = strtolower($agentName);
+        if (strcasecmp($departmentName, 'Parcel') === 0) {
+            return str_contains($an, 'parcel') || str_contains($an, 'courier') || str_contains($an, 'delivery') || str_contains($an, 'dispatch');
+        }
+        if (strcasecmp($departmentName, 'HR Calling') === 0 || strcasecmp($departmentName, 'HR Interview') === 0) {
+            return str_contains($an, 'hr') || str_contains($an, 'cbo') || str_contains($an, 'hbo') || str_contains($an, 'recruit') || str_contains($an, 'hiring');
+        }
+        return false;
     }
 }

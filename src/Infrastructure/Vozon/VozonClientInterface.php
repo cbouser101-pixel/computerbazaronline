@@ -26,10 +26,11 @@ interface VozonClientInterface
     /**
      * @return array{success: bool, http_code: int, calls: list<array<string, mixed>>, total_pages: int, error: string}
      */
-    public function listCalls(string $agentId, int $page = 1, int $limit = 100): array;
+    public function listCalls(string $agentId = '', int $page = 1, int $limit = 100): array;
 
     /**
-     * @return array{success: bool, status: int, content_type: string, body: string, error: string}
+     * @param list<string> $allowedHosts
+     * @return array{success: bool, status: int, content_type: string, content_range?: string, body: string, error: string}
      */
-    public function fetchMedia(string $url): array;
+    public function fetchMedia(string $url, ?string $rangeHeader = null, array $allowedHosts = []): array;
 }

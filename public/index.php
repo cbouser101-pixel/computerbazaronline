@@ -22,7 +22,10 @@ if (!$isExternalEndpoint) {
     $container->auth->startSession($request, $root . '/storage/sessions');
 }
 
-// Auto-bootstrap initial admin ONLY if users table is empty & valid env credentials exist
+// Self-bootstrap schema on a blank database & create initial admin/departments if missing
+if (!$container->db->hasTable('users')) {
+    $container->db->migrate($root . '/database/migrations');
+}
 if ($container->auth->userCount() === 0) {
     $container->deptRepo->seedDefaults((string) $container->appConfig->get('vozon.default_agent_id', ''));
     $container->userRepo->seedInitialAdmin(

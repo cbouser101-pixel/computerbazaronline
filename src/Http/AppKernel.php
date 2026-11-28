@@ -29,6 +29,13 @@ final class AppKernel
         $this->c = $c;
     }
 
+    /** @var list<string> */
+    private const AUTO_SYNC_PATHS = [
+        '/', '/index.php', '/performance', '/performance.php', '/departments', '/departments.php',
+        '/workspace', '/workspace.php', '/department', '/department.php', '/contacts', '/contacts.php',
+        '/campaigns', '/campaigns.php', '/calls', '/calls.php', '/interviews', '/interviews.php',
+    ];
+
     public function handle(Request $req): Response
     {
         $nonce = SecurityHeaders::generateNonce();
@@ -36,6 +43,19 @@ final class AppKernel
         $isLogout = in_array($req->path(), ['/logout', '/logout.php'], true) && $req->isPost();
 
         try {
+            if (
+                $req->method() === 'GET'
+                && in_array($req->path(), self::AUTO_SYNC_PATHS, true)
+                && $req->query('ajax') !== '1'
+                && $req->query('export') === ''
+                && $this->c->appConfig->get('env') !== 'testing'
+                && $this->c->auth->user() !== null
+            ) {
+                $syncState = $this->c->syncService->syncIfDue(60, $this->c->rootPath . '/storage/vozon_sync.stamp');
+                if ($syncState['error'] !== '' && empty($_SESSION['flash_err'])) {
+                    $_SESSION['flash_err'] = 'Vozon Sync Error: ' . $syncState['error'] . ' Set valid VOZON_API_KEY in backend .env or ~/.leadops/vozon-api-key.txt.';
+                }
+            }
             $router = $this->buildRouter();
             $response = $router->dispatch($req);
         } catch (\Throwable $e) {
@@ -84,6 +104,7 @@ final class AppKernel
 
         // Public health & auth
         $r->get('/health', [$apiCtrl, 'health']);
+        $r->get('/favicon.ico', static fn (): Response => Response::html('', 204));
         $r->get('/login', [$authCtrl, 'showLogin'], [$fetchGuard]);
         $r->get('/login.php', [$authCtrl, 'showLogin'], [$fetchGuard]);
         $r->post('/login', [$authCtrl, 'handleLogin'], [$fetchGuard, $csrf]);
@@ -139,8 +160,10 @@ final class AppKernel
         // Calls & Audio Proxy
         $r->get('/calls', [$callCtrl, 'index'], $auth('calls.view'));
         $r->get('/calls.php', [$callCtrl, 'index'], $auth('calls.view'));
+        $r->post('/calls/sync', [$callCtrl, 'syncNow'], $auth('leads.call'));
         $r->post('/calls/delete', [$callCtrl, 'delete'], $auth('calls.delete'));
         $r->post('/calls/trigger', [$callCtrl, 'triggerManual'], $auth('leads.call'));
+        $r->get('/calls/poll/{id}', [$callCtrl, 'pollCall'], $auth('leads.call'));
         $r->get('/calls/{id}/audio', [$callCtrl, 'streamAudio'], $auth('calls.view'));
 
         // Interviews

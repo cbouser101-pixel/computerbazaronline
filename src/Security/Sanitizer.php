@@ -75,6 +75,43 @@ final class Sanitizer
     }
 
     /**
+     * Ensure external hostname resolves only to public non-reserved IP addresses.
+     */
+    public static function isPublicHostIp(string $host): bool
+    {
+        $host = strtolower(trim($host));
+        if ($host === '' || $host === 'localhost') {
+            return false;
+        }
+        $flags = FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE;
+        if (filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            return filter_var($host, FILTER_VALIDATE_IP, $flags) !== false;
+        }
+        $ips = @gethostbynamel($host);
+        if (is_array($ips) && $ips !== []) {
+            foreach ($ips as $ip) {
+                if (filter_var($ip, FILTER_VALIDATE_IP, $flags) === false) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        if (function_exists('dns_get_record')) {
+            $aaaa = @dns_get_record($host, DNS_AAAA);
+            if (is_array($aaaa) && $aaaa !== []) {
+                foreach ($aaaa as $rec) {
+                    $ip6 = (string) ($rec['ipv6'] ?? '');
+                    if ($ip6 === '' || filter_var($ip6, FILTER_VALIDATE_IP, $flags) === false) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Neutralize Excel / Calc CSV formula injection.
      */
     public static function csvCell(string $value): string

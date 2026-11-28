@@ -28,16 +28,27 @@ $csrf = CsrfGuard::token();
     <section class="software-card">
         <div class="card-header-clean">
             <h2 class="card-title-clean">Vozon AI Configuration (AES-256-GCM Encrypted)</h2>
-            <button type="button" id="btnTestVozon" class="btn btn-secondary btn-sm">Test Connection</button>
+            <div class="flex-gap">
+                <button type="button" id="btnTestVozon" class="btn btn-secondary btn-sm">Test Connection</button>
+                <form method="POST" action="/calls/sync" class="inline-form">
+                    <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                    <input type="hidden" name="return_to" value="/settings">
+                    <button type="submit" class="btn btn-primary btn-sm">Sync Vozon Calls</button>
+                </form>
+            </div>
         </div>
-        <p id="testVozonResult" class="text-muted mb-12">Active API Key: <span class="mono"><?= $e($maskedVozonKey) ?></span> · Webhook Secret: <span class="mono"><?= $e($maskedWebhookSecret) ?></span></p>
+        <p id="testVozonResult" class="text-muted mb-12">
+            Active Backend API Key: <span class="badge <?= !empty($backendVozonManaged) ? 'badge-success' : 'badge-neutral' ?>"><?= !empty($backendVozonManaged) ? 'Loaded from Backend' : 'Not in Backend' ?></span>
+            <span class="mono"><?= $e($maskedVozonKey) ?></span> · Webhook Secret: <span class="mono"><?= $e($maskedWebhookSecret) ?></span>
+        </p>
+        <p class="text-muted mb-12">Single master Vozon key loaded from backend <code>.env</code> (<code>VOZON_API_KEY</code>) or <code>~/.leadops/vozon-api-key.txt</code> grants access to all agents (HR/HBO &amp; Parcel).</p>
         <?php if (!$cryptoReady): ?>
-            <div class="alert alert-danger">Set <code>APP_KEY</code> in <code>.env</code> to enable encrypted credential updates.</div>
+            <div class="alert alert-danger">Set <code>APP_KEY</code> in <code>.env</code> to enable encrypted credential overrides.</div>
         <?php endif; ?>
         <form method="POST" action="/settings/vozon">
             <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
             <div class="field">
-                <label for="sVozonKey">New Vozon API Key (leave blank to keep current)</label>
+                <label for="sVozonKey">Optional Vozon API Key Override (leave blank to use backend key)</label>
                 <input id="sVozonKey" name="vozon_api_key" type="password" class="form-control" autocomplete="off">
             </div>
             <div class="field">

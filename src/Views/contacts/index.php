@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 
+use LeadOps\Domain\Call\CallClassifier;
 use LeadOps\Domain\Department\StageCatalog;
 use LeadOps\Security\CsrfGuard;
 use LeadOps\Security\RbacPolicy;
@@ -159,6 +160,9 @@ $canCamp = RbacPolicy::can($user, 'campaigns.manage');
                             'Call Received' => 'badge-info',
                             default => 'badge-neutral',
                         };
+                        $effectiveTranscript = trim((string) ($l['transcript'] ?: ($l['call_transcription'] ?? '')));
+                        $transcriptTurns = CallClassifier::parseTurnsFromRaw($effectiveTranscript);
+                        $hasRecording = !empty($l['call_id']) && (!empty($l['call_recording_url']) || !empty($l['recording_url']));
                         $leadPayload = Sanitizer::jsonForScript([
                             'id' => $lid,
                             'name' => $l['name'],
@@ -167,7 +171,9 @@ $canCamp = RbacPolicy::can($user, 'campaigns.manage');
                             'source' => $l['source'],
                             'interest_summary' => $l['interest_summary'],
                             'ai_notes' => $l['ai_notes'],
-                            'transcript' => $l['transcript'],
+                            'transcript' => $effectiveTranscript,
+                            'transcript_turns' => $transcriptTurns,
+                            'has_recording' => $hasRecording,
                             'call_id' => $l['call_id'] ? (int) $l['call_id'] : null,
                         ]);
                         ?>
@@ -210,8 +216,10 @@ $canCamp = RbacPolicy::can($user, 'campaigns.manage');
                                 <?php endif; ?>
                             </td>
                             <td data-label="Transcript">
-                                <?php if (!empty($l['transcript']) || !empty($l['call_id'])): ?>
-                                    <button type="button" class="btn btn-secondary btn-sm" data-view-transcript data-lead-json="<?= $e($leadPayload) ?>">View Transcript &amp; Audio</button>
+                                <?php if ($transcriptTurns !== [] || $hasRecording): ?>
+                                    <button type="button" class="btn btn-secondary btn-sm" data-view-transcript data-lead-json="<?= $e($leadPayload) ?>">
+                                        <?= $hasRecording && $transcriptTurns !== [] ? 'Transcript &amp; Audio' : ($hasRecording ? 'Play Recording' : 'View Transcript') ?>
+                                    </button>
                                 <?php else: ?>
                                     <span class="text-muted">None yet</span>
                                 <?php endif; ?>
@@ -327,7 +335,11 @@ $canCamp = RbacPolicy::can($user, 'campaigns.manage');
         </div>
         <div id="tModalAudioBox" class="software-card hidden">
             <strong class="kpi-label mb-12">Call Recording</strong>
-            <audio id="tModalAudio" controls class="audio-player"></audio>
+            <audio id="tModalAudio" controls preload="metadata" class="audio-player" data-audio-player></audio>
+            <div class="flex-between mt-12">
+                <span id="tModalAudioErr" class="text-muted audio-error-msg hidden"></span>
+                <a id="tModalAudioDownload" href="#" class="btn btn-secondary btn-sm hidden">Download Audio</a>
+            </div>
         </div>
         <div id="tModalTurns" class="transcript-thread"></div>
     </div>
@@ -344,6 +356,10 @@ $canCamp = RbacPolicy::can($user, 'campaigns.manage');
     <div class="dialog-body">
         <p id="aiCallStatus"><strong>Connecting...</strong></p>
         <p id="aiCallNotes" class="text-muted mt-12"></p>
+        <div id="aiCallLiveBox" class="mt-12 hidden">
+            <audio id="aiCallAudio" controls preload="metadata" class="audio-player mb-12 hidden" data-audio-player></audio>
+            <div id="aiCallTurns" class="transcript-thread"></div>
+        </div>
     </div>
     <div class="dialog-footer">
         <button type="button" class="btn btn-primary" data-close-dialog autofocus>Close</button>

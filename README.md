@@ -25,8 +25,8 @@ php -S localhost:8000 -t public
 
 ## Plesk Production Deployment
 1. Upload the project directory outside/above `httpdocs` (or point Plesk **Document Root** to `httpdocs/public`).
-2. Configure `.env` with `APP_ENV=production`, `APP_KEY=base64:...`, MySQL credentials, `VOZON_API_KEY`, and `VOZON_WEBHOOK_SECRET`.
-3. Run once via SSH/Plesk CLI:
+2. Configure `.env` with `APP_ENV=production`, `APP_KEY=base64:...`, MySQL credentials, `VOZON_API_KEY` (single master key in backend accesses all agents such as HR-CBO and Parcel), and `VOZON_WEBHOOK_SECRET`.
+3. Optionally run once via SSH/Plesk CLI (or let the first web request auto-create schema, departments, admin user, and initial Vozon sync):
    ```bash
    php bin/migrate.php
    php bin/seed.php

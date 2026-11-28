@@ -212,6 +212,79 @@
         });
     }
 
+    function parseClientTranscriptTurns(raw, leadName) {
+        var trimmed = (raw || '').replace(/\r/g, '').trim();
+        if (!trimmed) return [];
+        if (trimmed[0] === '[' || trimmed[0] === '{') {
+            try {
+                var parsed = JSON.parse(trimmed);
+                var items = Array.isArray(parsed) ? parsed : (parsed.transcript || parsed.transcription || parsed.messages || parsed.turns || []);
+                if (Array.isArray(items) && items.length) {
+                    var parsedTurns = [];
+                    items.forEach(function (item) {
+                        if (!item || typeof item !== 'object') return;
+                        var role = String(item.role || item.speaker || item.sender || '').toLowerCase();
+                        var text = String(item.text || item.message || item.content || item.utterance || '').trim();
+                        if (!text) return;
+                        var isAgent = /^(assistant|ai voice agent|ai agent|agent|ai|bot|model)$/.test(role);
+                        var isUser = /^(user|candidate|caller|customer|human)$/.test(role);
+                        parsedTurns.push({
+                            role: isAgent ? 'assistant' : (isUser ? 'user' : 'system'),
+                            label: isAgent ? 'AI Voice Agent' : (isUser ? (leadName || 'Candidate') : 'Transcript'),
+                            text: text
+                        });
+                    });
+                    if (parsedTurns.length) return parsedTurns;
+                }
+            } catch (err) {}
+        }
+        var out = [];
+        trimmed.split(/\n+/).forEach(function (line) {
+            var clean = line.trim();
+            if (!clean) return;
+            var m = clean.match(/^(assistant|ai voice agent|ai agent|agent|ai|bot|model|system|user|candidate|caller|customer|human)\s*:\s*(.*)$/i);
+            if (m) {
+                var spk = m[1].toLowerCase();
+                var isAgent = /^(assistant|ai voice agent|ai agent|agent|ai|bot|model)$/.test(spk);
+                var isUser = /^(user|candidate|caller|customer|human)$/.test(spk);
+                out.push({
+                    role: isAgent ? 'assistant' : (isUser ? 'user' : 'system'),
+                    label: isAgent ? 'AI Voice Agent' : (isUser ? (leadName || 'Candidate') : 'Transcript'),
+                    text: m[2].trim()
+                });
+            } else if (out.length) {
+                out[out.length - 1].text += '\n' + clean;
+            } else {
+                out.push({ role: 'system', label: 'Transcript', text: clean });
+            }
+        });
+        return out;
+    }
+
+    function bindAudioErrorFeedback(audioEl) {
+        if (!audioEl || audioEl.dataset.errBound === '1') return;
+        audioEl.dataset.errBound = '1';
+        var findErrEl = function () {
+            var parent = audioEl.parentElement;
+            return parent ? parent.querySelector('.audio-error-msg') : null;
+        };
+        audioEl.addEventListener('error', function () {
+            if (!audioEl.getAttribute('src')) return;
+            var errEl = findErrEl();
+            if (!errEl) return;
+            errEl.textContent = 'Recording stream unavailable (check Vozon API key or call status).';
+            errEl.classList.remove('hidden');
+        });
+        audioEl.addEventListener('canplay', function () {
+            var errEl = findErrEl();
+            if (errEl) {
+                errEl.textContent = '';
+                errEl.classList.add('hidden');
+            }
+        });
+    }
+    document.querySelectorAll('audio[data-audio-player]').forEach(bindAudioErrorFeedback);
+
     // 5. Contacts: Transcript modal & Manual AI Call modal
     var transcriptDialog = document.getElementById('transcriptModal');
     document.addEventListener('click', function (e) {
@@ -228,36 +301,51 @@
 
         var audioBox = document.getElementById('tModalAudioBox');
         var audioPlayer = document.getElementById('tModalAudio');
-        if (lead.call_id) {
-            audioPlayer.src = '/calls/' + encodeURIComponent(lead.call_id) + '/audio';
+        var audioErr = document.getElementById('tModalAudioErr');
+        var audioDl = document.getElementById('tModalAudioDownload');
+        if (audioErr) {
+            audioErr.textContent = '';
+            audioErr.classList.add('hidden');
+        }
+        var canPlay = Boolean(lead.call_id) && (lead.has_recording !== false);
+        if (canPlay) {
+            var streamUrl = '/calls/' + encodeURIComponent(lead.call_id) + '/audio';
+            audioPlayer.src = streamUrl;
+            audioPlayer.load();
+            bindAudioErrorFeedback(audioPlayer);
+            if (audioDl) {
+                audioDl.href = streamUrl + '?download=1';
+                audioDl.classList.remove('hidden');
+            }
             audioBox.classList.remove('hidden');
         } else {
+            audioPlayer.pause();
             audioPlayer.removeAttribute('src');
+            if (audioDl) audioDl.classList.add('hidden');
             audioBox.classList.add('hidden');
         }
 
         var container = document.getElementById('tModalTurns');
         container.replaceChildren();
-        var raw = lead.transcript || '';
-        var lines = raw ? raw.split(/\r?\n/) : [];
-        if (!lines.length) {
+        var turns = Array.isArray(lead.transcript_turns) && lead.transcript_turns.length
+            ? lead.transcript_turns
+            : parseClientTranscriptTurns(lead.transcript || '', lead.name || 'Candidate');
+        if (!turns.length) {
             var empty = document.createElement('p');
             empty.className = 'text-muted';
             empty.textContent = 'No transcript turns recorded.';
             container.appendChild(empty);
         } else {
-            lines.forEach(function (line) {
-                var trimmed = line.trim();
-                if (!trimmed) return;
-                var isAgent = /^(assistant|ai|agent|bot)\s*:/i.test(trimmed);
+            turns.forEach(function (turn) {
                 var div = document.createElement('div');
-                div.className = 'transcript-turn ' + (isAgent ? 'agent' : 'customer');
+                var cls = turn.role === 'assistant' ? 'agent' : (turn.role === 'user' ? 'customer' : '');
+                div.className = 'transcript-turn' + (cls ? ' ' + cls : '');
                 var sp = document.createElement('div');
                 sp.className = 'transcript-speaker';
-                sp.textContent = isAgent ? 'AI Voice Agent' : (lead.name || 'Candidate');
+                sp.textContent = turn.role === 'user' ? (lead.name || turn.label || 'Candidate') : (turn.label || 'AI Voice Agent');
                 var msg = document.createElement('p');
                 msg.className = 'transcript-message';
-                msg.textContent = trimmed.replace(/^(assistant|ai|agent|bot|user|candidate|caller|customer)\s*:\s*/i, '');
+                msg.textContent = turn.text || '';
                 div.appendChild(sp);
                 div.appendChild(msg);
                 container.appendChild(div);
@@ -268,6 +356,13 @@
 
     var aiCallDialog = document.getElementById('aiCallDialog');
     var timerHandle = null;
+    var pollHandle = null;
+    if (aiCallDialog) {
+        aiCallDialog.addEventListener('close', function () {
+            clearInterval(timerHandle);
+            clearInterval(pollHandle);
+        });
+    }
     document.addEventListener('click', function (e) {
         var btn = e.target.closest('[data-trigger-call]');
         if (!btn || !aiCallDialog) return;
@@ -275,15 +370,22 @@
         var leadName = btn.getAttribute('data-lead-name') || 'Candidate';
         var leadPhone = btn.getAttribute('data-lead-phone') || '';
 
+        clearInterval(timerHandle);
+        clearInterval(pollHandle);
         document.getElementById('aiCallName').textContent = leadName;
         document.getElementById('aiCallPhone').textContent = leadPhone;
         document.getElementById('aiCallStatus').textContent = 'Submitting outbound call to Vozon AI...';
         document.getElementById('aiCallNotes').textContent = 'Waiting for telephony gateway response...';
         document.getElementById('aiCallTimer').textContent = '00:00';
+        var liveBox = document.getElementById('aiCallLiveBox');
+        var liveAudio = document.getElementById('aiCallAudio');
+        var liveTurns = document.getElementById('aiCallTurns');
+        if (liveBox) liveBox.classList.add('hidden');
+        if (liveAudio) { liveAudio.pause(); liveAudio.removeAttribute('src'); liveAudio.classList.add('hidden'); }
+        if (liveTurns) liveTurns.replaceChildren();
         aiCallDialog.showModal();
 
         var secs = 0;
-        clearInterval(timerHandle);
         timerHandle = setInterval(function () {
             secs++;
             var m = String(Math.floor(secs / 60)).padStart(2, '0');
@@ -305,14 +407,68 @@
         })
             .then(function (r) { return r.json(); })
             .then(function (data) {
-                clearInterval(timerHandle);
                 document.getElementById('aiCallStatus').textContent = data.success
                     ? (data.status || 'Queued')
                     : ('Rejected: ' + (data.telecom_error || data.error || 'Call failed'));
                 document.getElementById('aiCallNotes').textContent = data.ai_notes || data.transcript || '';
+                if (!data.success || !data.vozon_call_id) {
+                    clearInterval(timerHandle);
+                    return;
+                }
+                var polls = 0;
+                var callIdEnc = encodeURIComponent(data.vozon_call_id);
+                pollHandle = setInterval(function () {
+                    polls++;
+                    if (polls > 30 || !aiCallDialog.open) {
+                        clearInterval(pollHandle);
+                        clearInterval(timerHandle);
+                        return;
+                    }
+                    fetch('/calls/poll/' + callIdEnc, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+                        .then(function (pr) { return pr.json(); })
+                        .then(function (p) {
+                            if (!p || !p.success) return;
+                            document.getElementById('aiCallStatus').textContent = 'Vozon status: ' + (p.status || 'live');
+                            if (p.has_recording && p.audio_proxy_url && liveAudio && liveBox) {
+                                liveBox.classList.remove('hidden');
+                                if (liveAudio.getAttribute('src') !== p.audio_proxy_url) {
+                                    liveAudio.src = p.audio_proxy_url;
+                                    liveAudio.load();
+                                    bindAudioErrorFeedback(liveAudio);
+                                }
+                                liveAudio.classList.remove('hidden');
+                            }
+                            var pTurns = Array.isArray(p.transcript_turns) && p.transcript_turns.length
+                                ? p.transcript_turns
+                                : parseClientTranscriptTurns(p.transcript || '', leadName);
+                            if (pTurns.length && liveTurns && liveBox) {
+                                liveBox.classList.remove('hidden');
+                                liveTurns.replaceChildren();
+                                pTurns.forEach(function (t) {
+                                    var d = document.createElement('div');
+                                    d.className = 'transcript-turn ' + (t.role === 'assistant' ? 'agent' : (t.role === 'user' ? 'customer' : ''));
+                                    var sp = document.createElement('div');
+                                    sp.className = 'transcript-speaker';
+                                    sp.textContent = t.role === 'user' ? leadName : (t.label || 'AI Voice Agent');
+                                    var msg = document.createElement('p');
+                                    msg.className = 'transcript-message';
+                                    msg.textContent = t.text || '';
+                                    d.appendChild(sp);
+                                    d.appendChild(msg);
+                                    liveTurns.appendChild(d);
+                                });
+                            }
+                            if (p.is_terminal) {
+                                clearInterval(pollHandle);
+                                clearInterval(timerHandle);
+                            }
+                        })
+                        .catch(function () {});
+                }, 3000);
             })
             .catch(function (err) {
                 clearInterval(timerHandle);
+                clearInterval(pollHandle);
                 document.getElementById('aiCallStatus').textContent = 'Request failed';
                 document.getElementById('aiCallNotes').textContent = String(err);
             });
@@ -341,14 +497,14 @@
                     opt.value = agent.id;
                     var st = String(agent.status || '');
                     opt.textContent = agent.name + (st ? ' (' + st + ')' : '');
-                    if (st && st.toLowerCase() !== 'live') opt.disabled = true;
+                    if (st && /^(draft|inactive|paused|disabled|archived|deleted)$/i.test(st)) opt.disabled = true;
                     if (selectedVal && String(selectedVal) === String(agent.id)) opt.selected = true;
                     selectEl.appendChild(opt);
                 });
                 selectEl.disabled = false;
             })
             .catch(function () {
-                if (errorEl) errorEl.textContent = 'Check Vozon API key in System Settings.';
+                if (errorEl) errorEl.textContent = 'Check backend VOZON_API_KEY configuration.';
                 selectEl.disabled = false;
             });
     }
