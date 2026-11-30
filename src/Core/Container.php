@@ -6,6 +6,7 @@ namespace LeadOps\Core;
 use LeadOps\Infrastructure\Persistence\ApiKeyRepository;
 use LeadOps\Infrastructure\Persistence\AuditRepository;
 use LeadOps\Infrastructure\Persistence\CallRepository;
+use LeadOps\Infrastructure\Persistence\CrmWebhookRepository;
 use LeadOps\Infrastructure\Persistence\CampaignRepository;
 use LeadOps\Infrastructure\Persistence\DepartmentRepository;
 use LeadOps\Infrastructure\Persistence\InterviewRepository;
@@ -20,6 +21,7 @@ use LeadOps\Security\RateLimiter;
 use LeadOps\Services\AnalyticsService;
 use LeadOps\Services\CallDispatchService;
 use LeadOps\Services\CampaignService;
+use LeadOps\Services\CrmWebhookService;
 use LeadOps\Services\CsvImportService;
 use LeadOps\Services\LeadIngestionService;
 use LeadOps\Services\VozonSyncService;
@@ -40,6 +42,7 @@ final class Container
     public DepartmentRepository $deptRepo;
     public UserRepository $userRepo;
     public ApiKeyRepository $apiKeyRepo;
+    public CrmWebhookRepository $crmWebhookRepo;
     public LeadRepository $leadRepo;
     public CallRepository $callRepo;
     public InterviewRepository $interviewRepo;
@@ -53,6 +56,7 @@ final class Container
     public LeadIngestionService $ingestionService;
     public CallDispatchService $dispatchService;
     public VozonSyncService $syncService;
+    public CrmWebhookService $crmWebhookService;
     public CampaignService $campaignService;
     public CsvImportService $csvImportService;
     public AnalyticsService $analyticsService;
@@ -83,6 +87,7 @@ final class Container
         $this->deptRepo = new DepartmentRepository($pdo);
         $this->userRepo = new UserRepository($pdo);
         $this->apiKeyRepo = new ApiKeyRepository($pdo);
+        $this->crmWebhookRepo = new CrmWebhookRepository($pdo);
         $this->leadRepo = new LeadRepository($pdo);
         $this->callRepo = new CallRepository($pdo);
         $this->interviewRepo = new InterviewRepository($pdo);
@@ -121,7 +126,16 @@ final class Container
             $this->deptRepo,
             $this->interviewRepo,
             $this->campaignRepo,
-            $logger
+            $logger,
+            $this->crmWebhookRepo,
+            (string) $appConfig->get('crm.result_webhook_url', '') !== ''
+                && (string) $appConfig->get('crm.result_webhook_secret', '') !== ''
+        );
+        $this->crmWebhookService = new CrmWebhookService(
+            $this->crmWebhookRepo,
+            $logger,
+            (string) $appConfig->get('crm.result_webhook_url', ''),
+            (string) $appConfig->get('crm.result_webhook_secret', '')
         );
         $this->campaignService = new CampaignService(
             $db,

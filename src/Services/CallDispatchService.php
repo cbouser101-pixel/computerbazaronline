@@ -161,6 +161,13 @@ final class CallDispatchService
                 'source' => (string) $job['source'],
                 'trigger' => (string) $job['trigger_type'],
             ];
+            if (!empty($job['external_id'])) {
+                $metadata['externalId'] = (string) $job['external_id'];
+            }
+            $customFields = json_decode((string) ($job['custom_fields_json'] ?? ''), true);
+            if (is_array($customFields) && $customFields !== []) {
+                $metadata['customFields'] = $customFields;
+            }
             if ($campaignId !== null) {
                 $metadata['campaignId'] = (string) $campaignId;
             }

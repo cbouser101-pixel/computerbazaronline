@@ -23,6 +23,10 @@ php bin/seed.php
 php -S localhost:8000 -t public
 ```
 
+## Client CRM Integration
+See [docs/crm-integration.md](docs/crm-integration.md) for the lead payload, per-department/source API keys, custom fields, and signed call-result callback contract.
+For handoff-ready payloads, field lists, examples, and stage names for every built-in department, see [docs/crm-departments/README.md](docs/crm-departments/README.md).
+
 ## Plesk Production Deployment
 1. Upload the project directory outside/above `httpdocs` (or point Plesk **Document Root** to `httpdocs/public`).
 2. Configure `.env` with `APP_ENV=production`, `APP_KEY=base64:...`, MySQL credentials, `VOZON_API_KEY` (single master key in backend accesses all agents such as HR-CBO and Parcel), and `VOZON_WEBHOOK_SECRET`.

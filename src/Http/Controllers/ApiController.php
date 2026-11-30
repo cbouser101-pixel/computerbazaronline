@@ -44,7 +44,8 @@ final class ApiController
             true,
             null,
             is_array($apiKey) ? ('api_key:' . $apiKey['key_prefix']) : 'api',
-            $req->ip()
+            $req->ip(),
+            is_array($apiKey) ? (int) $apiKey['id'] : null
         );
 
         if (!$res['ok']) {
@@ -57,7 +58,9 @@ final class ApiController
             'deduplicated' => $res['deduplicated'],
             'department' => $res['department'],
             'source' => $res['source'],
+            'external_id' => $res['external_id'],
             'automatic_call_status' => !empty($res['auto_call_queued']) ? 'queued' : 'skipped',
+            'do_not_call' => !empty($res['do_not_call']),
         ], !empty($res['deduplicated']) ? 200 : 202);
     }
 
@@ -111,6 +114,7 @@ final class ApiController
     {
         $scheduled = $this->c->campaignService->processDueScheduledCampaigns();
         $dispatched = $this->c->dispatchService->dispatchDueJobs((int) $this->c->appConfig->get('worker.batch_size', 10));
+        $crmCallbacks = $this->c->crmWebhookService->deliverDueEvents((int) $this->c->appConfig->get('worker.batch_size', 10));
         return Response::json([
             'success' => true,
             'scheduled_started' => $scheduled,
@@ -118,6 +122,7 @@ final class ApiController
             'waiting' => $dispatched['waiting'],
             'failed' => $dispatched['failed'],
             'reclaimed' => $dispatched['reclaimed'],
+            'crm_callbacks_delivered' => $crmCallbacks,
         ]);
     }
 

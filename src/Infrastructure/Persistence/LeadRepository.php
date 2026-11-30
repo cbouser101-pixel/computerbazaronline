@@ -36,6 +36,22 @@ final class LeadRepository
     }
 
     /**
+     * @return array<string, mixed>|null
+     */
+    public function findByExternalReference(int $apiKeyId, string $externalId): ?array
+    {
+        if ($apiKeyId <= 0 || $externalId === '') {
+            return null;
+        }
+        $stmt = $this->pdo->prepare(
+            'SELECT * FROM `leads` WHERE `api_key_id` = ? AND `external_id` = ? AND `deleted_at` IS NULL LIMIT 1'
+        );
+        $stmt->execute([$apiKeyId, $externalId]);
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
+    /**
      * Find lead matching phone strictly within one or more department IDs.
      *
      * @param list<int> $departmentIds
@@ -299,8 +315,8 @@ final class LeadRepository
     {
         $now = Clock::utcNow();
         $stmt = $this->pdo->prepare(
-            'INSERT INTO `leads` (`department_id`, `source`, `name`, `phone_raw`, `phone_e164`, `email`, `city`, `call_status`, `department_stage`, `call_duration`, `ai_notes`, `interest_summary`, `vozon_call_id`, `recording_url`, `transcript`, `follow_up_date`, `followup_consent`, `do_not_call`, `created_at`, `updated_at`)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+            'INSERT INTO `leads` (`department_id`, `source`, `name`, `phone_raw`, `phone_e164`, `email`, `city`, `call_status`, `department_stage`, `call_duration`, `ai_notes`, `interest_summary`, `vozon_call_id`, `recording_url`, `transcript`, `follow_up_date`, `followup_consent`, `do_not_call`, `api_key_id`, `external_id`, `custom_fields_json`, `created_at`, `updated_at`)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         );
         $stmt->execute([
             (int) $data['department_id'],
@@ -321,6 +337,9 @@ final class LeadRepository
             $data['follow_up_date'] ?? null,
             (int) ($data['followup_consent'] ?? 0),
             (int) ($data['do_not_call'] ?? 0),
+            $data['api_key_id'] ?? null,
+            $data['external_id'] ?? null,
+            $data['custom_fields_json'] ?? null,
             $data['created_at'] ?? $now,
             $now,
         ]);
@@ -367,6 +386,12 @@ final class LeadRepository
     {
         $stmt = $this->pdo->prepare('UPDATE `leads` SET `do_not_call` = ?, `followup_consent` = ?, `updated_at` = ? WHERE `id` = ? AND `deleted_at` IS NULL');
         $stmt->execute([$doNotCall ? 1 : 0, $followupConsent ? 1 : 0, Clock::utcNow(), $leadId]);
+    }
+
+    public function markDoNotCall(int $leadId): void
+    {
+        $stmt = $this->pdo->prepare('UPDATE `leads` SET `do_not_call` = 1, `updated_at` = ? WHERE `id` = ? AND `deleted_at` IS NULL');
+        $stmt->execute([Clock::utcNow(), $leadId]);
     }
 
     public function softDelete(int $leadId, ?int $departmentId = null): bool

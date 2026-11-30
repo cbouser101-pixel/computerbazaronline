@@ -24,6 +24,7 @@ $runTick = static function () use ($container): void {
     $scheduled = $container->campaignService->processDueScheduledCampaigns();
     $batchSize = (int) $container->appConfig->get('worker.batch_size', 10);
     $dispatched = $container->dispatchService->dispatchDueJobs($batchSize);
+    $crmCallbacks = $container->crmWebhookService->deliverDueEvents($batchSize);
     $synced = ['calls_synced' => 0];
     if ($container->vozon->isConfigured()) {
         $synced = $container->syncService->syncIncremental(false);
@@ -32,6 +33,7 @@ $runTick = static function () use ($container): void {
         'scheduled_started' => $scheduled,
         'dispatched' => $dispatched,
         'calls_synced' => $synced['calls_synced'] ?? 0,
+        'crm_callbacks_delivered' => $crmCallbacks,
     ]);
 };
 

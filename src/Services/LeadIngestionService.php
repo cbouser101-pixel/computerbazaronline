@@ -40,7 +40,7 @@ final class LeadIngestionService
      * @param array<string, mixed> $input
      * @return array{ok: bool, error?: string, lead_id?: int, deduplicated?: bool, auto_call_queued?: bool, department?: string, source?: string}
      */
-    public function ingest(array $input, bool $enqueueAutoCall = true, ?int $actorUserId = null, string $actorName = 'api', string $ip = ''): array
+    public function ingest(array $input, bool $enqueueAutoCall = true, ?int $actorUserId = null, string $actorName = 'api', string $ip = '', ?int $apiKeyId = null): array
     {
         $name = Sanitizer::cleanString((string) ($input['name'] ?? ''), 120);
         $phoneRaw = Sanitizer::cleanString((string) ($input['phone'] ?? ''), 40);
@@ -59,16 +59,35 @@ final class LeadIngestionService
         }
 
         $deptName = Sanitizer::cleanString((string) ($input['department'] ?? 'HR Calling'), 100);
-        $dept = $this->departments->findByName($deptName) ?? $this->departments->findByName('HR Calling');
+        $dept = $this->departments->findByName($deptName);
         if ($dept === null) {
-            return ['ok' => false, 'error' => 'Target department is unavailable.'];
+            return ['ok' => false, 'error' => 'Target department is unavailable or disabled.'];
         }
         $deptId = (int) $dept['id'];
         $resolvedDeptName = (string) $dept['name'];
         $source = SourceCatalog::normalize((string) ($input['source'] ?? SourceCatalog::SOURCE_OTHER));
         $initialStage = StageCatalog::initialStageFor($resolvedDeptName);
         $notes = Sanitizer::cleanString((string) ($input['ai_notes'] ?? 'Ingested into LeadOps'), 500);
-        $consent = !empty($input['followup_consent']) ? 1 : 0;
+        $consent = self::inputFlag($input['followup_consent'] ?? false) ? 1 : 0;
+        $doNotCall = self::inputFlag($input['do_not_call'] ?? false);
+        $externalIdRaw = $input['external_id'] ?? ($input['crm_lead_id'] ?? '');
+        if (!is_scalar($externalIdRaw) && $externalIdRaw !== null) {
+            return ['ok' => false, 'error' => 'external_id must be a string or number.'];
+        }
+        $externalId = Sanitizer::cleanString((string) $externalIdRaw, 150);
+        $customFields = $input['custom_fields'] ?? [];
+        if (!is_array($customFields) || count($customFields) > 50) {
+            return ['ok' => false, 'error' => 'custom_fields must be an object with no more than 50 fields.'];
+        }
+        foreach ($customFields as $key => $value) {
+            if (!is_string($key) || !preg_match('/^[A-Za-z][A-Za-z0-9_]{0,63}$/', $key) || (!is_scalar($value) && $value !== null)) {
+                return ['ok' => false, 'error' => 'custom_fields keys must be valid names and values must be scalar or null.'];
+            }
+        }
+        $customFieldsJson = json_encode($customFields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($customFieldsJson === false || strlen($customFieldsJson) > 8192) {
+            return ['ok' => false, 'error' => 'custom_fields must be valid JSON no larger than 8 KB.'];
+        }
 
         $result = $this->db->transaction(function () use (
             $dept,
@@ -83,23 +102,39 @@ final class LeadIngestionService
             $initialStage,
             $notes,
             $consent,
+            $doNotCall,
+            $externalId,
+            $customFieldsJson,
+            $apiKeyId,
             $enqueueAutoCall
         ): array {
-            $existing = $this->leads->findByPhoneAndOptionalDepartment($phoneE164, $deptId);
+            $existing = ($apiKeyId !== null && $externalId !== '')
+                ? $this->leads->findByExternalReference($apiKeyId, $externalId)
+                : $this->leads->findByPhoneAndOptionalDepartment($phoneE164, $deptId);
             if ($existing !== null) {
                 $existingId = (int) $existing['id'];
-                // Fill missing fields if empty, without overwriting real attribution or completed call outcomes
                 $pdo = $this->db->pdo();
-                $upd = $pdo->prepare(
-                    "UPDATE `leads`
-                     SET `name` = CASE WHEN `name` = 'Name unavailable' OR `name` = '' THEN ? ELSE `name` END,
-                         `email` = CASE WHEN `email` = '' THEN ? ELSE `email` END,
-                         `city` = CASE WHEN `city` = '' THEN ? ELSE `city` END,
-                         `updated_at` = ?
-                     WHERE `id` = ?"
-                );
-                $upd->execute([$name, $email, $city, Clock::utcNow(), $existingId]);
-                return ['lead_id' => $existingId, 'deduplicated' => true, 'queued' => false];
+                if ($apiKeyId !== null && $externalId !== '') {
+                    $upd = $pdo->prepare(
+                        'UPDATE `leads` SET `name` = ?, `phone_raw` = ?, `phone_e164` = ?, `email` = ?, `city` = ?, `custom_fields_json` = ?, `updated_at` = ? WHERE `id` = ?'
+                    );
+                    $upd->execute([$name, $phoneRaw, $phoneE164, $email, $city, $customFieldsJson, Clock::utcNow(), $existingId]);
+                } else {
+                    // Preserve existing attribution and populated CRM values on phone-based deduplication.
+                    $upd = $pdo->prepare(
+                        "UPDATE `leads`
+                         SET `name` = CASE WHEN `name` = 'Name unavailable' OR `name` = '' THEN ? ELSE `name` END,
+                             `email` = CASE WHEN `email` = '' THEN ? ELSE `email` END,
+                             `city` = CASE WHEN `city` = '' THEN ? ELSE `city` END,
+                             `updated_at` = ? WHERE `id` = ?"
+                    );
+                    $upd->execute([$name, $email, $city, Clock::utcNow(), $existingId]);
+                }
+                if ($doNotCall) {
+                    $this->leads->markDoNotCall($existingId);
+                }
+                $effectiveDoNotCall = $doNotCall || (int) ($existing['do_not_call'] ?? 0) === 1;
+                return ['lead_id' => $existingId, 'deduplicated' => true, 'queued' => false, 'do_not_call' => $effectiveDoNotCall];
             }
 
             $leadId = $this->leads->create([
@@ -114,10 +149,14 @@ final class LeadIngestionService
                 'department_stage' => $initialStage,
                 'ai_notes' => $notes,
                 'followup_consent' => $consent,
+                'do_not_call' => $doNotCall ? 1 : 0,
+                'api_key_id' => $apiKeyId,
+                'external_id' => $externalId !== '' ? $externalId : null,
+                'custom_fields_json' => $customFieldsJson,
             ]);
 
             $queued = false;
-            if ($enqueueAutoCall && (int) $dept['auto_call_enabled'] === 1) {
+            if ($enqueueAutoCall && !$doNotCall && (int) $dept['auto_call_enabled'] === 1) {
                 $queued = $this->jobs->enqueue(
                     $leadId,
                     $deptId,
@@ -127,7 +166,7 @@ final class LeadIngestionService
                     1
                 );
             }
-            return ['lead_id' => $leadId, 'deduplicated' => false, 'queued' => $queued];
+            return ['lead_id' => $leadId, 'deduplicated' => false, 'queued' => $queued, 'do_not_call' => $doNotCall];
         });
 
         $this->audit->log(
@@ -136,7 +175,7 @@ final class LeadIngestionService
             $result['deduplicated'] ? 'lead_deduplicated' : 'lead_created',
             'lead',
             (string) $result['lead_id'],
-            ['department' => $resolvedDeptName, 'source' => $source, 'auto_call_queued' => $result['queued']],
+            ['department' => $resolvedDeptName, 'source' => $source, 'auto_call_queued' => $result['queued'], 'external_id' => $externalId],
             $ip
         );
 
@@ -147,6 +186,19 @@ final class LeadIngestionService
             'auto_call_queued' => $result['queued'],
             'department' => $resolvedDeptName,
             'source' => $source,
+            'external_id' => $externalId,
+            'do_not_call' => $result['do_not_call'],
         ];
+    }
+
+    /**
+     * @param mixed $value
+     */
+    private static function inputFlag($value): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+        return is_scalar($value) && in_array(strtolower(trim((string) $value)), ['1', 'true', 'yes', 'on'], true);
     }
 }

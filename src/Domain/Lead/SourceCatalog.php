@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace LeadOps\Domain\Lead;
 
+use LeadOps\Security\Sanitizer;
+
 final class SourceCatalog
 {
     public const SOURCE_FB = 'Job FB Data';
@@ -28,6 +30,6 @@ final class SourceCatalog
         if ($val === self::SOURCE_WORKINDIA || $val === 'Work India Data' || stripos($val, 'work') !== false || stripos($val, 'india') !== false) {
             return self::SOURCE_WORKINDIA;
         }
-        return self::SOURCE_OTHER;
+        return Sanitizer::cleanString($val, 50) !== '' ? Sanitizer::cleanString($val, 50) : self::SOURCE_OTHER;
     }
 }

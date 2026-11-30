@@ -12,6 +12,7 @@ use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Domain\Lead\SourceCatalog;
 use LeadOps\Infrastructure\Persistence\CallRepository;
 use LeadOps\Infrastructure\Persistence\CampaignRepository;
+use LeadOps\Infrastructure\Persistence\CrmWebhookRepository;
 use LeadOps\Infrastructure\Persistence\DepartmentRepository;
 use LeadOps\Infrastructure\Persistence\InterviewRepository;
 use LeadOps\Infrastructure\Persistence\LeadRepository;
@@ -27,6 +28,8 @@ final class VozonSyncService
     private InterviewRepository $interviews;
     private CampaignRepository $campaigns;
     private Logger $logger;
+    private ?CrmWebhookRepository $crmWebhooks;
+    private bool $crmWebhookEnabled;
 
     public function __construct(
         Database $db,
@@ -36,7 +39,9 @@ final class VozonSyncService
         DepartmentRepository $departments,
         InterviewRepository $interviews,
         CampaignRepository $campaigns,
-        Logger $logger
+        Logger $logger,
+        ?CrmWebhookRepository $crmWebhooks = null,
+        bool $crmWebhookEnabled = false
     ) {
         $this->db = $db;
         $this->vozon = $vozon;
@@ -46,6 +51,8 @@ final class VozonSyncService
         $this->interviews = $interviews;
         $this->campaigns = $campaigns;
         $this->logger = $logger;
+        $this->crmWebhooks = $crmWebhooks;
+        $this->crmWebhookEnabled = $crmWebhookEnabled;
     }
 
     /**
@@ -487,6 +494,27 @@ final class VozonSyncService
                     'INSERT INTO `call_logs` (`lead_id`, `call_id`, `provider_call_id`, `duration_sec`, `status_assigned`, `recording_url`, `transcript`, `called_at`)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
                 )->execute([$leadId, $localCallId, $callId, $duration, $mappedOutcome, $recording !== '' ? $recording : null, $transcript !== '' ? $transcript : null, $startedUtc]);
+            }
+        }
+
+        if ($this->crmWebhookEnabled && $this->crmWebhooks !== null && $leadId !== null
+            && in_array(strtolower($status), ['completed', 'ended', 'user-ended', 'agent-ended', 'failed', 'no-answer', 'not_answered', 'busy', 'missed', 'cancelled', 'canceled'], true)
+        ) {
+            $lead = $this->leads->findById($leadId);
+            if ($lead !== null && !empty($lead['api_key_id']) && !empty($lead['external_id'])) {
+                $eventKey = 'call-result:' . hash('sha256', $callId . '|' . $mappedOutcome);
+                $this->crmWebhooks->enqueue($eventKey, [
+                    'event' => 'lead.call_result.updated',
+                    'external_id' => (string) $lead['external_id'],
+                    'leadops_lead_id' => $leadId,
+                    'department' => (string) ($lead['department_name'] ?? $deptName),
+                    'source' => (string) $lead['source'],
+                    'call_status' => $mappedOutcome,
+                    'department_stage' => (string) $lead['department_stage'],
+                    'provider_call_id' => $callId,
+                    'call_duration_seconds' => $duration,
+                    'updated_at' => Clock::utcNow(),
+                ]);
             }
         }
 
