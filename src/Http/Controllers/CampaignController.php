@@ -6,6 +6,7 @@ namespace LeadOps\Http\Controllers;
 use LeadOps\Core\Container;
 use LeadOps\Core\Request;
 use LeadOps\Core\Response;
+use LeadOps\Domain\Campaign\CampaignState;
 use LeadOps\Domain\Department\StageCatalog;
 use LeadOps\Domain\Lead\SourceCatalog;
 use LeadOps\Security\RbacPolicy;
@@ -230,7 +231,17 @@ final class CampaignController
             (string) ($user['username'] ?? ''),
             $req->ip()
         );
-        $_SESSION[$res['ok'] ? 'flash_msg' : 'flash_err'] = $res['ok'] ? ($res['message'] ?? 'Campaign launched.') : ($res['error'] ?? 'Launch failed.');
+        if (!$res['ok']) {
+            $_SESSION['flash_err'] = $res['error'] ?? 'Launch failed.';
+            return Response::redirect('/campaigns' . ($deptName !== '' ? '?department=' . rawurlencode($deptName) : ''));
+        }
+
+        $dispatch = $this->dispatchCampaignNow($cid, $scopedDept);
+        if ($dispatch['sent'] > 0) {
+            $_SESSION['flash_msg'] = "Campaign launched: {$dispatch['sent']} call(s) started immediately; remaining contacts are queued for background dialing within IST calling hours.";
+        } else {
+            $_SESSION['flash_msg'] = $res['message'] ?? 'Campaign launched.';
+        }
         return Response::redirect('/campaigns' . ($deptName !== '' ? '?department=' . rawurlencode($deptName) : ''));
     }
 
@@ -242,9 +253,18 @@ final class CampaignController
         $cid = (int) $req->postString('campaign_id', '0');
 
         $res = $this->c->campaignService->togglePauseResume($cid, $scopedDept, (int) ($user['id'] ?? 0), (string) ($user['username'] ?? ''), $req->ip());
-        $_SESSION[$res['ok'] ? 'flash_msg' : 'flash_err'] = $res['ok']
-            ? ('Campaign status changed to ' . ucfirst((string) $res['new_status']) . '.')
-            : ($res['error'] ?? 'Unable to update campaign.');
+        if ($res['ok']) {
+            $msg = 'Campaign status changed to ' . ucfirst((string) $res['new_status']) . '.';
+            if (($res['new_status'] ?? '') === CampaignState::ACTIVE) {
+                $dispatch = $this->dispatchCampaignNow($cid, $scopedDept);
+                if ($dispatch['sent'] > 0) {
+                    $msg .= " {$dispatch['sent']} call(s) started immediately.";
+                }
+            }
+            $_SESSION['flash_msg'] = $msg;
+        } else {
+            $_SESSION['flash_err'] = $res['error'] ?? 'Unable to update campaign.';
+        }
         return Response::redirect('/campaigns' . ($deptName !== '' ? '?department=' . rawurlencode($deptName) : ''));
     }
 
@@ -296,6 +316,28 @@ final class CampaignController
             $_SESSION['flash_msg'] = 'Campaign deleted.';
         }
         return Response::redirect('/campaigns' . ($deptName !== '' ? '?department=' . rawurlencode($deptName) : ''));
+    }
+
+    /**
+     * Dispatch an initial bounded batch immediately so campaigns start dialing on launch/resume
+     * without waiting for the next background worker cron tick.
+     *
+     * @return array{sent: int, waiting: int, failed: int, reclaimed: int}
+     */
+    private function dispatchCampaignNow(int $campaignId, ?int $scopedDeptId): array
+    {
+        try {
+            $campaign = $this->c->campaignRepo->findById($campaignId, $scopedDeptId);
+            $concurrency = max(1, (int) ($campaign['concurrency'] ?? 3));
+            $initialBatch = min($concurrency, 5);
+            return $this->c->dispatchService->dispatchDueJobs($initialBatch, '', $campaignId);
+        } catch (\Throwable $e) {
+            $this->c->logger->error('Immediate campaign dispatch failed', [
+                'campaign_id' => $campaignId,
+                'error' => $e->getMessage(),
+            ]);
+            return ['sent' => 0, 'waiting' => 0, 'failed' => 0, 'reclaimed' => 0];
+        }
     }
 
     /**

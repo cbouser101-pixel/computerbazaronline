@@ -55,7 +55,7 @@ final class CallDispatchService
     /**
      * @return array{sent: int, waiting: int, failed: int, reclaimed: int}
      */
-    public function dispatchDueJobs(int $batchSize = 10, string $workerId = ''): array
+    public function dispatchDueJobs(int $batchSize = 10, string $workerId = '', ?int $campaignId = null): array
     {
         $worker = $workerId !== '' ? $workerId : ('w-' . getmypid() . '-' . bin2hex(random_bytes(3)));
         $reclaimed = $this->jobs->reclaimExpiredLeases();
@@ -65,7 +65,7 @@ final class CallDispatchService
             return $result;
         }
 
-        $candidates = $this->jobs->fetchDueCandidates($batchSize);
+        $candidates = $this->jobs->fetchDueCandidates($batchSize, $campaignId);
         if ($candidates === []) {
             return $result;
         }

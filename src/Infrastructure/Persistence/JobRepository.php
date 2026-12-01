@@ -51,9 +51,10 @@ final class JobRepository
     /**
      * @return list<array<string, mixed>>
      */
-    public function fetchDueCandidates(int $limit = 10): array
+    public function fetchDueCandidates(int $limit = 10, ?int $campaignId = null): array
     {
         $now = Clock::utcNow();
+        $campaignFilter = $campaignId !== null ? ' AND j.campaign_id = ?' : '';
         $sql = "SELECT j.*, l.name AS lead_name, l.phone_e164, l.source, l.do_not_call, l.external_id, l.custom_fields_json,
                        d.name AS department_name, d.vozon_agent_id AS dept_agent_id, d.calling_start, d.calling_end, d.auto_call_enabled, d.enabled AS dept_enabled,
                        c.status AS campaign_status, c.name AS camp_name, c.vozon_agent_id AS camp_agent_id, c.daily_limit AS camp_daily_limit, c.concurrency AS camp_concurrency,
@@ -62,12 +63,16 @@ final class JobRepository
                 INNER JOIN `leads` l ON l.id = j.lead_id AND l.deleted_at IS NULL
                 INNER JOIN `departments` d ON d.id = j.department_id
                 LEFT JOIN `campaigns` c ON c.id = j.campaign_id
-                WHERE j.status = 'queued' AND j.run_after <= ? AND d.enabled = 1
+                WHERE j.status = 'queued' AND j.run_after <= ? AND d.enabled = 1{$campaignFilter}
                 ORDER BY j.id ASC
                 LIMIT ?";
         $stmt = $this->pdo->prepare($sql);
-        $stmt->bindValue(1, $now);
-        $stmt->bindValue(2, max(1, min(50, $limit)), PDO::PARAM_INT);
+        $paramIndex = 1;
+        $stmt->bindValue($paramIndex++, $now);
+        if ($campaignId !== null) {
+            $stmt->bindValue($paramIndex++, $campaignId, PDO::PARAM_INT);
+        }
+        $stmt->bindValue($paramIndex, max(1, min(50, $limit)), PDO::PARAM_INT);
         $stmt->execute();
         return $stmt->fetchAll();
     }

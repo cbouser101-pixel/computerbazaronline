@@ -901,5 +901,68 @@ $t->run('Single Vozon key routes HBO/HR and Parcel agents cleanly to their own d
     $t->assertSame('Your parcel arrived', $pollData['transcript_turns'][0]['text']);
 });
 
+$t->run('Campaign launch and resume dispatch initial batch immediately without waiting for worker tick', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    [$c] = makeTestContainer($root, $vozon);
+    $_SESSION = [];
+    $uid = $c->userRepo->create('instant_mgr', 'instant_mgr@test.local', 'Instant Manager', 'VeryStrongPass123!', RbacPolicy::ROLE_MANAGER, null);
+    $c->auth->attemptLogin('instant_mgr', 'VeryStrongPass123!', '127.0.0.1');
+
+    $dept = $c->deptRepo->findByName('HR Calling');
+    $c->db->pdo()->prepare("UPDATE `departments` SET `calling_start` = '00:00', `calling_end` = '23:59' WHERE `id` = ?")
+        ->execute([(int) $dept['id']]);
+
+    $leadIds = [];
+    foreach (['9811100001', '9811100002', '9811100003'] as $idx => $phone) {
+        $leadIds[] = (int) $c->ingestionService->ingest([
+            'name' => 'Instant Lead ' . ($idx + 1),
+            'phone' => $phone,
+            'source' => 'Job FB Data',
+            'department' => 'HR Calling',
+        ], false)['lead_id'];
+    }
+
+    $created = $c->campaignService->createCampaign([
+        'department_id' => (int) $dept['id'],
+        'name' => 'Instant Launch Campaign',
+        'target_audience' => 'Candidates',
+        'source_channel' => 'Job FB Data',
+        'concurrency' => 2,
+    ], $leadIds, $uid, 'instant_mgr', '127.0.0.1');
+    $t->assertTrue($created['ok'], $created['error'] ?? 'Campaign creation failed');
+    $campaignId = (int) $created['campaign_id'];
+
+    $kernel = new AppKernel($c);
+    $csrf = CsrfGuard::token();
+
+    $launchRes = $kernel->handle(new Request('POST', '/campaigns/launch', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Calling',
+        'campaign_id' => (string) $campaignId,
+        'launch_agent_id' => 'agent_hr_live',
+    ], [], []));
+    $t->assertSame(302, $launchRes->status());
+    $t->assertSame(2, $vozon->outboundCalls, 'Launch should immediately dial up to campaign concurrency');
+
+    $queuedRemaining = (int) $c->db->pdo()->query("SELECT COUNT(*) FROM outbound_call_jobs WHERE campaign_id = {$campaignId} AND status = 'queued'")->fetchColumn();
+    $t->assertSame(1, $queuedRemaining, 'Remaining lead should stay queued for worker');
+
+    // Pause then resume should immediately dispatch the remaining queued lead
+    $pauseRes = $kernel->handle(new Request('POST', '/campaigns/toggle', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Calling',
+        'campaign_id' => (string) $campaignId,
+    ], [], []));
+    $t->assertSame(302, $pauseRes->status());
+
+    $resumeRes = $kernel->handle(new Request('POST', '/campaigns/toggle', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Calling',
+        'campaign_id' => (string) $campaignId,
+    ], [], []));
+    $t->assertSame(302, $resumeRes->status());
+    $t->assertSame(3, $vozon->outboundCalls, 'Resume should immediately dispatch remaining queued lead');
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);
