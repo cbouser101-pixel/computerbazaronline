@@ -106,7 +106,7 @@ $deptName = $selectedDept ? (string) $selectedDept['name'] : '';
                 <tr>
                     <th>Session ID</th>
                     <th>Agent / Dept</th>
-                    <th>Phone</th>
+                    <th>From / To</th>
                     <th>Status</th>
                     <th>Duration</th>
                     <th>Started (IST)</th>
@@ -119,8 +119,6 @@ $deptName = $selectedDept ? (string) $selectedDept['name'] : '';
                 <?php else: ?>
                     <?php foreach ($rows as $c):
                         $cid = (int) $c['id'];
-                        $isInbound = strtolower((string) $c['direction']) === 'inbound';
-                        $phoneShown = $isInbound ? (string) $c['from_number'] : (string) $c['to_number'];
                         $analysis = !empty($c['analysis_json']) ? json_decode((string) $c['analysis_json'], true) : null;
                         $transcript = trim((string) ($c['transcription'] ?? ''));
                         ?>
@@ -130,7 +128,10 @@ $deptName = $selectedDept ? (string) $selectedDept['name'] : '';
                                 <strong><?= $e((string) ($c['agent_name'] ?: $c['agent_id'])) ?></strong>
                                 <div class="text-muted"><?= $e((string) ($c['department_name'] ?: 'Unassigned')) ?> · <?= ucfirst($e((string) $c['direction'])) ?></div>
                             </td>
-                            <td data-label="Phone" class="mono"><?= $e($phoneShown) ?></td>
+                            <td data-label="From / To" class="mono">
+                                <div><span class="text-muted">From:</span> <?= $e((string) $c['from_number']) ?></div>
+                                <div><span class="text-muted">To:</span> <?= $e((string) $c['to_number']) ?></div>
+                            </td>
                             <td data-label="Status"><span class="badge badge-info"><?= $e((string) $c['status']) ?></span></td>
                             <td data-label="Duration" class="mono"><?= $e(CallController::formatMmss((int) $c['duration_sec'])) ?></td>
                             <td data-label="Started"><?= $e(Clock::formatUtcToIst((string) $c['started_at'], 'M d, H:i')) ?></td>

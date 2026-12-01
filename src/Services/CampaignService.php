@@ -5,6 +5,7 @@ namespace LeadOps\Services;
 
 use LeadOps\Core\Clock;
 use LeadOps\Core\Database;
+use LeadOps\Domain\Call\VozonAgentStatus;
 use LeadOps\Domain\Campaign\CampaignState;
 use LeadOps\Infrastructure\Persistence\AuditRepository;
 use LeadOps\Infrastructure\Persistence\CampaignRepository;
@@ -118,21 +119,19 @@ final class CampaignService
         if ($agentId === '') {
             return ['ok' => false, 'error' => 'Choose a Vozon agent before launching.'];
         }
-        if ($deptAgentId !== '' && $agentId !== $deptAgentId) {
-            return ['ok' => false, 'error' => 'Campaign must use the Vozon agent assigned to ' . $dept['name'] . '.'];
-        }
-
-        // Verify agent is Live in Vozon
+        // Campaigns can use any usable agent in the connected Vozon account.
         $agentsResp = $this->vozon->listAgents(true);
         if (!$agentsResp['success']) {
             return ['ok' => false, 'error' => 'Could not verify Vozon agent: ' . $agentsResp['error']];
         }
         $agentIsLive = false;
         $agentStatusLabel = '';
+        $agentName = '';
         foreach ($agentsResp['agents'] as $agent) {
-            if ($agent['id'] === $agentId) {
-                $agentStatusLabel = (string) $agent['status'];
-                $agentIsLive = $agentStatusLabel === '' || strtolower($agentStatusLabel) === 'live';
+            if ((string) ($agent['id'] ?? '') === $agentId) {
+                $agentStatusLabel = (string) ($agent['status'] ?? '');
+                $agentName = (string) ($agent['name'] ?? $agentId);
+                $agentIsLive = VozonAgentStatus::isUsable($agentStatusLabel);
                 break;
             }
         }
@@ -140,7 +139,7 @@ final class CampaignService
             return ['ok' => false, 'error' => $agentStatusLabel !== '' ? "Vozon agent is {$agentStatusLabel}; only Live agents can place calls." : 'Selected agent not found in Vozon.'];
         }
 
-        $enqueued = $this->enqueueCampaignContacts($campaignId, (int) $campaign['department_id'], (int) $campaign['retry_attempts'], $agentId);
+        $enqueued = $this->enqueueCampaignContacts($campaignId, (int) $campaign['department_id'], (int) $campaign['retry_attempts'], $agentId, $agentName);
         if ($enqueued === 0) {
             return ['ok' => false, 'error' => 'This campaign has no eligible contacts to dial.'];
         }
@@ -166,7 +165,8 @@ final class CampaignService
             if ($agentId === '') {
                 continue;
             }
-            $count = $this->enqueueCampaignContacts($cid, (int) $camp['department_id'], (int) $camp['retry_attempts'], $agentId);
+            $agentName = (string) ($camp['vozon_agent_name'] ?? '');
+            $count = $this->enqueueCampaignContacts($cid, (int) $camp['department_id'], (int) $camp['retry_attempts'], $agentId, $agentName);
             if ($count > 0) {
                 $launched++;
                 $this->audit->log(null, 'scheduler', 'campaign_auto_started', 'campaign', (string) $cid, ['queued' => $count]);
@@ -175,10 +175,10 @@ final class CampaignService
         return $launched;
     }
 
-    private function enqueueCampaignContacts(int $campaignId, int $departmentId, int $maxAttempts, string $agentId): int
+    private function enqueueCampaignContacts(int $campaignId, int $departmentId, int $maxAttempts, string $agentId, string $agentName = ''): int
     {
-        return $this->db->transaction(function () use ($campaignId, $departmentId, $maxAttempts, $agentId): int {
-            $this->campaigns->updateStatusAndAgent($campaignId, CampaignState::ACTIVE, $agentId, null);
+        return $this->db->transaction(function () use ($campaignId, $departmentId, $maxAttempts, $agentId, $agentName): int {
+            $this->campaigns->updateStatusAndAgent($campaignId, CampaignState::ACTIVE, $agentId, null, $agentName);
             $contacts = $this->campaigns->contactsForCampaign($campaignId, 10000);
             $count = 0;
             $now = Clock::utcNow();
@@ -233,7 +233,7 @@ final class CampaignService
     /**
      * @return array{ok: bool, error?: string}
      */
-    public function scheduleCampaign(int $campaignId, string $istDate, string $istTime, ?int $scopedDeptId, int $actorUserId, string $actorName, string $ip): array
+    public function scheduleCampaign(int $campaignId, string $istDate, string $istTime, ?int $scopedDeptId, int $actorUserId, string $actorName, string $ip, string $selectedAgentId = ''): array
     {
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $istDate) || !preg_match('/^\d{2}:\d{2}$/', $istTime)) {
             return ['ok' => false, 'error' => 'Invalid schedule date or time.'];
@@ -245,9 +245,37 @@ final class CampaignService
         if (!CampaignState::canTransition((string) $campaign['status'], CampaignState::SCHEDULED)) {
             return ['ok' => false, 'error' => 'Only draft campaigns can be scheduled.'];
         }
+
+        $agentId = trim($selectedAgentId);
+        if ($agentId === '') {
+            $agentId = trim((string) ($campaign['vozon_agent_id'] ?? ''));
+        }
+        if ($agentId === '') {
+            return ['ok' => false, 'error' => 'Choose a Vozon agent before scheduling.'];
+        }
+        $agentsResp = $this->vozon->listAgents(true);
+        if (!$agentsResp['success']) {
+            return ['ok' => false, 'error' => 'Could not verify Vozon agent: ' . $agentsResp['error']];
+        }
+        $agentName = '';
+        $agentStatus = null;
+        foreach ($agentsResp['agents'] as $agent) {
+            if ((string) ($agent['id'] ?? '') === $agentId) {
+                $agentName = (string) ($agent['name'] ?? $agentId);
+                $agentStatus = (string) ($agent['status'] ?? '');
+                break;
+            }
+        }
+        if ($agentStatus === null) {
+            return ['ok' => false, 'error' => 'Selected agent was not found in Vozon.'];
+        }
+        if (!VozonAgentStatus::isUsable($agentStatus)) {
+            return ['ok' => false, 'error' => "Vozon agent is {$agentStatus}; choose an available agent."];
+        }
+
         $utc = Clock::istDateTimeToUtc($istDate . ' ' . $istTime . ':00');
-        $this->campaigns->updateStatusAndAgent($campaignId, CampaignState::SCHEDULED, null, $utc);
-        $this->audit->log($actorUserId, $actorName, 'campaign_scheduled', 'campaign', (string) $campaignId, ['scheduled_ist' => $istDate . ' ' . $istTime], $ip);
+        $this->campaigns->updateStatusAndAgent($campaignId, CampaignState::SCHEDULED, $agentId, $utc, $agentName);
+        $this->audit->log($actorUserId, $actorName, 'campaign_scheduled', 'campaign', (string) $campaignId, ['scheduled_ist' => $istDate . ' ' . $istTime, 'agent_id' => $agentId, 'agent_name' => $agentName], $ip);
         return ['ok' => true];
     }
 }

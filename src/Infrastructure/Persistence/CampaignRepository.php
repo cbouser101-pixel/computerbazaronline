@@ -140,11 +140,11 @@ final class CampaignRepository
         return $stmt->rowCount() > 0;
     }
 
-    public function updateStatusAndAgent(int $id, string $status, ?string $agentId = null, ?string $scheduledAtUtc = null): void
+    public function updateStatusAndAgent(int $id, string $status, ?string $agentId = null, ?string $scheduledAtUtc = null, ?string $agentName = null): void
     {
         if ($agentId !== null) {
-            $stmt = $this->pdo->prepare('UPDATE `campaigns` SET `status` = ?, `vozon_agent_id` = ?, `scheduled_at` = ?, `updated_at` = ? WHERE `id` = ?');
-            $stmt->execute([$status, $agentId, $scheduledAtUtc, Clock::utcNow(), $id]);
+            $stmt = $this->pdo->prepare('UPDATE `campaigns` SET `status` = ?, `vozon_agent_id` = ?, `vozon_agent_name` = ?, `scheduled_at` = ?, `updated_at` = ? WHERE `id` = ?');
+            $stmt->execute([$status, $agentId, $agentName ?? '', $scheduledAtUtc, Clock::utcNow(), $id]);
         } else {
             $stmt = $this->pdo->prepare('UPDATE `campaigns` SET `status` = ?, `scheduled_at` = ?, `updated_at` = ? WHERE `id` = ?');
             $stmt->execute([$status, $scheduledAtUtc, Clock::utcNow(), $id]);

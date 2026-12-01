@@ -23,7 +23,7 @@ final class UploadController
         if ($req->query('download_template') === '1') {
             return Response::csv(
                 'leadops_import_template.csv',
-                ['Name', 'Phone', 'Email', 'City', 'Source', 'Department'],
+                ['Name', 'Phone', 'Email', 'City', 'Source', 'Department', 'Do Not Call'],
                 []
             );
         }

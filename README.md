@@ -27,10 +27,18 @@ php -S localhost:8000 -t public
 See [docs/crm-integration.md](docs/crm-integration.md) for the lead payload, per-department/source API keys, custom fields, and signed call-result callback contract.
 For handoff-ready payloads, field lists, examples, and stage names for every built-in department, see [docs/crm-departments/README.md](docs/crm-departments/README.md).
 
+## Voice Campaigns
+Create a campaign from existing contacts or choose **Upload a CSV file** in the campaign wizard. CSV files require `Name` and `Phone`; `Email`, `City`, `Source`, and `Do Not Call` are optional. Every CSV row is assigned to the department selected for that campaign. After import, the launch dialog lists usable agents from the connected Vozon account; choosing an agent routes every call through that agent and its Vozon-configured caller number. The campaign card shows its department and chosen agent, and call records show the caller and recipient numbers.
+Calls are queued, then sent by the background worker inside the campaign's IST calling hours. Configure the Plesk scheduled task below for campaigns to start dialing.
+
 ## Plesk Production Deployment
 1. Upload the project directory outside/above `httpdocs` (or point Plesk **Document Root** to `httpdocs/public`).
-2. Configure `.env` with `APP_ENV=production`, `APP_KEY=base64:...`, MySQL credentials, `VOZON_API_KEY` (single master key in backend accesses all agents such as HR-CBO and Parcel), and `VOZON_WEBHOOK_SECRET`.
-3. Optionally run once via SSH/Plesk CLI (or let the first web request auto-create schema, departments, admin user, and initial Vozon sync):
+2. Create `.env` in the application root, beside `bin/`, `config/`, and `public/`—not inside `public/`. The file is excluded from Git, so upload it separately or create it on the server without overwriting an existing file:
+   ```bash
+   if [ ! -f .env ]; then cp .env.example .env; fi
+   ```
+   Fill in the real Plesk MySQL database name, username, and password; generate `APP_KEY`; set the public HTTPS `LEADOPS_BASE_URL`; and fill in Vozon credentials if using Vozon. Review the other settings in that same file. Do not commit `.env`.
+3. Run migrations from the application root after every release so numbered schema updates are applied. On a new installation, seed the starter departments and admin user once:
    ```bash
    php bin/migrate.php
    php bin/seed.php

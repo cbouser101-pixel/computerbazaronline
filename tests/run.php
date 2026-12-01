@@ -33,6 +33,8 @@ final class FakeVozonClient implements VozonClientInterface
 {
     public int $agentCalls = 0;
     public int $outboundCalls = 0;
+    /** @var list<array{agent_id: string, phone: string, metadata: array<string, mixed>}> */
+    public array $outboundRequests = [];
     public bool $failNextOutbound = false;
     public int $nextHttpCode = 200;
     public bool $nextTimeout = false;
@@ -53,6 +55,7 @@ final class FakeVozonClient implements VozonClientInterface
     public function triggerOutboundCall(string $agentId, string $phoneE164, array $metadata = [], string $idempotencyKey = ''): array
     {
         $this->outboundCalls++;
+        $this->outboundRequests[] = ['agent_id' => $agentId, 'phone' => $phoneE164, 'metadata' => $metadata];
         if ($this->failNextOutbound) {
             return [
                 'success' => false,
@@ -438,6 +441,111 @@ $t->run('Worker respects scheduled campaigns, pause state, single agent fetch, r
     $vozon->failNextOutbound = false;
     $dResumed = $c->dispatchService->dispatchDueJobs(10);
     $t->assertSame(1, $dResumed['sent']);
+});
+
+$t->run('Campaign launch accepts active Vozon agents supported by the worker', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents = [['id' => 'agent_other_department', 'name' => 'General Support Agent', 'status' => 'active']];
+    [$c] = makeTestContainer($root, $vozon);
+    $uid = $c->userRepo->create('campaign_mgr', 'campaign_mgr@test.local', 'Campaign Manager', 'VeryStrongPass123!', RbacPolicy::ROLE_MANAGER, null);
+    $dept = $c->deptRepo->findByName('HR Calling');
+    $leadId = (int) $c->ingestionService->ingest([
+        'name' => 'Campaign Lead',
+        'phone' => '9812345678',
+        'source' => 'Job FB Data',
+        'department' => 'HR Calling',
+    ], false)['lead_id'];
+    $created = $c->campaignService->createCampaign([
+        'department_id' => (int) $dept['id'],
+        'name' => 'Active Agent Test',
+        'target_audience' => 'Candidates',
+        'source_channel' => 'Job FB Data',
+    ], [$leadId], $uid, 'campaign_mgr', '127.0.0.1');
+    $t->assertTrue($created['ok'], $created['error'] ?? 'Campaign creation failed');
+
+    $campaignId = (int) $created['campaign_id'];
+    $launched = $c->campaignService->launchCampaign($campaignId, 'agent_other_department', null, $uid, 'campaign_mgr', '127.0.0.1');
+    $t->assertTrue($launched['ok'], $launched['error'] ?? 'Campaign launch failed');
+    $t->assertSame(1, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM outbound_call_jobs WHERE campaign_id = ' . $campaignId)->fetchColumn());
+
+    $campaign = $c->campaignRepo->findById($campaignId);
+    $t->assertSame('agent_other_department', $campaign['vozon_agent_id']);
+    $t->assertSame('General Support Agent', $campaign['vozon_agent_name']);
+    $dispatch = $c->dispatchService->dispatchDueJobs(10);
+    $t->assertSame(1, $dispatch['sent']);
+    $request = $vozon->outboundRequests[0];
+    $t->assertSame('agent_other_department', $request['agent_id']);
+    $t->assertSame('General Support Agent', $request['metadata']['agentName']);
+    $t->assertSame('HR Calling', $request['metadata']['department']);
+    $t->assertSame('Active Agent Test', $request['metadata']['campaignName']);
+    $call = $c->callRepo->findByProviderCallId('vz_call_1');
+    $t->assertSame('+918071583001', $call['from_number']);
+    $t->assertSame('General Support Agent', $call['agent_name']);
+
+    $scheduled = $c->campaignService->createCampaign([
+        'department_id' => (int) $dept['id'],
+        'name' => 'Scheduled Agent Test',
+        'target_audience' => 'Candidates',
+        'source_channel' => 'Job FB Data',
+    ], [$leadId], $uid, 'campaign_mgr', '127.0.0.1');
+    $t->assertTrue($scheduled['ok'], $scheduled['error'] ?? 'Scheduled campaign creation failed');
+    $scheduleResult = $c->campaignService->scheduleCampaign((int) $scheduled['campaign_id'], '2030-01-01', '10:30', null, $uid, 'campaign_mgr', '127.0.0.1', 'agent_other_department');
+    $t->assertTrue($scheduleResult['ok'], $scheduleResult['error'] ?? 'Campaign schedule failed');
+    $scheduledCampaign = $c->campaignRepo->findById((int) $scheduled['campaign_id']);
+    $t->assertSame('agent_other_department', $scheduledCampaign['vozon_agent_id']);
+    $t->assertSame('General Support Agent', $scheduledCampaign['vozon_agent_name']);
+});
+
+$t->run('Campaign CSV upload imports into its department and opens agent selection', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $_SESSION = [];
+    $uid = $c->userRepo->create('csv_campaign_admin', 'csv_campaign@test.local', 'CSV Campaign Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('csv_campaign_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $dncId = (int) $c->ingestionService->ingest([
+        'name' => 'Do Not Call Lead',
+        'phone' => '9899900001',
+        'source' => 'Other Data',
+        'department' => 'HR Calling',
+    ], false)['lead_id'];
+    $c->leadRepo->setComplianceFlags($dncId, true, false);
+
+    $csvFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lo_campaign_' . bin2hex(random_bytes(6)) . '.csv';
+    file_put_contents($csvFile, "Name,Phone,Email,City,Source,Department,Do Not Call\nCSV Candidate,9876501001,candidate@example.com,Delhi,WorkIndia Data,Parcel,No\nDo Not Call Lead,9899900001,,Delhi,Other Data,Parcel,No\nMarked DNC,9899900002,,Delhi,Other Data,Parcel,Yes\n");
+    $req = new Request('POST', '/campaigns/create', [], [
+        'department' => 'HR Calling',
+        'contact_ids_json' => '[]',
+        'source_selection' => 'csv',
+        'data_type' => 'CSV Upload',
+        'name' => 'CSV Direct Campaign',
+        'target_audience' => 'CSV Candidates',
+        'csv_default_source' => 'Other Data',
+    ], [
+        'campaign_csv_file' => [
+            'name' => 'campaign.csv',
+            'tmp_name' => $csvFile,
+            'size' => filesize($csvFile),
+            'error' => UPLOAD_ERR_OK,
+        ],
+    ], ['REMOTE_ADDR' => '127.0.0.1']);
+
+    try {
+        (new \LeadOps\Http\Controllers\CampaignController($c))->create($req);
+    } finally {
+        @unlink($csvFile);
+    }
+
+    $campaigns = $c->campaignRepo->listAll((int) $c->deptRepo->findByName('HR Calling')['id'], 'all', 'CSV Direct Campaign');
+    $t->assertSame(1, count($campaigns));
+    $campaign = $campaigns[0];
+    $t->assertSame('CSV Upload', $campaign['source_channel']);
+    $t->assertSame(1, (int) $campaign['total_contacts']);
+    $t->assertSame('HR Calling', $campaign['department_name']);
+    $t->assertSame((int) $campaign['id'], (int) $_SESSION['auto_launch_campaign_id']);
+    $t->assertSame(1, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM campaign_contacts WHERE campaign_id = ' . (int) $campaign['id'])->fetchColumn());
+    $t->assertSame(0, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM outbound_call_jobs WHERE campaign_id = ' . (int) $campaign['id'])->fetchColumn());
+    $t->assertSame(1, (int) $c->db->pdo()->query("SELECT COUNT(*) FROM leads WHERE phone_e164 = '+919876501001' AND department_id = " . (int) $c->deptRepo->findByName('HR Calling')['id'])->fetchColumn());
+    $t->assertSame(0, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM campaign_contacts WHERE campaign_id = ' . (int) $campaign['id'] . ' AND lead_id = ' . $dncId)->fetchColumn());
+    $t->assertSame(1, (int) $c->db->pdo()->query("SELECT COUNT(*) FROM leads WHERE phone_e164 = '+919899900002' AND do_not_call = 1")->fetchColumn());
 });
 
 $t->run('Security headers, CSP nonce, Clear-Site-Data on logout, and audio proxy work cleanly', function () use ($root, $t): void {

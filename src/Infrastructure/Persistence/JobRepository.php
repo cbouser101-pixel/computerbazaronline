@@ -56,7 +56,7 @@ final class JobRepository
         $now = Clock::utcNow();
         $sql = "SELECT j.*, l.name AS lead_name, l.phone_e164, l.source, l.do_not_call, l.external_id, l.custom_fields_json,
                        d.name AS department_name, d.vozon_agent_id AS dept_agent_id, d.calling_start, d.calling_end, d.auto_call_enabled, d.enabled AS dept_enabled,
-                       c.status AS campaign_status, c.vozon_agent_id AS camp_agent_id, c.daily_limit AS camp_daily_limit, c.concurrency AS camp_concurrency,
+                       c.status AS campaign_status, c.name AS camp_name, c.vozon_agent_id AS camp_agent_id, c.daily_limit AS camp_daily_limit, c.concurrency AS camp_concurrency,
                        c.window_start AS camp_window_start, c.window_end AS camp_window_end, c.retry_attempts, c.retry_delay_hours
                 FROM `outbound_call_jobs` j
                 INNER JOIN `leads` l ON l.id = j.lead_id AND l.deleted_at IS NULL

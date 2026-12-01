@@ -550,6 +550,16 @@
         var dataTypeSel = document.getElementById('wizDataType');
         var hiddenIds = document.getElementById('wizContactIdsJson');
         var srcSelInput = document.getElementById('wizSourceSelection');
+        var csvPanel = document.getElementById('wizCsvUpload');
+        var csvFileInput = document.getElementById('campaignCsvFile');
+
+        var updateCampaignSourceMode = function () {
+            var isCsv = dataTypeSel.value === 'CSV Upload';
+            csvPanel.classList.toggle('hidden', !isCsv);
+            csvFileInput.required = isCsv;
+            srcSelInput.value = isCsv ? 'csv' : (dataTypeSel.value === 'Selected Contacts' && wizardContacts.length ? 'directory' : '');
+            if (isCsv || dataTypeSel.value !== 'Selected Contacts') wizardContacts = [];
+        };
 
         var renderStep = function () {
             s1.classList.toggle('hidden', step !== 1);
@@ -561,18 +571,26 @@
             if (step === 2) {
                 var box = document.getElementById('wizContactsPreview');
                 box.replaceChildren();
-                document.getElementById('wizContactCount').textContent = wizardContacts.length + ' contacts loaded';
-                wizardContacts.slice(0, 30).forEach(function (c, i) {
-                    var row = document.createElement('div');
-                    row.textContent = (i + 1) + '. ' + c.name + ' (' + (c.phone_e164 || c.phone || '') + ')';
-                    box.appendChild(row);
-                });
+                if (dataTypeSel.value === 'CSV Upload') {
+                    var file = csvFileInput.files && csvFileInput.files[0];
+                    document.getElementById('wizContactCount').textContent = file ? 'CSV ready: ' + file.name : 'No CSV selected';
+                    box.textContent = 'The server will validate and import the CSV when you create the campaign. Contacts will be assigned to this campaign department.';
+                } else {
+                    document.getElementById('wizContactCount').textContent = wizardContacts.length + ' contacts loaded';
+                    wizardContacts.slice(0, 30).forEach(function (c, i) {
+                        var row = document.createElement('div');
+                        row.textContent = (i + 1) + '. ' + c.name + ' (' + (c.phone_e164 || c.phone || '') + ')';
+                        box.appendChild(row);
+                    });
+                }
             }
             if (step === 3) {
                 hiddenIds.value = JSON.stringify(wizardContacts.map(function (c) { return c.id; }));
                 document.getElementById('wizRevName').textContent = document.getElementById('wizName').value;
                 document.getElementById('wizRevSource').textContent = dataTypeSel.value;
-                document.getElementById('wizRevCount').textContent = String(wizardContacts.length);
+                document.getElementById('wizRevCount').textContent = dataTypeSel.value === 'CSV Upload'
+                    ? ('CSV: ' + ((csvFileInput.files && csvFileInput.files[0]) ? csvFileInput.files[0].name : ''))
+                    : String(wizardContacts.length);
             }
         };
 
@@ -585,11 +603,18 @@
                 document.getElementById('wizName').value = (prefill[0].department_name || 'Department') + ' Calling Campaign';
                 document.getElementById('wizAudience').value = prefill[0].department_name || 'Selected Contacts';
             } else {
+                dataTypeSel.value = '';
                 srcSelInput.value = '';
+                document.getElementById('wizName').value = '';
+                document.getElementById('wizAudience').value = '';
             }
+            csvFileInput.value = '';
+            updateCampaignSourceMode();
             renderStep();
             wizardDlg.showModal();
         };
+
+        dataTypeSel.addEventListener('change', updateCampaignSourceMode);
 
         document.querySelectorAll('[data-open-campaign-wizard]').forEach(function (btn) {
             btn.addEventListener('click', function () { openWizard(null); });
@@ -602,13 +627,27 @@
                     window.alert('Select a data type and enter Campaign Name and Target Audience.');
                     return;
                 }
-                if (!wizardContacts.length && campBoot.leadsBySource && campBoot.leadsBySource[dt]) {
-                    wizardContacts = campBoot.leadsBySource[dt].slice();
+                if (dt === 'CSV Upload') {
+                    if (!csvFileInput.files || !csvFileInput.files[0]) {
+                        window.alert('Choose a CSV file for this campaign.');
+                        return;
+                    }
+                    wizardContacts = [];
+                    srcSelInput.value = 'csv';
+                } else {
+                    if (!wizardContacts.length && campBoot.leadsBySource && campBoot.leadsBySource[dt]) {
+                        wizardContacts = campBoot.leadsBySource[dt].slice();
+                    }
+                    srcSelInput.value = dt === 'Selected Contacts' && wizardContacts.length ? 'directory' : '';
                 }
                 step = 2;
                 renderStep();
             } else if (step === 2) {
-                if (!wizardContacts.length) {
+                if (dataTypeSel.value === 'CSV Upload' && (!csvFileInput.files || !csvFileInput.files[0])) {
+                    window.alert('Choose a CSV file for this campaign.');
+                    return;
+                }
+                if (dataTypeSel.value !== 'CSV Upload' && !wizardContacts.length) {
                     window.alert('No contacts loaded for this campaign.');
                     return;
                 }
@@ -631,12 +670,12 @@
             document.getElementById('launchCampId').value = camp.id;
             document.getElementById('launchCampName').textContent = camp.name;
             document.getElementById('launchCampContacts').textContent = (camp.total_contacts || 0) + ' Contacts';
-            var deptFilter = (campBoot && campBoot.deptAgentId) ? campBoot.deptAgentId : '';
+            document.getElementById('launchCampDepartment').textContent = camp.department_name || '';
             populateAgentSelect(
                 document.getElementById('launchAgentSelect'),
                 document.getElementById('launchAgentError'),
-                camp.vozon_agent_id || deptFilter,
-                deptFilter
+                camp.vozon_agent_id || '',
+                ''
             );
             launchDlg.showModal();
         };
@@ -674,6 +713,13 @@
             if (!btn) return;
             document.getElementById('schedCampId').value = btn.getAttribute('data-camp-id') || '';
             document.getElementById('schedCampName').textContent = btn.getAttribute('data-camp-name') || '';
+            document.getElementById('schedCampDepartment').textContent = btn.getAttribute('data-camp-department') || '';
+            populateAgentSelect(
+                document.getElementById('scheduleAgentSelect'),
+                document.getElementById('scheduleAgentError'),
+                btn.getAttribute('data-camp-agent') || '',
+                ''
+            );
             schedCampDlg.showModal();
         });
     }

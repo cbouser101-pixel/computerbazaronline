@@ -98,6 +98,7 @@ $bootPayload = Sanitizer::jsonForScript([
                         <strong><?= $e((string) $camp['name']) ?></strong>
                         <span class="badge <?= $badgeCls ?>"><?= ucfirst($e($st)) ?></span>
                         <span class="badge badge-info"><?= $e((string) $camp['department_name']) ?></span>
+                        <span class="badge badge-neutral">Agent: <?= $e((string) (($camp['vozon_agent_name'] ?? '') ?: (($camp['vozon_agent_id'] ?? '') ?: 'Choose at launch'))) ?></span>
                     </div>
                     <div class="text-muted mt-12">
                         Target: <strong><?= $e((string) $camp['target_audience']) ?></strong> ·
@@ -113,7 +114,7 @@ $bootPayload = Sanitizer::jsonForScript([
                 <div class="flex-gap">
                     <?php if ($st === CampaignState::DRAFT && $canLaunch): ?>
                         <button type="button" class="btn btn-primary btn-sm" data-launch-campaign="<?= $e($campJson) ?>">Launch</button>
-                        <button type="button" class="btn btn-secondary btn-sm" data-schedule-campaign data-camp-id="<?= $cid ?>" data-camp-name="<?= $e((string) $camp['name']) ?>">Schedule</button>
+                        <button type="button" class="btn btn-secondary btn-sm" data-schedule-campaign data-camp-id="<?= $cid ?>" data-camp-name="<?= $e((string) $camp['name']) ?>" data-camp-agent="<?= $e((string) ($camp['vozon_agent_id'] ?? '')) ?>" data-camp-department="<?= $e((string) $camp['department_name']) ?>">Schedule</button>
                     <?php elseif (in_array($st, [CampaignState::ACTIVE, CampaignState::PAUSED], true) && $canManage): ?>
                         <form method="POST" action="/campaigns/toggle" class="inline-form">
                             <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
@@ -149,7 +150,7 @@ $bootPayload = Sanitizer::jsonForScript([
         <h1 id="wizTitle" class="dialog-title">New Voice Campaign</h1>
         <button type="button" class="btn btn-secondary btn-sm" data-close-dialog>Close</button>
     </div>
-    <form method="POST" action="/campaigns/create" data-validate="true">
+    <form method="POST" action="/campaigns/create" enctype="multipart/form-data" data-validate="true">
         <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
         <?php if ($selectedDept !== null): ?>
             <input type="hidden" name="department" value="<?= $e((string) $selectedDept['name']) ?>">
@@ -177,7 +178,26 @@ $bootPayload = Sanitizer::jsonForScript([
                             <option value="<?= $e($src) ?>"><?= $e($src) ?></option>
                         <?php endforeach; ?>
                         <option value="Selected Contacts">Selected Contacts from Directory</option>
+                        <option value="CSV Upload">Upload a CSV file</option>
                     </select>
+                </div>
+                <div id="wizCsvUpload" class="hidden">
+                    <div class="grid-2">
+                        <div class="field">
+                            <label for="campaignCsvFile">Campaign CSV (.csv, max 5 MB) *</label>
+                            <input id="campaignCsvFile" name="campaign_csv_file" type="file" accept=".csv,.txt,text/csv" class="form-control">
+                        </div>
+                        <div class="field">
+                            <label for="campaignCsvDefaultSource">Fallback source for rows without Source</label>
+                            <select id="campaignCsvDefaultSource" name="csv_default_source" class="form-control">
+                                <?php foreach (SourceCatalog::CANONICAL_SOURCES as $src): ?>
+                                    <option value="<?= $e($src) ?>"><?= $e($src) ?></option>
+                                <?php endforeach; ?>
+                            </select>
+                        </div>
+                    </div>
+                    <p class="text-muted">Use Name and Phone columns. Email, City, Source, and Do Not Call are optional. Every row will go to this campaign's department. Rows marked Yes/1 in Do Not Call are excluded from dialing.</p>
+                    <a href="/upload?download_template=1" class="btn btn-secondary btn-sm" target="_blank" rel="noopener">Download CSV template</a>
                 </div>
                 <div class="grid-2">
                     <div class="field">
@@ -242,12 +262,13 @@ $bootPayload = Sanitizer::jsonForScript([
         <input type="hidden" name="department" value="<?= $e((string) ($selectedDept['name'] ?? '')) ?>">
         <div class="dialog-body">
             <p>Campaign: <strong id="launchCampName"></strong> (<span id="launchCampContacts"></span>)</p>
+            <p>Department: <strong id="launchCampDepartment"></strong></p>
             <div class="field mt-12">
-                <label for="launchAgentSelect">Live Vozon Agent *</label>
+                <label for="launchAgentSelect">Vozon Agent *</label>
                 <select id="launchAgentSelect" name="launch_agent_id" class="form-control" required></select>
                 <span id="launchAgentError" class="field-error"></span>
             </div>
-            <p class="text-muted">Calls enqueue asynchronously and execute strictly inside IST calling hours.</p>
+            <p class="text-muted">Calls use the phone number configured for the selected Vozon agent and run inside IST calling hours.</p>
         </div>
         <div class="dialog-footer">
             <button type="button" class="btn btn-secondary" data-close-dialog>Cancel</button>
@@ -290,11 +311,17 @@ $bootPayload = Sanitizer::jsonForScript([
         <input type="hidden" name="campaign_id" id="schedCampId">
         <input type="hidden" name="department" value="<?= $e((string) ($selectedDept['name'] ?? '')) ?>">
         <div class="dialog-body">
-            <p class="mb-12">Schedule <strong id="schedCampName"></strong>:</p>
+            <p class="mb-12">Schedule <strong id="schedCampName"></strong> for <strong id="schedCampDepartment"></strong>:</p>
             <div class="grid-2">
                 <div class="field"><label for="schedDate">Date (IST)</label><input id="schedDate" name="schedule_date" type="date" class="form-control" value="<?= date('Y-m-d', strtotime('+1 day')) ?>" required></div>
                 <div class="field"><label for="schedTime">Time (IST)</label><input id="schedTime" name="schedule_time" type="time" class="form-control" value="10:00" required></div>
             </div>
+            <div class="field mt-12">
+                <label for="scheduleAgentSelect">Vozon Agent *</label>
+                <select id="scheduleAgentSelect" name="schedule_agent_id" class="form-control" required></select>
+                <span id="scheduleAgentError" class="field-error"></span>
+            </div>
+            <p class="text-muted">Calls use the phone number configured for the selected Vozon agent.</p>
         </div>
         <div class="dialog-footer">
             <button type="button" class="btn btn-secondary" data-close-dialog>Cancel</button>

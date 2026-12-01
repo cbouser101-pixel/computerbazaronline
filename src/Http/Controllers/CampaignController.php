@@ -116,10 +116,7 @@ final class CampaignController
             return Response::redirect('/campaigns');
         }
 
-        $rawIds = json_decode($req->postString('contact_ids_json', '[]'), true);
-        $leadIds = is_array($rawIds) ? array_map('intval', $rawIds) : [];
-
-        $res = $this->c->campaignService->createCampaign([
+        $campaignInput = [
             'department_id' => (int) $dept['id'],
             'name' => $req->postString('name'),
             'target_audience' => $req->postString('target_audience'),
@@ -130,12 +127,85 @@ final class CampaignController
             'retry_delay_hours' => (int) $req->postString('retry_delay_hours', '24'),
             'first_message_mode' => $req->postString('first_message_mode', 'model-generated'),
             'detect_voicemail' => $req->postString('detect_voicemail') === '1',
-        ], $leadIds, (int) $user['id'], (string) $user['username'], $req->ip());
+        ];
+
+        $sourceSelection = $req->postString('source_selection');
+        if ($sourceSelection === 'csv' || $campaignInput['source_channel'] === 'CSV Upload') {
+            $file = $req->file('campaign_csv_file');
+            if ($file === null) {
+                $_SESSION['flash_err'] = 'Choose a CSV file for this campaign.';
+                return Response::redirect('/campaigns' . '?department=' . rawurlencode($deptName));
+            }
+
+            $maxBytes = (int) $this->c->securityConfig->get('upload.max_bytes', 5 * 1024 * 1024);
+            try {
+                $created = $this->c->db->transaction(function () use ($file, $deptName, $maxBytes, $user, $req, $campaignInput): array {
+                    $import = $this->c->csvImportService->importUploadedFile(
+                        $file,
+                        $req->postString('csv_default_source', SourceCatalog::SOURCE_FB),
+                        $deptName,
+                        false,
+                        $maxBytes,
+                        (int) $user['id'],
+                        (string) $user['username'],
+                        $req->ip(),
+                        true,
+                        true,
+                        10000
+                    );
+                    if (!$import['success']) {
+                        throw new \RuntimeException((string) ($import['error'] ?? 'CSV upload failed.'));
+                    }
+
+                    $leadIds = $import['lead_ids'] ?? [];
+                    if ($leadIds === []) {
+                        throw new \RuntimeException('The CSV has no eligible contacts. Check the names, phone numbers, and Do Not Call flags.');
+                    }
+
+                    $campaign = $this->c->campaignService->createCampaign(
+                        $campaignInput,
+                        $leadIds,
+                        (int) $user['id'],
+                        (string) $user['username'],
+                        $req->ip()
+                    );
+                    if (!$campaign['ok']) {
+                        throw new \RuntimeException((string) ($campaign['error'] ?? 'Could not create the campaign.'));
+                    }
+
+                    return ['import' => $import, 'campaign' => $campaign];
+                });
+            } catch (\Throwable $e) {
+                $this->c->logger->error('CSV campaign creation failed', ['error' => $e->getMessage()]);
+                $_SESSION['flash_err'] = $e instanceof \RuntimeException
+                    ? $e->getMessage()
+                    : 'CSV campaign could not be created. Check the server log for details.';
+                return Response::redirect('/campaigns' . '?department=' . rawurlencode($deptName));
+            }
+
+            $campaignId = (int) $created['campaign']['campaign_id'];
+            $_SESSION['auto_launch_campaign_id'] = $campaignId;
+            $import = $created['import'];
+            $_SESSION['flash_msg'] = sprintf(
+                'Campaign created with %d contacts from CSV (%d new, %d matched, %d skipped, %d Do Not Call excluded). Choose a Vozon agent to continue.',
+                count($import['lead_ids']),
+                (int) $import['imported'],
+                (int) $import['deduplicated'],
+                (int) $import['skipped'],
+                (int) ($import['excluded_do_not_call'] ?? 0)
+            );
+            return Response::redirect('/campaigns' . '?department=' . rawurlencode($deptName));
+        }
+
+        $rawIds = json_decode($req->postString('contact_ids_json', '[]'), true);
+        $leadIds = is_array($rawIds) ? array_map('intval', $rawIds) : [];
+
+        $res = $this->c->campaignService->createCampaign($campaignInput, $leadIds, (int) $user['id'], (string) $user['username'], $req->ip());
 
         if (!$res['ok']) {
             $_SESSION['flash_err'] = $res['error'] ?? 'Could not create campaign.';
         } else {
-            if ($req->postString('source_selection') === 'directory' && !empty($res['campaign_id'])) {
+            if ($sourceSelection === 'directory' && !empty($res['campaign_id'])) {
                 $_SESSION['auto_launch_campaign_id'] = (int) $res['campaign_id'];
             }
             $_SESSION['flash_msg'] = 'Campaign created as Draft and ready for launch.';
@@ -187,7 +257,7 @@ final class CampaignController
         $date = $req->postString('schedule_date');
         $time = $req->postString('schedule_time');
 
-        $res = $this->c->campaignService->scheduleCampaign($cid, $date, $time, $scopedDept, (int) ($user['id'] ?? 0), (string) ($user['username'] ?? ''), $req->ip());
+        $res = $this->c->campaignService->scheduleCampaign($cid, $date, $time, $scopedDept, (int) ($user['id'] ?? 0), (string) ($user['username'] ?? ''), $req->ip(), $req->postString('schedule_agent_id'));
         $_SESSION[$res['ok'] ? 'flash_msg' : 'flash_err'] = $res['ok']
             ? "Campaign scheduled for {$date} {$time} IST."
             : ($res['error'] ?? 'Schedule failed.');

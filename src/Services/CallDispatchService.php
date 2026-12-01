@@ -6,6 +6,7 @@ namespace LeadOps\Services;
 use LeadOps\Core\Clock;
 use LeadOps\Core\Database;
 use LeadOps\Core\Logger;
+use LeadOps\Domain\Call\VozonAgentStatus;
 use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Infrastructure\Persistence\AuditRepository;
 use LeadOps\Infrastructure\Persistence\CallRepository;
@@ -77,7 +78,7 @@ final class CallDispatchService
         }
         $liveAgents = [];
         foreach ($agentsResp['agents'] as $agent) {
-            if (self::isAgentUsable((string) ($agent['status'] ?? ''))) {
+            if (VozonAgentStatus::isUsable((string) ($agent['status'] ?? ''))) {
                 $liveAgents[(string) $agent['id']] = (string) $agent['name'];
             }
         }
@@ -170,7 +171,10 @@ final class CallDispatchService
             }
             if ($campaignId !== null) {
                 $metadata['campaignId'] = (string) $campaignId;
+                $metadata['campaignName'] = (string) ($job['camp_name'] ?? '');
             }
+            $metadata['agentId'] = $agentId;
+            $metadata['agentName'] = $agentName;
 
             $callRes = $this->vozon->triggerOutboundCall(
                 $agentId,
@@ -286,13 +290,13 @@ final class CallDispatchService
             if ((string) $agent['id'] === $agentId) {
                 $matchedConfigured = true;
                 $agentName = (string) $agent['name'];
-                $agentIsLive = self::isAgentUsable((string) ($agent['status'] ?? ''));
+                $agentIsLive = VozonAgentStatus::isUsable((string) ($agent['status'] ?? ''));
                 break;
             }
         }
         if (!$matchedConfigured) {
             foreach ($agentsResp['agents'] as $agent) {
-                if (!self::isAgentUsable((string) ($agent['status'] ?? ''))) {
+                if (!VozonAgentStatus::isUsable((string) ($agent['status'] ?? ''))) {
                     continue;
                 }
                 if (self::agentMatchesDepartment((string) $agent['name'], $deptName)) {
@@ -403,12 +407,6 @@ final class CallDispatchService
             return $nowHm >= $startHm && $nowHm <= $endHm;
         }
         return $nowHm >= $startHm || $nowHm <= $endHm;
-    }
-
-    private static function isAgentUsable(string $status): bool
-    {
-        $st = strtolower(trim($status));
-        return !in_array($st, ['draft', 'inactive', 'paused', 'disabled', 'archived', 'deleted'], true);
     }
 
     private static function agentMatchesDepartment(string $agentName, string $departmentName): bool

@@ -19,7 +19,7 @@ final class CsvImportService
 
     /**
      * @param array<string, mixed> $uploadedFile
-     * @return array{success: bool, imported: int, deduplicated: int, skipped: int, queued_calls: int, errors: list<string>, error?: string}
+     * @return array{success: bool, imported: int, deduplicated: int, skipped: int, queued_calls: int, errors: list<string>, error?: string, lead_ids?: list<int>, excluded_do_not_call?: int}
      */
     public function importUploadedFile(
         array $uploadedFile,
@@ -29,7 +29,10 @@ final class CsvImportService
         int $maxBytes,
         int $actorUserId,
         string $actorName,
-        string $ip
+        string $ip,
+        bool $forceDefaultDepartment = false,
+        bool $collectLeadIds = false,
+        int $maxRows = 0
     ): array {
         $errCode = (int) ($uploadedFile['error'] ?? UPLOAD_ERR_NO_FILE);
         if ($errCode !== UPLOAD_ERR_OK) {
@@ -74,10 +77,13 @@ final class CsvImportService
 
         $headerMap = [];
         $rowIndex = 0;
+        $dataRowCount = 0;
         $imported = 0;
         $deduplicated = 0;
         $skipped = 0;
         $queuedCalls = 0;
+        $excludedDoNotCall = 0;
+        $leadIds = [];
         $errors = [];
 
         while (($row = fgetcsv($handle, 4096, ',')) !== false) {
@@ -97,6 +103,8 @@ final class CsvImportService
                         $headerMap['source'] = $idx;
                     } elseif (str_contains($clean, 'department') || str_contains($clean, 'team')) {
                         $headerMap['department'] = $idx;
+                    } elseif (str_contains($clean, 'do_not_call') || str_contains($clean, 'do not call') || $clean === 'dnc') {
+                        $headerMap['do_not_call'] = $idx;
                     }
                 }
                 if (!isset($headerMap['name'])) {
@@ -107,19 +115,27 @@ final class CsvImportService
                 }
                 continue;
             }
-
             $name = isset($row[$headerMap['name']]) ? trim((string) $row[$headerMap['name']]) : '';
             $phone = isset($row[$headerMap['phone']]) ? trim((string) $row[$headerMap['phone']]) : '';
             if ($name === '' && $phone === '') {
                 continue;
             }
+            $dataRowCount++;
+            if ($maxRows > 0 && $dataRowCount > $maxRows) {
+                fclose($handle);
+                return ['success' => false, 'imported' => 0, 'deduplicated' => 0, 'skipped' => 0, 'queued_calls' => 0, 'errors' => [], 'error' => 'CSV exceeds the campaign limit of ' . $maxRows . ' data rows.'];
+            }
 
             $email = isset($headerMap['email'], $row[$headerMap['email']]) ? trim((string) $row[$headerMap['email']]) : '';
             $city = isset($headerMap['city'], $row[$headerMap['city']]) ? trim((string) $row[$headerMap['city']]) : '';
             $rawDept = isset($headerMap['department'], $row[$headerMap['department']]) ? trim((string) $row[$headerMap['department']]) : '';
-            $dept = ($rawDept !== '' && isset($validDepts[$rawDept])) ? $rawDept : $fallbackDept;
+            $dept = !$forceDefaultDepartment && $rawDept !== '' && isset($validDepts[$rawDept])
+                ? $rawDept
+                : $fallbackDept;
             $rawSrc = isset($headerMap['source'], $row[$headerMap['source']]) ? trim((string) $row[$headerMap['source']]) : '';
             $source = $rawSrc !== '' ? SourceCatalog::normalize($rawSrc) : $fallbackSource;
+            $doNotCall = isset($headerMap['do_not_call'], $row[$headerMap['do_not_call']])
+                && in_array(strtolower(trim((string) $row[$headerMap['do_not_call']])), ['1', 'true', 'yes', 'y'], true);
 
             $res = $this->ingestion->ingest([
                 'name' => $name,
@@ -129,6 +145,7 @@ final class CsvImportService
                 'department' => $dept,
                 'source' => $source,
                 'ai_notes' => 'Ingested via CSV Upload',
+                'do_not_call' => $doNotCall,
             ], $enqueueAutoCalls, $actorUserId, $actorName, $ip);
 
             if (!$res['ok']) {
@@ -144,10 +161,15 @@ final class CsvImportService
                     $queuedCalls++;
                 }
             }
+            if ($collectLeadIds && !empty($res['do_not_call'])) {
+                $excludedDoNotCall++;
+            } elseif ($collectLeadIds && isset($res['lead_id'])) {
+                $leadIds[] = (int) $res['lead_id'];
+            }
         }
 
         fclose($handle);
-        return [
+        $result = [
             'success' => true,
             'imported' => $imported,
             'deduplicated' => $deduplicated,
@@ -155,5 +177,10 @@ final class CsvImportService
             'queued_calls' => $queuedCalls,
             'errors' => $errors,
         ];
+        if ($collectLeadIds) {
+            $result['lead_ids'] = array_values(array_unique($leadIds));
+            $result['excluded_do_not_call'] = $excludedDoNotCall;
+        }
+        return $result;
     }
 }
