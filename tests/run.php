@@ -964,5 +964,72 @@ $t->run('Campaign launch and resume dispatch initial batch immediately without w
     $t->assertSame(3, $vozon->outboundCalls, 'Resume should immediately dispatch remaining queued lead');
 });
 
+$t->run('Request strips subdirectory/public/index.php base paths, returns JSON 404 for API callers, and accepts Bearer worker token', function () use ($root, $t): void {
+    $origServer = $_SERVER;
+    try {
+        $_SERVER = [
+            'REQUEST_METHOD' => 'POST',
+            'REQUEST_URI' => '/sample-php-app/api/v1/leads',
+            'SCRIPT_NAME' => '/sample-php-app/public/index.php',
+            'REDIRECT_HTTP_AUTHORIZATION' => 'Bearer test-key-123',
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_ACCEPT' => '*/*',
+        ];
+        $req1 = Request::fromGlobals();
+        $t->assertSame('/api/v1/leads', $req1->path(), 'Subdirectory prefix should be stripped');
+        $t->assertSame('Bearer test-key-123', $req1->header('Authorization'), 'REDIRECT_HTTP_AUTHORIZATION should be readable');
+        $t->assertTrue($req1->wantsJson(), 'API request should want JSON');
+
+        $_SERVER = [
+            'REQUEST_METHOD' => 'GET',
+            'REQUEST_URI' => '/public/health',
+            'SCRIPT_NAME' => '/index.php',
+        ];
+        $req2 = Request::fromGlobals();
+        $t->assertSame('/health', $req2->path(), 'Leading /public prefix should be stripped');
+
+        $_SERVER = [
+            'REQUEST_METHOD' => 'POST',
+            'REQUEST_URI' => '/index.php/api/v1/worker/dispatch',
+            'SCRIPT_NAME' => '/index.php',
+        ];
+        $req3 = Request::fromGlobals();
+        $t->assertSame('/api/v1/worker/dispatch', $req3->path(), 'Leading /index.php prefix should be stripped');
+    } finally {
+        $_SERVER = $origServer;
+    }
+
+    $vozon = new FakeVozonClient();
+    [$c] = makeTestContainer($root, $vozon);
+    $c->appConfig = new Config([
+        'name' => 'LeadOps Test',
+        'env' => 'testing',
+        'debug' => false,
+        'timezone' => 'Asia/Kolkata',
+        'worker' => ['token' => 'secret-worker-token', 'batch_size' => 10, 'lease_seconds' => 120],
+        'vozon' => ['base_url' => 'https://api.vozon.ai/api/v1', 'api_key' => 'test', 'default_agent_id' => 'agent_1', 'webhook_secret' => 'whsec', 'allowed_media_hosts' => ['api.vozon.ai']],
+        'crm' => ['result_webhook_url' => '', 'result_webhook_secret' => ''],
+    ]);
+    $kernel = new AppKernel($c);
+
+    // Postman-style unknown endpoint with Accept: */* and Content-Type: application/json should return JSON 404, not HTML
+    $notFoundRes = $kernel->handle(new Request('POST', '/unknown-api-route', [], [], [], [
+        'HTTP_ACCEPT' => '*/*',
+        'CONTENT_TYPE' => 'application/json',
+    ], '{}'));
+    $t->assertSame(404, $notFoundRes->status());
+    $notFoundJson = json_decode($notFoundRes->body(), true);
+    $t->assertTrue(is_array($notFoundJson) && ($notFoundJson['success'] ?? true) === false, 'Postman unknown route with JSON Content-Type should get JSON 404');
+
+    // Worker dispatch with Authorization: Bearer <worker_token> (as in Postman collection)
+    $workerRes = $kernel->handle(new Request('POST', '/api/v1/worker/dispatch', [], [], [], [
+        'HTTP_AUTHORIZATION' => 'Bearer secret-worker-token',
+        'HTTP_ACCEPT' => '*/*',
+    ]));
+    $t->assertSame(200, $workerRes->status(), 'Worker endpoint should accept Authorization: Bearer token');
+    $workerJson = json_decode($workerRes->body(), true);
+    $t->assertTrue(is_array($workerJson) && ($workerJson['success'] ?? false) === true);
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

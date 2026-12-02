@@ -101,6 +101,12 @@ final class MiddlewareStack
         return static function (Request $req, callable $next) use ($c): Response {
             $expected = (string) $c->appConfig->get('worker.token', '');
             $provided = $req->header('X-LeadOps-Worker-Token');
+            if ($provided === '') {
+                $authHeader = $req->header('Authorization');
+                if (stripos($authHeader, 'Bearer ') === 0) {
+                    $provided = trim(substr($authHeader, 7));
+                }
+            }
             if ($expected !== '' && $provided !== '' && hash_equals($expected, $provided)) {
                 return $next($req);
             }

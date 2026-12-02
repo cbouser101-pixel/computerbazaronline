@@ -1,0 +1,234 @@
+{
+  "info": {
+    "name": "LeadOps CRM API Collection",
+    "description": "Postman collection for LeadOps CRM integration. Import this file into Postman, set the collection variables (base_url, api_key), and test the endpoints.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    {
+      "key": "base_url",
+      "value": "http://localhost:8000",
+      "type": "string"
+    },
+    {
+      "key": "api_key",
+      "value": "YOUR_LEADOPS_API_KEY",
+      "type": "string"
+    },
+    {
+      "key": "worker_token",
+      "value": "YOUR_WORKER_TOKEN",
+      "type": "string"
+    },
+    {
+      "key": "vozon_webhook_secret",
+      "value": "YOUR_VOZON_WEBHOOK_SECRET",
+      "type": "string"
+    }
+  ],
+  "item": [
+    {
+      "name": "1. Health Check",
+      "request": {
+        "method": "GET",
+        "header": [
+          {
+            "key": "Accept",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/health",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "health"
+          ]
+        },
+        "description": "Public health check endpoint. Returns {\"status\": \"ok\"} when the server and database are healthy."
+      }
+    },
+    {
+      "name": "2. Send Lead (HR Calling)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{api_key}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          },
+          {
+            "key": "Accept",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"external_id\": \"jobhai:lead:84721\",\n  \"name\": \"Asha Kumar\",\n  \"phone\": \"+919876543210\",\n  \"email\": \"asha@example.com\",\n  \"city\": \"Jaipur\",\n  \"source\": \"Job Hai\",\n  \"followup_consent\": true,\n  \"do_not_call\": false,\n  \"custom_fields\": {\n    \"job_title\": \"Customer Support Executive\",\n    \"experience_years\": 2,\n    \"preferred_shift\": \"Day\",\n    \"work_location\": \"Jaipur\"\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/v1/leads",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "leads"
+          ]
+        },
+        "description": "Ingest a lead into LeadOps. Department is automatically determined by the API key."
+      }
+    },
+    {
+      "name": "3. Send Lead (Parcel)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{api_key}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          },
+          {
+            "key": "Accept",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"external_id\": \"orders:parcel:ORD-93831\",\n  \"name\": \"Ravi Singh\",\n  \"phone\": \"+919812345678\",\n  \"city\": \"Pune\",\n  \"source\": \"Client CRM\",\n  \"custom_fields\": {\n    \"order_id\": \"ORD-93831\",\n    \"tracking_number\": \"TRK-7812\",\n    \"delivery_status\": \"Delivery attempt failed\",\n    \"attempt_count\": 2\n  }\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/v1/leads",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "leads"
+          ]
+        },
+        "description": "Ingest a Parcel department lead into LeadOps (requires an API key bound to the Parcel department)."
+      }
+    },
+    {
+      "name": "4. Vozon Webhook (Internal)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "X-Webhook-Secret",
+            "value": "{{vozon_webhook_secret}}",
+            "type": "text"
+          },
+          {
+            "key": "Content-Type",
+            "value": "application/json",
+            "type": "text"
+          },
+          {
+            "key": "Accept",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "body": {
+          "mode": "raw",
+          "raw": "{\n  \"call_id\": \"test-call-123\",\n  \"status\": \"completed\"\n}"
+        },
+        "url": {
+          "raw": "{{base_url}}/api/v1/webhooks/vozon",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "webhooks",
+            "vozon"
+          ]
+        },
+        "description": "Webhook endpoint called by Vozon to report call status updates."
+      }
+    },
+    {
+      "name": "5. Worker Dispatch (Internal)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{worker_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Accept",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/worker/dispatch",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "worker",
+            "dispatch"
+          ]
+        },
+        "description": "Triggers queued call dispatch and CRM callback delivery."
+      }
+    },
+    {
+      "name": "6. Worker Sync Vozon (Internal)",
+      "request": {
+        "method": "POST",
+        "header": [
+          {
+            "key": "Authorization",
+            "value": "Bearer {{worker_token}}",
+            "type": "text"
+          },
+          {
+            "key": "Accept",
+            "value": "application/json",
+            "type": "text"
+          }
+        ],
+        "url": {
+          "raw": "{{base_url}}/api/v1/worker/sync",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "api",
+            "v1",
+            "worker",
+            "sync"
+          ]
+        },
+        "description": "Triggers incremental Vozon call sync."
+      }
+    }
+  ]
+}

@@ -54,11 +54,14 @@ final class Request
     public static function fromGlobals(array $trustedProxies = []): self
     {
         $uri = (string) ($_SERVER['REQUEST_URI'] ?? '/');
-        $path = parse_url($uri, PHP_URL_PATH);
+        $rawPath = parse_url($uri, PHP_URL_PATH);
+        $path = is_string($rawPath) ? $rawPath : '/';
+        $scriptName = (string) ($_SERVER['SCRIPT_NAME'] ?? '');
+        $path = self::stripBasePath($path, $scriptName);
         $rawBody = (string) (@file_get_contents('php://input') ?: '');
         return new self(
             (string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'),
-            is_string($path) ? $path : '/',
+            $path,
             $_GET,
             $_POST,
             $_FILES,
@@ -66,6 +69,40 @@ final class Request
             $rawBody,
             $trustedProxies
         );
+    }
+
+    private static function stripBasePath(string $path, string $scriptName): string
+    {
+        $candidates = [];
+        if ($scriptName !== '') {
+            $normalizedScript = '/' . ltrim(str_replace('\\', '/', $scriptName), '/');
+            $candidates[] = $normalizedScript;
+            $scriptDir = str_replace('\\', '/', dirname($normalizedScript));
+            if ($scriptDir !== '/' && $scriptDir !== '.') {
+                $candidates[] = rtrim($scriptDir, '/');
+                if (str_ends_with($scriptDir, '/public')) {
+                    $appBase = str_replace('\\', '/', dirname($scriptDir));
+                    if ($appBase !== '/' && $appBase !== '.') {
+                        $candidates[] = rtrim($appBase, '/');
+                    }
+                }
+            }
+        }
+        $candidates[] = '/public';
+
+        usort($candidates, static fn (string $a, string $b): int => strlen($b) <=> strlen($a));
+
+        foreach (array_unique($candidates) as $prefix) {
+            if ($prefix === '' || $prefix === '/') {
+                continue;
+            }
+            if ($path === $prefix || str_starts_with($path, $prefix . '/')) {
+                $stripped = substr($path, strlen($prefix));
+                return $stripped === '' ? '/' : $stripped;
+            }
+        }
+
+        return $path;
     }
 
     private static function normalizePath(string $path): string
@@ -174,6 +211,9 @@ final class Request
         if (isset($this->server['HTTP_' . $upper])) {
             return trim((string) $this->server['HTTP_' . $upper]);
         }
+        if (isset($this->server['REDIRECT_HTTP_' . $upper])) {
+            return trim((string) $this->server['REDIRECT_HTTP_' . $upper]);
+        }
         if (isset($this->server[$upper])) {
             return trim((string) $this->server[$upper]);
         }
@@ -215,9 +255,17 @@ final class Request
     {
         $accept = strtolower($this->header('Accept'));
         $xhr = strtolower($this->header('X-Requested-With'));
+        $contentType = strtolower($this->header('Content-Type'));
+        $auth = $this->header('Authorization');
         return str_contains($accept, 'application/json')
             || $xhr === 'xmlhttprequest'
-            || str_starts_with($this->path, '/api/');
+            || str_contains($contentType, 'application/json')
+            || stripos($auth, 'Bearer ') === 0
+            || $this->header('X-Api-Key') !== ''
+            || $this->header('X-LeadOps-Worker-Token') !== ''
+            || $this->header('X-Webhook-Secret') !== ''
+            || str_starts_with($this->path, '/api/')
+            || in_array($this->path, ['/api', '/health', '/auto_call_worker.php'], true);
     }
 
     private function isFromTrustedProxy(string $ip): bool
