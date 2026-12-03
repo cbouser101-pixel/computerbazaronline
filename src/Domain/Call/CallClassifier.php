@@ -302,9 +302,11 @@ final class CallClassifier
         $lower = strtolower($name);
         $placeholders = [
             'unknown', 'none', 'null', 'anonymous', 'caller', 'customer',
-            'candidate', 'user', 'name not returned by vozon', 'name unavailable', 'not returned',
+            'candidate', 'user', 'contact', 'lead', 'customer name',
+            'name not returned by vozon', 'name unavailable', 'not returned',
         ];
-        if (in_array($lower, $placeholders, true) || str_starts_with($lower, 'caller ')) {
+        if (in_array($lower, $placeholders, true)
+            || preg_match('/^(?:caller|customer|candidate|contact|lead)[\s#-]*\d+$/i', $name)) {
             return '';
         }
         return $name;
@@ -363,16 +365,66 @@ final class CallClassifier
 
     public static function transcriptContactName(string $transcript): string
     {
-        if ($transcript === '') {
+        if (trim($transcript) === '') {
             return '';
         }
-        if (preg_match('/\b(?:my name is|this is)\s+([\p{L}][\p{L} .\'-]{1,70})/iu', $transcript, $match)) {
-            $parts = preg_split('/[,.!?\n]/u', trim($match[1]));
-            return self::validContactName(trim((string) ($parts[0] ?? '')));
+        $turns = self::parseTurnsFromRaw($transcript);
+        $hasCandidate = false;
+        $previousWasNameQuestion = false;
+        foreach ($turns as $turn) {
+            if ($turn['role'] === 'assistant') {
+                $previousWasNameQuestion = (bool) preg_match('/\b(?:your name|who am i speaking (?:to|with)|may i know your name)\b|(?:आपका नाम|तुम्हारा नाम|नाम क्या)/iu', $turn['text']);
+                continue;
+            }
+            if ($turn['role'] !== 'user') {
+                continue;
+            }
+            $hasCandidate = true;
+            $name = self::nameFromCandidateText($turn['text']);
+            if ($name !== '') {
+                return $name;
+            }
+            if ($previousWasNameQuestion) {
+                $answer = trim((string) preg_replace('/^(?:yes|yeah|ji|jee|haan|hello|hi|it is|it\'s|i am|i\'m)\s*[,.:\-]?\s*/iu', '', trim($turn['text'])));
+                if (preg_match('/^[\p{L}][\p{L} .\'-]{0,60}$/u', $answer)
+                    && count(preg_split('/\s+/u', $answer) ?: []) <= 3
+                    && !preg_match('/^(?:yes|no|okay|ok|thanks|thank you|hello|hi|ji|jee|haan|sir|madam|interested|available|हाँ|नहीं|जी|ठीक)$/iu', $answer)) {
+                    $name = self::validContactName(trim($answer, " .'-"));
+                    if ($name !== '') {
+                        return $name;
+                    }
+                }
+            }
+            $previousWasNameQuestion = false;
         }
-        if (preg_match('/मेरा नाम\s+([\p{Devanagari}]+(?:\s+[\p{Devanagari}]+){0,2})/u', $transcript, $match)) {
-            $name = (string) preg_replace('/\s+(है|हूँ|हूं)$/u', '', trim($match[1]));
-            return self::validContactName($name);
+        if (!$hasCandidate && count($turns) === 1 && $turns[0]['role'] === 'system') {
+            return self::nameFromCandidateText($turns[0]['text']);
+        }
+        return '';
+    }
+
+    private static function nameFromCandidateText(string $text): string
+    {
+        $patterns = [
+            '/\b(?:my name is|name is|this is)\s+([\p{L}][\p{L} .\'-]{0,70})/iu',
+            '/\b(?:mera naam|naam mera)\s+([\p{L}][\p{L} .\'-]{0,70})/iu',
+            '/(?:मेरा नाम|नाम मेरा)\s+([\p{Devanagari}]+(?:\s+[\p{Devanagari}]+){0,3})/u',
+            '/(?:मैं|मै)\s+([\p{Devanagari}]+(?:\s+[\p{Devanagari}]+){0,2})\s+बोल/u',
+            '/\b([\p{L}]+(?:\s+[\p{L}]+){0,2})\s+(?:speaking|bol raha|bol rahi|here)\b/iu',
+        ];
+        foreach ($patterns as $pattern) {
+            if (!preg_match($pattern, $text, $match)) {
+                continue;
+            }
+            $name = trim((string) (preg_split('/[,;.!?\n]|\s+(?:\b(?:and|but|i|am|from|speaking|here|hai|hu|hun|hoon|interested|available|looking|calling|for|the|a|an)\b|है|हूँ|हूं|बोल|जी)/iu', $match[1], 2)[0] ?? ''));
+            $name = implode(' ', array_slice(preg_split('/\s+/u', $name) ?: [], 0, 4));
+            if (preg_match('/^(?:yes|no|okay|ok|thanks|thank|hello|hi|ji|jee|haan|sir|madam|customer|candidate|interested|available|fine|good|ready|calling|looking|job|work|scam|not|unknown|a|an|the|my|your|our|this|that)(?:\s|$)/iu', $name)) {
+                continue;
+            }
+            $valid = self::validContactName($name);
+            if ($valid !== '') {
+                return $valid;
+            }
         }
         return '';
     }

@@ -525,7 +525,7 @@ final class VozonSyncService
 
         $contactName = CallClassifier::findContactName($call);
         if ($contactName === '') {
-            $contactName = CallClassifier::transcriptContactName($transcript);
+            $contactName = CallClassifier::transcriptContactName($effectiveTranscript);
         }
 
         $created = false;
@@ -578,8 +578,8 @@ final class VozonSyncService
                 $existingDeptName = $existingDept ? (string) $existingDept['name'] : '';
 
                 $existingName = trim((string) $existingLead['name']);
-                $isPlaceholder = $existingName === '' || $existingName === 'Name unavailable' || stripos($existingName, 'Name not returned by Vozon') === 0;
-                $finalName = ($isPlaceholder && $contactName !== '') ? $contactName : ($existingName !== '' ? $existingName : 'Name unavailable');
+                $isPlaceholder = CallClassifier::validContactName($existingName) === '';
+                $finalName = $isPlaceholder ? ($contactName !== '' ? $contactName : 'Name unavailable') : $existingName;
 
                 // IMPORTANT: Preserve original lead source attribution! Never overwrite source with 'Other Data'.
                 $shouldSyncStage = in_array($existingDeptName, ['HR Calling', 'Parcel'], true);

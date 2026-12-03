@@ -33,7 +33,14 @@ $callPageUrl = static function (int $page) use ($currentParams): string {
         <?php foreach ($recentCalls as $rc):
             $callId = (int) $rc['id'];
             $leadId = (int) ($rc['lead_id'] ?? 0);
-            $leadName = trim((string) ($rc['lead_name'] ?? '')) ?: 'Name unavailable';
+            $storedName = trim((string) ($rc['lead_name'] ?? ''));
+            $leadName = CallClassifier::validContactName($storedName);
+            if ($leadName === '') {
+                $leadName = CallClassifier::transcriptContactName((string) ($rc['transcription'] ?? ''));
+            }
+            if ($leadName === '') {
+                $leadName = 'Name unavailable';
+            }
             $phoneShown = (string) (($rc['direction'] ?? 'outbound') === 'inbound' ? ($rc['from_number'] ?: $rc['to_number']) : ($rc['to_number'] ?: $rc['from_number']));
             $leadPhone = (string) ($rc['lead_phone_e164'] ?? '');
             $phoneMismatch = $leadId > 0 && PhoneNormalizer::toE164($phoneShown) !== PhoneNormalizer::toE164($leadPhone);

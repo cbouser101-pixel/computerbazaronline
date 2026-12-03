@@ -269,6 +269,12 @@ $t->run('CallClassifier handles structuredOutput, English/Hindi transcripts, and
     ]));
     $t->assertSame('राहुल शर्मा', CallClassifier::transcriptContactName('User: मेरा नाम राहुल शर्मा है'));
     $t->assertSame('', CallClassifier::validContactName('Name unavailable'));
+    $t->assertSame('', CallClassifier::validContactName('Customer'));
+    $t->assertSame('', CallClassifier::validContactName('Customer 12'));
+    $t->assertSame('Sumit Sharma', CallClassifier::transcriptContactName("Assistant: This is Priya from HR.\nUser: My name is Sumit Sharma and I can interview tomorrow."));
+    $t->assertSame('', CallClassifier::transcriptContactName("Assistant: My name is Priya from HR.\nUser: Yes, I am interested."));
+    $t->assertSame('', CallClassifier::transcriptContactName('User: This is a scam.'));
+    $t->assertSame('Asha Verma', CallClassifier::transcriptContactName("Assistant: What is your name?\nCustomer: Asha Verma."));
 });
 
 $t->run('Sanitizer protects HTML, CSV formulas, and SSRF media URLs', function () use ($t): void {
@@ -865,11 +871,15 @@ $t->run('CallClassifier, VozonSyncService detail enrichment & Call views render 
         'recordingUrl' => 'https://api.vozon.ai/api/public/recordings/vz_real_sync_1?expires=9999999999',
         'transcription' => json_encode([
             ['speaker' => 'assistant', 'text' => 'Good morning! Are you looking for a role?'],
-            ['speaker' => 'user', 'text' => 'Yes I am interested!'],
+            ['speaker' => 'user', 'text' => 'My name is Priya Sharma and yes I am interested!'],
         ]),
-        'metadata' => ['candidateName' => 'Priya Sharma'],
+        'metadata' => ['candidateName' => 'Customer'],
     ];
     [$c] = makeTestContainer($root, $vozon);
+    $customerLead = $c->ingestionService->ingest([
+        'name' => 'Customer', 'phone' => '9876543210', 'department' => 'HR Calling', 'source' => 'Other Data',
+    ], false);
+    $t->assertTrue($customerLead['ok']);
     $syncRes = $c->syncService->syncIncremental(false);
     $t->assertTrue($syncRes['success']);
     $t->assertSame(1, $syncRes['calls_synced']);
@@ -878,6 +888,7 @@ $t->run('CallClassifier, VozonSyncService detail enrichment & Call views render 
     $t->assertTrue($syncedCall !== null);
     $t->assertSame('https://api.vozon.ai/api/public/recordings/vz_real_sync_1?expires=9999999999', $syncedCall['recording_url']);
     $t->assertTrue(str_contains((string) $syncedCall['transcription'], 'Assistant: Good morning!'));
+    $t->assertSame('Priya Sharma', $c->leadRepo->findById((int) $customerLead['lead_id'])['name'], 'Sync should replace only generic Customer with candidate name from transcript');
 
     // 3. Render /calls and /contacts views cleanly (speaker bubbles, no raw JSON dump)
     $_SESSION = [];
@@ -888,6 +899,11 @@ $t->run('CallClassifier, VozonSyncService detail enrichment & Call views render 
     $t->assertSame(200, $callsPage->status());
     $t->assertTrue(str_contains($callsPage->body(), 'AI Voice Agent'));
     $t->assertTrue(!str_contains($callsPage->body(), '{"speaker":'));
+
+    $c->db->pdo()->prepare('UPDATE `leads` SET `name` = ? WHERE `id` = ?')->execute(['Customer', (int) $customerLead['lead_id']]);
+    $hrPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
+    $t->assertSame(200, $hrPage->status());
+    $t->assertTrue(str_contains($hrPage->body(), 'Priya Sharma'), 'Existing Customer call cards should show transcript name immediately');
 
     $contactsPage = $kernel->handle(new Request('GET', '/contacts', ['department' => 'all'], [], [], []));
     $t->assertSame(200, $contactsPage->status());
