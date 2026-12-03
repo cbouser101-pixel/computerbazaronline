@@ -961,6 +961,26 @@
     }
 
     // 10. Settings: Test Vozon API Connectivity
+    var interviewLiveRoot = document.getElementById('interviewLiveRoot');
+    if (interviewLiveRoot) {
+        var interviewPollBusy = false;
+        setInterval(function () {
+            if (interviewPollBusy || document.hidden || document.querySelector('dialog[open]')) return;
+            var focused = document.activeElement;
+            if (focused && focused.matches('input, textarea, select, audio')) return;
+            if (Array.from(document.querySelectorAll('audio')).some(function (audio) { return !audio.paused; })) return;
+            interviewPollBusy = true;
+            fetch('/interviews/live-status', { credentials: 'same-origin', cache: 'no-store', headers: { 'Accept': 'application/json' } })
+                .then(function (r) { if (!r.ok) throw new Error('Refresh failed'); return r.json(); })
+                .then(function (data) {
+                    if (data.version && data.version !== interviewLiveRoot.getAttribute('data-version')) window.location.reload();
+                })
+                .catch(function () {})
+                .finally(function () { interviewPollBusy = false; });
+        }, 15000);
+    }
+
+    // 11. Settings: Test Vozon API Connectivity
     var testVozonBtn = document.getElementById('btnTestVozon');
     if (testVozonBtn) {
         testVozonBtn.addEventListener('click', function () {

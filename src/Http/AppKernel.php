@@ -154,6 +154,7 @@ final class AppKernel
         // Interviews
         $r->get('/interviews', [$intCtrl, 'index'], $auth('interviews.view'));
         $r->get('/interviews.php', [$intCtrl, 'index'], $auth('interviews.view'));
+        $r->get('/interviews/live-status', [$intCtrl, 'liveStatus'], $auth('leads.view'));
         $r->post('/interviews/update', [$intCtrl, 'update'], $auth('interviews.edit'));
 
         // Admin: users, settings, API keys, audit trail

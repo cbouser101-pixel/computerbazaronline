@@ -720,7 +720,7 @@ final class VozonSyncService
                 "UPDATE `leads` SET `department_id` = ?, `department_stage` = 'Interview Pending', `updated_at` = ? WHERE `id` = ?"
             )->execute([(int) $hrInt['id'], Clock::utcNow(), $leadId]);
         }
-        $this->interviews->ensureForLead($leadId, 'Today Total');
+        $this->interviews->ensureForLead($leadId, 'Pending Scheduling');
     }
 
     /**

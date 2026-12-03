@@ -5,6 +5,7 @@ namespace LeadOps\Services;
 
 use LeadOps\Core\Clock;
 use LeadOps\Core\Logger;
+use LeadOps\Infrastructure\Persistence\InterviewRepository;
 use PDO;
 use RuntimeException;
 use Throwable;
@@ -16,16 +17,18 @@ final class OpenAiCallAnalysisService
     private Logger $logger;
     private string $apiKey;
     private string $model;
+    private ?InterviewRepository $interviews;
     /** @var null|callable(array<string,mixed>):array<string,mixed> */
     private $transport;
 
-    public function __construct(PDO $pdo, Logger $logger, string $apiKey, string $model = 'gpt-4.1-mini', ?callable $transport = null)
+    public function __construct(PDO $pdo, Logger $logger, string $apiKey, string $model = 'gpt-4.1-mini', ?callable $transport = null, ?InterviewRepository $interviews = null)
     {
         $this->pdo = $pdo;
         $this->logger = $logger;
         $this->apiKey = trim($apiKey);
         $this->model = trim($model) ?: 'gpt-4.1-mini';
         $this->transport = $transport;
+        $this->interviews = $interviews;
     }
 
     public function processPending(int $limit = 2): int
@@ -62,7 +65,7 @@ final class OpenAiCallAnalysisService
             }
             try {
                 $result = $this->analyze($transcript);
-                $fresh = $this->pdo->prepare('SELECT `transcription`, `analysis_json`, `lead_id`, `provider_call_id` FROM `calls` WHERE `id` = ?');
+                $fresh = $this->pdo->prepare('SELECT `transcription`, `analysis_json`, `lead_id`, `provider_call_id`, `department_id` FROM `calls` WHERE `id` = ?');
                 $fresh->execute([$id]);
                 $current = $fresh->fetch(PDO::FETCH_ASSOC);
                 if (!$current || hash('sha256', trim((string) $current['transcription'])) !== $hash) {
@@ -96,15 +99,26 @@ final class OpenAiCallAnalysisService
                         ->execute([$id]);
                     continue;
                 }
-                $this->pdo->prepare('UPDATE `call_logs` SET `status_assigned` = ? WHERE `call_id` = ?')
-                    ->execute([$outcome, $id]);
                 $leadId = (int) ($current['lead_id'] ?? 0);
                 if ($leadId > 0) {
+                    $logLookup = $this->pdo->prepare('SELECT `id` FROM `call_logs` WHERE `call_id` = ? OR `provider_call_id` = ? LIMIT 1');
+                    $logLookup->execute([$id, $current['provider_call_id']]);
+                    $logId = $logLookup->fetchColumn();
+                    if ($logId) {
+                        $this->pdo->prepare('UPDATE `call_logs` SET `lead_id` = ?, `call_id` = ?, `status_assigned` = ? WHERE `id` = ?')
+                            ->execute([$leadId, $id, $outcome, (int) $logId]);
+                    } else {
+                        $this->pdo->prepare('INSERT INTO `call_logs` (`lead_id`, `call_id`, `provider_call_id`, `duration_sec`, `status_assigned`, `recording_url`, `transcript`, `called_at`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+                            ->execute([$leadId, $id, $current['provider_call_id'], (int) ($call['duration_sec'] ?? 0), $outcome, $call['recording_url'] ?? null, $current['transcription'], $call['started_at']]);
+                    }
                     // A delayed analysis must not overwrite the outcome of a newer call.
                     $this->pdo->prepare(
                         'UPDATE `leads` SET `call_status` = ?, `interest_summary` = ?, `updated_at` = ?
                          WHERE `id` = ? AND `vozon_call_id` = ?'
                     )->execute([$outcome, $result['summary'], Clock::utcNow(), $leadId, $current['provider_call_id']]);
+                    if ($outcome === 'Interview Interested' && $this->interviews !== null) {
+                        $this->routeInterestedHrCall($leadId, (int) ($current['department_id'] ?? 0), (string) $current['provider_call_id']);
+                    }
                 }
                 $processed++;
             } catch (Throwable $e) {
@@ -118,6 +132,31 @@ final class OpenAiCallAnalysisService
             }
         }
         return $processed;
+    }
+
+    private function routeInterestedHrCall(int $leadId, int $callDepartmentId, string $providerCallId): void
+    {
+        $departments = $this->pdo->query("SELECT `id`, `name` FROM `departments` WHERE `name` IN ('HR Calling', 'HR Interview')")->fetchAll(PDO::FETCH_ASSOC);
+        $ids = [];
+        foreach ($departments as $dept) {
+            $ids[(string) $dept['name']] = (int) $dept['id'];
+        }
+        if ($callDepartmentId !== ($ids['HR Calling'] ?? 0) || !isset($ids['HR Interview'])) {
+            return;
+        }
+        $stmt = $this->pdo->prepare('SELECT `department_id` FROM `leads` WHERE `id` = ? AND `vozon_call_id` = ? AND `deleted_at` IS NULL');
+        $stmt->execute([$leadId, $providerCallId]);
+        $currentDept = (int) $stmt->fetchColumn();
+        if ($currentDept === ($ids['HR Calling'] ?? 0)) {
+            $move = $this->pdo->prepare("UPDATE `leads` SET `department_id` = ?, `department_stage` = 'Interview Pending', `updated_at` = ? WHERE `id` = ? AND `department_id` = ? AND `vozon_call_id` = ?");
+            $move->execute([$ids['HR Interview'], Clock::utcNow(), $leadId, $ids['HR Calling'], $providerCallId]);
+            if ($move->rowCount() !== 1) {
+                return;
+            }
+        } elseif ($currentDept !== $ids['HR Interview']) {
+            return;
+        }
+        $this->interviews->ensureForLead($leadId, 'Pending Scheduling');
     }
 
     /** @return array{summary:string,interest:string,interview_ready:string,reason:string} */

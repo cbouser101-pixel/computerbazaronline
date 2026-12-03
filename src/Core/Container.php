@@ -154,7 +154,9 @@ final class Container
             $pdo,
             $logger,
             (string) $appConfig->get('openai.api_key', ''),
-            (string) $appConfig->get('openai.model', 'gpt-4.1-mini')
+            (string) $appConfig->get('openai.model', 'gpt-4.1-mini'),
+            null,
+            $this->interviewRepo
         );
     }
 }

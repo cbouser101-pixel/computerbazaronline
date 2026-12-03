@@ -72,8 +72,6 @@ final class DepartmentController
         $showCalendar = $req->query('cal') === '1';
         $q = $req->query('q');
 
-        $vozonAgents = $this->c->vozon->isConfigured() ? ($this->c->vozon->listAgents()['agents'] ?? []) : [];
-
         // Unified HR Interview Workspace
         if ($deptName === 'HR Interview') {
             $ivStage = $req->query('stage');
@@ -86,6 +84,7 @@ final class DepartmentController
             }
             $showInterviewCalendar = $showCalendar || $scheduledDate !== '';
             $counts = $this->c->interviewRepo->summaryCounts();
+            $callFunnel = $this->c->interviewRepo->hrCallingFunnel();
             $interviews = $this->c->interviewRepo->listFiltered($ivStage, 200, $sourceFilter, $q, $scheduledDate);
             $campaigns = $this->c->campaignRepo->listAll($deptId, 'all', '');
             $calendarDays = $showInterviewCalendar ? $this->c->interviewRepo->dailyCountsForMonth($calMonth) : [];
@@ -103,9 +102,10 @@ final class DepartmentController
                 'showCalendar' => $showInterviewCalendar,
                 'search' => $q,
                 'counts' => $counts,
+                'callFunnel' => $callFunnel,
+                'activityVersion' => $this->c->interviewRepo->activityVersion(),
                 'interviews' => $interviews,
                 'recentCalls' => $recentCalls,
-                'vozonAgents' => $vozonAgents,
                 'stages' => StageCatalog::INTERVIEW_STAGES,
                 'sources' => $this->c->leadRepo->sourcesForDepartment($deptId),
                 'campaigns' => $campaigns,
@@ -115,6 +115,8 @@ final class DepartmentController
                 'cspNonce' => $this->c->cspNonce,
             ]));
         }
+
+        $vozonAgents = $this->c->vozon->isConfigured() ? ($this->c->vozon->listAgents()['agents'] ?? []) : [];
 
         $allowedStages = StageCatalog::stagesFor($deptName);
         $stageFilter = $req->query('stage', $req->query('status'));
@@ -557,7 +559,7 @@ final class DepartmentController
         }
 
         $this->c->leadRepo->moveDepartment($leadId, (int) $fromDept['id'], (int) $toDept['id'], 'Interview Pending');
-        $this->c->interviewRepo->ensureForLead($leadId, 'Today Total', 'Sent to HR Interview from HR Calling.');
+        $this->c->interviewRepo->ensureForLead($leadId, 'Pending Scheduling', 'Sent to HR Interview from HR Calling.');
         $this->c->auditRepo->log((int) $user['id'], (string) $user['username'], 'lead_sent_to_interview', 'lead', (string) $leadId, [], $req->ip());
         $_SESSION['flash_msg'] = 'Candidate connected to HR Interview pipeline.';
 
@@ -584,7 +586,11 @@ final class DepartmentController
             if ($ok && $dept['name'] === 'HR Interview') {
                 $this->c->interviewRepo->syncStageFromLead($leadId, $newStage);
             } elseif ($ok && $dept['name'] === 'HR Calling' && $newStage === 'Interview Interested') {
-                $this->c->interviewRepo->ensureForLead($leadId, 'Today Total', 'Marked Interview Interested from HR Calling.');
+                $hrInterviewDept = $this->c->deptRepo->findByName('HR Interview');
+                if ($hrInterviewDept !== null) {
+                    $this->c->leadRepo->moveDepartment($leadId, (int) $dept['id'], (int) $hrInterviewDept['id'], 'Interview Pending');
+                }
+                $this->c->interviewRepo->ensureForLead($leadId, 'Pending Scheduling', 'Marked Interview Interested from HR Calling.');
             }
             if ($ok) {
                 $this->c->auditRepo->log((int) $user['id'], (string) $user['username'], 'lead_stage_updated', 'lead', (string) $leadId, ['department' => $dept['name'], 'stage' => $newStage], $req->ip());
@@ -614,7 +620,7 @@ final class DepartmentController
             $initialStage = StageCatalog::initialStageFor((string) $toDept['name']);
             if ($this->c->leadRepo->moveDepartment($leadId, (int) $fromDept['id'], (int) $toDept['id'], $initialStage)) {
                 if ($toDept['name'] === 'HR Interview') {
-                    $this->c->interviewRepo->ensureForLead($leadId, 'Today Total', 'Moved to HR Interview from ' . $fromDept['name']);
+                    $this->c->interviewRepo->ensureForLead($leadId, 'Pending Scheduling', 'Moved to HR Interview from ' . $fromDept['name']);
                 }
                 $this->c->auditRepo->log((int) $user['id'], (string) $user['username'], 'lead_department_moved', 'lead', (string) $leadId, ['from' => $fromDept['name'], 'to' => $toDept['name']], $req->ip());
                 $_SESSION['flash_msg'] = 'Contact moved to ' . $toDept['name'] . '.';

@@ -233,6 +233,42 @@ $t->run('OpenAI transcript analysis stores a structured outcome and does not rep
     $t->assertSame(1, $requestCount);
 });
 
+$t->run('HR call analysis routes a real candidate and interview metrics count saved calls and explicit confirmations', function () use ($t, $root): void {
+    [$c] = makeTestContainer($root);
+    $hr = $c->deptRepo->findByName('HR Calling');
+    $leadId = (int) $c->ingestionService->ingest(['name' => 'Candidate', 'phone' => '9812345678', 'source' => 'Job FB Data', 'department' => 'HR Calling'], false)['lead_id'];
+    $pdo = $c->db->pdo();
+    $pdo->prepare('UPDATE leads SET vozon_call_id = ? WHERE id = ?')->execute(['hr_ai_interested', $leadId]);
+    $callId = $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'hr_ai_interested', 'lead_id' => $leadId, 'department_id' => (int) $hr['id'],
+        'agent_id' => 'agent_hr_live', 'status' => 'completed',
+        'transcription' => 'Candidate: I want an interview tomorrow.', 'started_at' => Clock::utcNow(),
+    ]);
+    $pdo->prepare("INSERT INTO call_logs (lead_id, call_id, provider_call_id, status_assigned, called_at) VALUES (?, ?, ?, 'Call Received', ?)")
+        ->execute([$leadId, $callId, 'hr_ai_interested', Clock::utcNow()]);
+    $service = new \LeadOps\Services\OpenAiCallAnalysisService($pdo, $c->logger, 'test-key', 'gpt-4.1-mini', static function (): array {
+        return ['status' => 'completed', 'output' => [['content' => [['type' => 'output_text', 'text' => json_encode([
+            'summary' => 'Candidate requested an interview.', 'interest' => 'interested', 'interview_ready' => 'yes', 'reason' => 'Explicit request.',
+        ])]]]]];
+    }, $c->interviewRepo);
+    $t->assertSame(1, $service->processPending());
+    $t->assertSame('HR Interview', $c->leadRepo->findById($leadId)['department_name']);
+    $row = $pdo->query('SELECT * FROM interviews WHERE lead_id = ' . $leadId)->fetch();
+    $t->assertSame('Pending Scheduling', $row['stage']);
+    $t->assertSame(null, $row['scheduled_date']);
+    $t->assertSame(0, $c->interviewRepo->summaryCounts()['Today Total']);
+    $funnel = $c->interviewRepo->hrCallingFunnel();
+    $t->assertSame(1, $funnel['attempts']);
+    $t->assertSame(1, $funnel['connected']);
+    $t->assertSame(1, $funnel['interested_calls']);
+    $t->assertSame(1, $funnel['interested_candidates']);
+    $t->assertSame(1, $funnel['routed_candidates']);
+    $t->assertSame(0, $funnel['confirmed_candidates']);
+    $c->interviewRepo->updateInterview((int) $row['id'], 'Today Final Confirmed', Clock::istTodayDate(), '15:00', 'Confirmed by HR');
+    $t->assertSame(1, $c->interviewRepo->summaryCounts()['Today Final Confirmed']);
+    $t->assertSame(1, $c->interviewRepo->hrCallingFunnel()['confirmed_candidates']);
+});
+
 // --- UNIT TESTS ---
 $t->run('PhoneNormalizer normalizes Indian and international numbers and rejects invalid ones', function () use ($t): void {
     $t->assertSame('+919820012345', PhoneNormalizer::toE164('9820012345'));
@@ -708,6 +744,7 @@ $t->run('All authenticated GET views render 200 OK with zero warnings and zero X
         ['/calls', []],
         ['/calls', ['department' => 'HR Calling']],
         ['/interviews', []],
+        ['/interviews/live-status', []],
         ['/users', []],
         ['/settings', []],
         ['/audit-logs', []],

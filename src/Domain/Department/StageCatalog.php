@@ -79,6 +79,7 @@ final class StageCatalog
 
     /** @var list<string> */
     public const INTERVIEW_STAGES = [
+        'Pending Scheduling',
         'Today Total',
         'Today Final Confirmed',
         'Cancelled',
@@ -135,18 +136,19 @@ final class StageCatalog
     public static function mapHrInterviewStageToInterviewBoard(string $deptStage): string
     {
         return match ($deptStage) {
-            'Interview Pending' => 'Today Total',
+            'Interview Pending' => 'Pending Scheduling',
             'Old Pending Interview' => 'Old Pending',
             'Next Follow-up Interview' => 'Next Followup',
             'Today Final Confirmed' => 'Today Final Confirmed',
             'Cancelled' => 'Cancelled',
-            default => 'Today Total',
+            default => 'Pending Scheduling',
         };
     }
 
     public static function mapInterviewBoardToHrInterviewStage(string $interviewStage): string
     {
         return match ($interviewStage) {
+            'Pending Scheduling' => 'Interview Pending',
             'Today Total' => 'Interview Pending',
             'Old Pending' => 'Old Pending Interview',
             'Next Followup' => 'Next Follow-up Interview',

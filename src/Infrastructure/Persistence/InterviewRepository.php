@@ -16,7 +16,7 @@ final class InterviewRepository
         $this->pdo = $pdo;
     }
 
-    public function ensureForLead(int $leadId, string $stage = 'Today Total', ?string $notes = null): bool
+    public function ensureForLead(int $leadId, string $stage = 'Pending Scheduling', ?string $notes = null): bool
     {
         $chk = $this->pdo->prepare('SELECT `id` FROM `interviews` WHERE `lead_id` = ? LIMIT 1');
         $chk->execute([$leadId]);
@@ -24,15 +24,14 @@ final class InterviewRepository
             return false;
         }
         $now = Clock::utcNow();
-        $todayIst = Clock::istTodayDate();
         $stmt = $this->pdo->prepare(
             'INSERT INTO `interviews` (`lead_id`, `stage`, `scheduled_date`, `scheduled_time`, `interview_notes`, `created_at`, `updated_at`) VALUES (?, ?, ?, ?, ?, ?, ?)'
         );
         $stmt->execute([
             $leadId,
             $stage,
-            $todayIst,
-            '11:00:00',
+            null,
+            null,
             $notes ?? 'Candidate expressed interview interest and was routed to HR Interview.',
             $now,
             $now,
@@ -95,25 +94,80 @@ final class InterviewRepository
         $todayIst = Clock::istTodayDate();
         $stmt = $this->pdo->prepare(
             "SELECT COUNT(*) AS total_interview,
-                    SUM(CASE WHEN i.stage IN ('Today Total', 'Today Final Confirmed', 'Cancelled') OR i.scheduled_date = ? THEN 1 ELSE 0 END) AS today_total,
-                    SUM(CASE WHEN i.stage = 'Today Final Confirmed' THEN 1 ELSE 0 END) AS today_confirmed,
+                    SUM(CASE WHEN i.stage = 'Pending Scheduling' THEN 1 ELSE 0 END) AS pending_scheduling,
+                    SUM(CASE WHEN i.scheduled_date = ? AND i.stage <> 'Cancelled' THEN 1 ELSE 0 END) AS today_total,
+                    SUM(CASE WHEN i.stage = 'Today Final Confirmed' AND i.scheduled_date = ? THEN 1 ELSE 0 END) AS today_confirmed,
                     SUM(CASE WHEN i.stage = 'Cancelled' THEN 1 ELSE 0 END) AS cancelled,
                     SUM(CASE WHEN i.stage = 'Old Pending' THEN 1 ELSE 0 END) AS old_pending,
                     SUM(CASE WHEN i.stage = 'Next Followup' THEN 1 ELSE 0 END) AS next_followup
              FROM `interviews` i
              INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL"
         );
-        $stmt->execute([$todayIst]);
+        $stmt->execute([$todayIst, $todayIst]);
         $row = $stmt->fetch() ?: [];
 
         return [
             'Total Interview' => (int) ($row['total_interview'] ?? 0),
+            'Pending Scheduling' => (int) ($row['pending_scheduling'] ?? 0),
             'Today Total' => (int) ($row['today_total'] ?? 0),
             'Today Final Confirmed' => (int) ($row['today_confirmed'] ?? 0),
             'Cancelled' => (int) ($row['cancelled'] ?? 0),
             'Old Pending' => (int) ($row['old_pending'] ?? 0),
             'Next Followup' => (int) ($row['next_followup'] ?? 0),
         ];
+    }
+
+    /**
+     * Counts actual provider call attempts and candidate records. A connected call is
+     * not an interview confirmation; that requires an explicit interview stage.
+     * @return array<string, int>
+     */
+    public function hrCallingFunnel(): array
+    {
+        $hrId = $this->pdo->query("SELECT `id` FROM `departments` WHERE `name` = 'HR Calling' LIMIT 1")->fetchColumn();
+        if (!$hrId) {
+            return ['attempts' => 0, 'connected' => 0, 'interested_calls' => 0, 'interested_candidates' => 0, 'routed_candidates' => 0, 'confirmed_candidates' => 0];
+        }
+        $stmt = $this->pdo->prepare(
+            "SELECT COUNT(*) AS attempts,
+                    SUM(CASE WHEN LOWER(c.status) IN ('completed','ended','user-ended','agent-ended','success') THEN 1 ELSE 0 END) AS connected,
+                    SUM(CASE WHEN EXISTS (SELECT 1 FROM call_logs cl WHERE cl.call_id = c.id AND cl.status_assigned = 'Interview Interested') THEN 1 ELSE 0 END) AS interested_calls,
+                    COUNT(DISTINCT CASE WHEN EXISTS (SELECT 1 FROM call_logs cl WHERE cl.call_id = c.id AND cl.status_assigned = 'Interview Interested') THEN c.lead_id END) AS interested_candidates
+             FROM calls c WHERE c.department_id = ? AND c.deleted_at IS NULL"
+        );
+        $stmt->execute([(int) $hrId]);
+        $row = $stmt->fetch() ?: [];
+        $routed = $this->pdo->prepare(
+            "SELECT COUNT(*) AS routed_candidates,
+                    SUM(CASE WHEN i.stage = 'Today Final Confirmed' THEN 1 ELSE 0 END) AS confirmed_candidates
+             FROM interviews i INNER JOIN leads l ON l.id = i.lead_id AND l.deleted_at IS NULL
+             WHERE EXISTS (SELECT 1 FROM calls c INNER JOIN call_logs cl ON cl.call_id = c.id
+                           WHERE c.lead_id = i.lead_id AND c.department_id = ? AND c.deleted_at IS NULL
+                           AND cl.status_assigned = 'Interview Interested')"
+        );
+        $routed->execute([(int) $hrId]);
+        $routedRow = $routed->fetch() ?: [];
+        return [
+            'attempts' => (int) ($row['attempts'] ?? 0),
+            'connected' => (int) ($row['connected'] ?? 0),
+            'interested_calls' => (int) ($row['interested_calls'] ?? 0),
+            'interested_candidates' => (int) ($row['interested_candidates'] ?? 0),
+            'routed_candidates' => (int) ($routedRow['routed_candidates'] ?? 0),
+            'confirmed_candidates' => (int) ($routedRow['confirmed_candidates'] ?? 0),
+        ];
+    }
+
+    public function activityVersion(): string
+    {
+        $callRow = $this->pdo->query(
+            "SELECT MAX(c.id) AS last_id, MAX(c.updated_at) AS last_update FROM calls c
+             WHERE c.department_id IN (SELECT d.id FROM departments d WHERE d.name IN ('HR Calling', 'HR Interview'))"
+        )->fetch() ?: [];
+        $interviewRow = $this->pdo->query('SELECT MAX(id) AS last_id, MAX(updated_at) AS last_update FROM interviews')->fetch() ?: [];
+        return hash('sha256', implode('|', [
+            (string) ($callRow['last_id'] ?? ''), (string) ($callRow['last_update'] ?? ''),
+            (string) ($interviewRow['last_id'] ?? ''), (string) ($interviewRow['last_update'] ?? ''),
+        ]));
     }
 
     /**
@@ -142,7 +196,10 @@ final class InterviewRepository
         $clauses = [];
         $params = [];
         if ($stageFilter === 'Today Total') {
-            $clauses[] = "(i.stage IN ('Today Total', 'Today Final Confirmed', 'Cancelled') OR i.scheduled_date = ?)";
+            $clauses[] = "i.scheduled_date = ? AND i.stage <> 'Cancelled'";
+            $params[] = Clock::istTodayDate();
+        } elseif ($stageFilter === 'Today Final Confirmed') {
+            $clauses[] = "i.stage = 'Today Final Confirmed' AND i.scheduled_date = ?";
             $params[] = Clock::istTodayDate();
         } elseif ($stageFilter !== '' && in_array($stageFilter, StageCatalog::INTERVIEW_STAGES, true)) {
             $clauses[] = 'i.stage = ?';
@@ -193,7 +250,7 @@ final class InterviewRepository
             "SELECT i.scheduled_date, COUNT(*) AS cnt
              FROM `interviews` i
              INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL
-             WHERE i.scheduled_date BETWEEN ? AND ?
+             WHERE i.scheduled_date BETWEEN ? AND ? AND i.stage <> 'Cancelled'
              GROUP BY i.scheduled_date"
         );
         $stmt->execute([$firstDay, $lastDay]);

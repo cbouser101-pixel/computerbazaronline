@@ -8,6 +8,7 @@ use LeadOps\Core\Request;
 use LeadOps\Core\Response;
 use LeadOps\Domain\Department\StageCatalog;
 use LeadOps\Domain\Lead\SourceCatalog;
+use LeadOps\Security\RbacPolicy;
 use LeadOps\Security\Sanitizer;
 
 final class InterviewController
@@ -42,11 +43,11 @@ final class InterviewController
         $search = $req->query('q');
 
         $counts = $this->c->interviewRepo->summaryCounts();
+        $callFunnel = $this->c->interviewRepo->hrCallingFunnel();
         $rows = $this->c->interviewRepo->listFiltered($stageFilter, 200, $sourceFilter, $search, $scheduledDate);
         $campaigns = $deptId > 0 ? $this->c->campaignRepo->listAll($deptId, 'all', '') : [];
         $calendarDays = $this->c->interviewRepo->dailyCountsForMonth($calMonth);
         $recentCalls = $deptId > 0 ? $this->c->callRepo->recentWithLeads($deptId, 15) : [];
-        $vozonAgents = $this->c->vozon->isConfigured() ? ($this->c->vozon->listAgents()['agents'] ?? []) : [];
 
         return Response::html($this->c->view->render('departments/hr_interview', [
             'pageTitle' => 'HR Interview Pipeline',
@@ -60,9 +61,10 @@ final class InterviewController
             'showCalendar' => true,
             'search' => $search,
             'counts' => $counts,
+            'callFunnel' => $callFunnel,
+            'activityVersion' => $this->c->interviewRepo->activityVersion(),
             'interviews' => $rows,
             'recentCalls' => $recentCalls,
-            'vozonAgents' => $vozonAgents,
             'stages' => StageCatalog::INTERVIEW_STAGES,
             'sources' => SourceCatalog::CANONICAL_SOURCES,
             'campaigns' => $campaigns,
@@ -71,6 +73,20 @@ final class InterviewController
             'departments' => $this->c->deptRepo->allEnabledWithCounts(),
             'cspNonce' => $this->c->cspNonce,
         ]));
+    }
+
+    public function liveStatus(Request $req): Response
+    {
+        $user = $this->c->auth->user();
+        $department = $this->c->deptRepo->findByName('HR Interview');
+        if ($user === null || $department === null || !RbacPolicy::canAccessDepartment($user, (int) $department['id'])) {
+            return Response::json(['error' => 'Access denied'], 403);
+        }
+        return Response::json([
+            'counts' => $this->c->interviewRepo->summaryCounts(),
+            'call_funnel' => $this->c->interviewRepo->hrCallingFunnel(),
+            'version' => $this->c->interviewRepo->activityVersion(),
+        ]);
     }
 
     public function update(Request $req): Response

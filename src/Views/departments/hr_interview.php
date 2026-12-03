@@ -69,6 +69,7 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
             </a>
             <?php
             $pillDefs = [
+                'Pending Scheduling' => ['cnt' => (int) $counts['Pending Scheduling'], 'dot' => 'dot-warning'],
                 'Today Total' => ['cnt' => (int) $counts['Today Total'], 'dot' => 'dot-info'],
                 'Today Final Confirmed' => ['cnt' => (int) $counts['Today Final Confirmed'], 'dot' => 'dot-success'],
                 'Next Followup' => ['cnt' => (int) $counts['Next Followup'], 'dot' => 'dot-warning'],
@@ -110,39 +111,25 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
     </search>
 </section>
 
-<!-- 6-Card Top-Accented KPI Strip -->
-<div class="la-kpi-strip">
-    <a href="/department?name=HR+Interview" class="la-kpi kpi-top-blue <?= $stageFilter === '' && $scheduledDate === '' ? 'kpi-active' : '' ?>">
-        <div class="la-kpi-lbl"><span class="dot dot-primary"></span> TOTAL INTERVIEWS</div>
-        <div class="la-kpi-val"><?= (int) $counts['Total Interview'] ?></div>
-        <div class="la-kpi-meta">routed from HR Calling</div>
-    </a>
-    <a href="/department?name=HR+Interview&amp;stage=Today+Total" class="la-kpi kpi-top-cyan <?= $stageFilter === 'Today Total' ? 'kpi-active' : '' ?>">
-        <div class="la-kpi-lbl"><span class="dot dot-info"></span> TODAY TOTAL</div>
-        <div class="la-kpi-val"><?= (int) $counts['Today Total'] ?></div>
-        <div class="la-kpi-meta">scheduled / active today</div>
-    </a>
-    <a href="/department?name=HR+Interview&amp;stage=Today+Final+Confirmed" class="la-kpi kpi-top-emerald <?= $stageFilter === 'Today Final Confirmed' ? 'kpi-active' : '' ?>">
-        <div class="la-kpi-lbl"><span class="dot dot-success"></span> FINAL CONFIRMED</div>
-        <div class="la-kpi-val"><?= (int) $counts['Today Final Confirmed'] ?></div>
-        <div class="la-kpi-meta">confirmed slots</div>
-    </a>
-    <a href="/department?name=HR+Interview&amp;stage=Next+Followup" class="la-kpi kpi-top-amber <?= $stageFilter === 'Next Followup' ? 'kpi-active' : '' ?>">
-        <div class="la-kpi-lbl"><span class="dot dot-warning"></span> NEXT FOLLOW-UP</div>
-        <div class="la-kpi-val"><?= (int) $counts['Next Followup'] ?></div>
-        <div class="la-kpi-meta">rescheduled / callback</div>
-    </a>
-    <a href="/department?name=HR+Interview&amp;stage=Old+Pending" class="la-kpi kpi-top-amber <?= $stageFilter === 'Old Pending' ? 'kpi-active' : '' ?>">
-        <div class="la-kpi-lbl"><span class="dot dot-warning"></span> OLD PENDING</div>
-        <div class="la-kpi-val"><?= (int) $counts['Old Pending'] ?></div>
-        <div class="la-kpi-meta">needs follow-up</div>
-    </a>
-    <a href="/department?name=HR+Interview&amp;stage=Cancelled" class="la-kpi kpi-top-rose <?= $stageFilter === 'Cancelled' ? 'kpi-active' : '' ?>">
-        <div class="la-kpi-lbl"><span class="dot dot-danger"></span> CANCELLED</div>
-        <div class="la-kpi-val"><?= (int) $counts['Cancelled'] ?></div>
-        <div class="la-kpi-meta">dropped candidates</div>
-    </a>
-</div>
+<section id="interviewLiveRoot" data-version="<?= $e((string) ($activityVersion ?? '')) ?>" aria-label="HR Calling to interview results">
+    <p class="la-subtitle">HR Calling results from saved provider calls · All time · Refreshes every 15 seconds</p>
+    <div class="la-kpi-strip">
+        <?php foreach ([
+            ['key' => 'attempts', 'label' => 'HR CALL ATTEMPTS', 'meta' => 'actual call records', 'color' => 'blue'],
+            ['key' => 'connected', 'label' => 'CONNECTED CALLS', 'meta' => 'provider completed', 'color' => 'cyan'],
+            ['key' => 'interested_calls', 'label' => 'INTERESTED CALLS', 'meta' => 'call outcome', 'color' => 'emerald'],
+            ['key' => 'interested_candidates', 'label' => 'INTERESTED PEOPLE', 'meta' => 'unique linked contacts', 'color' => 'emerald'],
+            ['key' => 'routed_candidates', 'label' => 'IN INTERVIEW PIPELINE', 'meta' => 'interested HR call linked', 'color' => 'amber'],
+            ['key' => 'confirmed_candidates', 'label' => 'INTERVIEW CONFIRMED', 'meta' => 'explicitly confirmed stage', 'color' => 'emerald'],
+        ] as $metric): ?>
+            <div class="la-kpi kpi-top-<?= $metric['color'] ?>">
+                <div class="la-kpi-lbl"><?= $e($metric['label']) ?></div>
+                <div class="la-kpi-val"><?= (int) ($callFunnel[$metric['key']] ?? 0) ?></div>
+                <div class="la-kpi-meta"><?= $e($metric['meta']) ?></div>
+            </div>
+        <?php endforeach; ?>
+    </div>
+</section>
 
 <!-- Monthly Interview Schedule Calendar -->
 <?php
