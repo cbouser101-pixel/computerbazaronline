@@ -75,11 +75,14 @@ final class ApiController
         }
 
         $rawBody = $req->rawBody();
+        $signatureHeaderName = 'X-AI-Voice-Signature';
         $sigHeader = $req->header('X-AI-Voice-Signature');
         if ($sigHeader === '') {
+            $signatureHeaderName = 'X-Vozon-Signature';
             $sigHeader = $req->header('X-Vozon-Signature');
         }
         if ($sigHeader === '') {
+            $signatureHeaderName = 'X-Webhook-Signature';
             $sigHeader = $req->header('X-Webhook-Signature');
         }
         $secretHeader = $req->header('X-Webhook-Secret');
@@ -97,7 +100,14 @@ final class ApiController
             || ($secretHeader !== '' && hash_equals($secret, $secretHeader));
 
         if (!$sigOk) {
-            $this->c->logger->warning('Rejected Vozon webhook due to invalid signature', ['ip' => $req->ip()]);
+            $this->c->logger->warning('Rejected Vozon webhook due to invalid signature', [
+                'ip' => $req->ip(),
+                'signature_header' => $sigHeader === '' ? 'missing' : $signatureHeaderName,
+                'signature_format' => $sigHeader === '' ? 'missing' : (str_starts_with($sigHeader, 'v1=') ? 'v1' : (str_starts_with($sigHeader, 'sha256=') ? 'sha256' : 'plain')),
+                'signature_length_valid' => strlen($sigNormalized) === 64,
+                'legacy_auth_header_present' => $secretHeader !== '',
+                'body_bytes' => strlen($rawBody),
+            ]);
             return Response::json(['success' => false, 'error' => 'Invalid webhook signature.'], 401);
         }
 

@@ -144,7 +144,7 @@ $csrf = CsrfGuard::token();
 <section class="software-card">
     <h2 class="card-title-clean mb-12">Webhook Integration Reference</h2>
     <p class="mb-12"><strong>Lead Ingestion:</strong> <code>POST <?= $e($baseUrl) ?>/api/v1/leads</code> with header <code>Authorization: Bearer &lt;API_KEY&gt;</code></p>
-    <p><strong>Vozon Call Webhook:</strong> <code>POST <?= $e($baseUrl) ?>/api/v1/webhooks/vozon</code> signed with <code>X-Vozon-Signature: sha256=&lt;HMAC&gt;</code></p>
+    <p><strong>Vozon Call Webhook:</strong> <code>POST <?= $e($baseUrl) ?>/api/v1/webhooks/vozon</code> signed with <code>X-AI-Voice-Signature: v1=&lt;HMAC&gt;</code></p>
     <p><strong>CRM Result Callback:</strong> Set <code>CRM_RESULT_WEBHOOK_URL</code> and <code>CRM_RESULT_WEBHOOK_SECRET</code> in <code>.env</code>; delivery uses signed <code>lead.call_result.updated</code> events.</p>
     <p class="text-muted mt-12">Active database driver: <strong><?= $e(strtoupper($dbDriver)) ?></strong>. DB credentials are managed strictly via <code>.env</code> outside the web root.</p>
 </section>
