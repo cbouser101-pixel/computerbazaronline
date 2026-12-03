@@ -4,6 +4,7 @@ declare(strict_types=1);
 use LeadOps\Core\Env;
 
 $root = dirname(__DIR__);
+$sqlitePath = trim(Env::get('SQLITE_PATH', ''));
 
 return [
     'driver' => Env::get('DB_DRIVER', 'mysql'),
@@ -16,7 +17,7 @@ return [
         'charset' => 'utf8mb4',
     ],
     'sqlite' => [
-        'path' => Env::get('SQLITE_PATH', $root . '/storage/leadops_v4.sqlite'),
+        'path' => $sqlitePath !== '' ? $sqlitePath : $root . '/storage/leadops_v4.sqlite',
     ],
     'allow_sqlite_fallback' => Env::get('APP_ENV', 'production') !== 'production',
 ];

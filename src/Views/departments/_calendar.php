@@ -34,7 +34,7 @@ $buildCalUrl = static function (array $extra) use ($calBaseParams): string {
     <div class="card-header-clean">
         <div>
             <h2 class="card-title-clean"><?= $e($calTitle) ?> — <?= $e($firstDt->format('F Y')) ?></h2>
-            <span class="text-muted">Click any date to filter records for that day (IST)</span>
+            <span class="text-muted"><?= $e($calHint ?? 'Click any date to filter records for that day (IST)') ?></span>
         </div>
         <div class="inline-form">
             <a href="<?= $e($buildCalUrl(['cal_month' => $prevMonth, 'cal' => '1'])) ?>" class="btn btn-secondary btn-sm">← Prev</a>

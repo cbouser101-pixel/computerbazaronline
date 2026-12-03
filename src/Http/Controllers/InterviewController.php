@@ -43,7 +43,6 @@ final class InterviewController
         $search = $req->query('q');
 
         $counts = $this->c->interviewRepo->summaryCounts();
-        $callFunnel = $this->c->interviewRepo->hrCallingFunnel();
         $rows = $this->c->interviewRepo->listFiltered($stageFilter, 200, $sourceFilter, $search, $scheduledDate);
         $campaigns = $deptId > 0 ? $this->c->campaignRepo->listAll($deptId, 'all', '') : [];
         $calendarDays = $this->c->interviewRepo->dailyCountsForMonth($calMonth);
@@ -61,7 +60,6 @@ final class InterviewController
             'showCalendar' => true,
             'search' => $search,
             'counts' => $counts,
-            'callFunnel' => $callFunnel,
             'activityVersion' => $this->c->interviewRepo->activityVersion(),
             'interviews' => $rows,
             'recentCalls' => $recentCalls,

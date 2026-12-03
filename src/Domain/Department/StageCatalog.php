@@ -80,7 +80,7 @@ final class StageCatalog
     /** @var list<string> */
     public const INTERVIEW_STAGES = [
         'Pending Scheduling',
-        'Today Total',
+        'Scheduled',
         'Today Final Confirmed',
         'Cancelled',
         'Old Pending',
@@ -137,6 +137,8 @@ final class StageCatalog
     {
         return match ($deptStage) {
             'Interview Pending' => 'Pending Scheduling',
+            'Scheduled' => 'Interview Pending',
+            'Today Total' => 'Interview Pending',
             'Old Pending Interview' => 'Old Pending',
             'Next Follow-up Interview' => 'Next Followup',
             'Today Final Confirmed' => 'Today Final Confirmed',
@@ -149,6 +151,7 @@ final class StageCatalog
     {
         return match ($interviewStage) {
             'Pending Scheduling' => 'Interview Pending',
+            'Scheduled' => 'Interview Pending',
             'Today Total' => 'Interview Pending',
             'Old Pending' => 'Old Pending Interview',
             'Next Followup' => 'Next Follow-up Interview',

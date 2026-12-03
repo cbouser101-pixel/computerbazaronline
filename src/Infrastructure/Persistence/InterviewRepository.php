@@ -95,13 +95,16 @@ final class InterviewRepository
         $stmt = $this->pdo->prepare(
             "SELECT COUNT(*) AS total_interview,
                     SUM(CASE WHEN i.stage = 'Pending Scheduling' THEN 1 ELSE 0 END) AS pending_scheduling,
+                    SUM(CASE WHEN i.scheduled_date IS NOT NULL AND i.stage <> 'Cancelled' THEN 1 ELSE 0 END) AS scheduled,
                     SUM(CASE WHEN i.scheduled_date = ? AND i.stage <> 'Cancelled' THEN 1 ELSE 0 END) AS today_total,
                     SUM(CASE WHEN i.stage = 'Today Final Confirmed' AND i.scheduled_date = ? THEN 1 ELSE 0 END) AS today_confirmed,
                     SUM(CASE WHEN i.stage = 'Cancelled' THEN 1 ELSE 0 END) AS cancelled,
                     SUM(CASE WHEN i.stage = 'Old Pending' THEN 1 ELSE 0 END) AS old_pending,
                     SUM(CASE WHEN i.stage = 'Next Followup' THEN 1 ELSE 0 END) AS next_followup
              FROM `interviews` i
-             INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL"
+             INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL
+                  AND LOWER(TRIM(l.name)) <> 'name unavailable'
+                  AND LOWER(TRIM(l.source)) <> 'ai_voice_platform'"
         );
         $stmt->execute([$todayIst, $todayIst]);
         $row = $stmt->fetch() ?: [];
@@ -109,6 +112,7 @@ final class InterviewRepository
         return [
             'Total Interview' => (int) ($row['total_interview'] ?? 0),
             'Pending Scheduling' => (int) ($row['pending_scheduling'] ?? 0),
+            'Scheduled' => (int) ($row['scheduled'] ?? 0),
             'Today Total' => (int) ($row['today_total'] ?? 0),
             'Today Final Confirmed' => (int) ($row['today_confirmed'] ?? 0),
             'Cancelled' => (int) ($row['cancelled'] ?? 0),
@@ -131,8 +135,12 @@ final class InterviewRepository
         $stmt = $this->pdo->prepare(
             "SELECT COUNT(*) AS attempts,
                     SUM(CASE WHEN LOWER(c.status) IN ('completed','ended','user-ended','agent-ended','success') THEN 1 ELSE 0 END) AS connected,
-                    SUM(CASE WHEN EXISTS (SELECT 1 FROM call_logs cl WHERE cl.call_id = c.id AND cl.status_assigned = 'Interview Interested') THEN 1 ELSE 0 END) AS interested_calls,
-                    COUNT(DISTINCT CASE WHEN EXISTS (SELECT 1 FROM call_logs cl WHERE cl.call_id = c.id AND cl.status_assigned = 'Interview Interested') THEN c.lead_id END) AS interested_candidates
+                    SUM(CASE WHEN COALESCE((SELECT cl.status_assigned FROM call_logs cl WHERE cl.call_id = c.id ORDER BY cl.id DESC LIMIT 1), '') = 'Interview Interested' THEN 1 ELSE 0 END) AS interested_calls,
+                    COUNT(DISTINCT CASE WHEN c.lead_id IS NOT NULL AND EXISTS (
+                        SELECT 1 FROM leads cl_lead WHERE cl_lead.id = c.lead_id AND cl_lead.deleted_at IS NULL
+                          AND LOWER(TRIM(cl_lead.name)) <> 'name unavailable'
+                          AND LOWER(TRIM(cl_lead.source)) <> 'ai_voice_platform'
+                    ) AND COALESCE((SELECT cl.status_assigned FROM call_logs cl WHERE cl.call_id = c.id ORDER BY cl.id DESC LIMIT 1), '') = 'Interview Interested' THEN c.lead_id END) AS interested_candidates
              FROM calls c WHERE c.department_id = ? AND c.deleted_at IS NULL"
         );
         $stmt->execute([(int) $hrId]);
@@ -141,8 +149,11 @@ final class InterviewRepository
             "SELECT COUNT(*) AS routed_candidates,
                     SUM(CASE WHEN i.stage = 'Today Final Confirmed' THEN 1 ELSE 0 END) AS confirmed_candidates
              FROM interviews i INNER JOIN leads l ON l.id = i.lead_id AND l.deleted_at IS NULL
+                  AND LOWER(TRIM(l.name)) <> 'name unavailable'
+                  AND LOWER(TRIM(l.source)) <> 'ai_voice_platform'
              WHERE EXISTS (SELECT 1 FROM calls c INNER JOIN call_logs cl ON cl.call_id = c.id
                            WHERE c.lead_id = i.lead_id AND c.department_id = ? AND c.deleted_at IS NULL
+                           AND cl.id = (SELECT MAX(cl2.id) FROM call_logs cl2 WHERE cl2.call_id = c.id)
                            AND cl.status_assigned = 'Interview Interested')"
         );
         $routed->execute([(int) $hrId]);
@@ -192,15 +203,19 @@ final class InterviewRepository
                            (SELECT c2t.transcription FROM `calls` c2t WHERE c2t.lead_id = l.id AND c2t.deleted_at IS NULL AND c2t.transcription IS NOT NULL AND c2t.transcription != '' ORDER BY c2t.id DESC LIMIT 1)
                        ) AS call_transcription
                 FROM `interviews` i
-                INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL";
+                INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL
+                     AND LOWER(TRIM(l.name)) <> 'name unavailable'
+                     AND LOWER(TRIM(l.source)) <> 'ai_voice_platform'";
         $clauses = [];
         $params = [];
-        if ($stageFilter === 'Today Total') {
-            $clauses[] = "i.scheduled_date = ? AND i.stage <> 'Cancelled'";
-            $params[] = Clock::istTodayDate();
+        if ($stageFilter === 'Scheduled' || $stageFilter === 'Today Total') {
+            $clauses[] = "i.scheduled_date IS NOT NULL AND i.stage <> 'Cancelled'";
         } elseif ($stageFilter === 'Today Final Confirmed') {
-            $clauses[] = "i.stage = 'Today Final Confirmed' AND i.scheduled_date = ?";
-            $params[] = Clock::istTodayDate();
+            $clauses[] = "i.stage = 'Today Final Confirmed'";
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $scheduledDate)) {
+                $clauses[] = 'i.scheduled_date = ?';
+                $params[] = Clock::istTodayDate();
+            }
         } elseif ($stageFilter !== '' && in_array($stageFilter, StageCatalog::INTERVIEW_STAGES, true)) {
             $clauses[] = 'i.stage = ?';
             $params[] = $stageFilter;
@@ -250,6 +265,8 @@ final class InterviewRepository
             "SELECT i.scheduled_date, COUNT(*) AS cnt
              FROM `interviews` i
              INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL
+                  AND LOWER(TRIM(l.name)) <> 'name unavailable'
+                  AND LOWER(TRIM(l.source)) <> 'ai_voice_platform'
              WHERE i.scheduled_date BETWEEN ? AND ? AND i.stage <> 'Cancelled'
              GROUP BY i.scheduled_date"
         );

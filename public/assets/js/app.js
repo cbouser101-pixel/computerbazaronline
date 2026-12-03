@@ -918,7 +918,7 @@
             try {
                 var iv = JSON.parse(btn.getAttribute('data-edit-interview') || '{}');
                 document.getElementById('ivEditId').value = iv.id || '';
-                document.getElementById('ivEditStage').value = iv.stage || 'Today Total';
+                document.getElementById('ivEditStage').value = iv.stage || 'Pending Scheduling';
                 document.getElementById('ivEditDate').value = iv.scheduled_date || '';
                 document.getElementById('ivEditTime').value = (iv.scheduled_time || '').slice(0, 5);
                 document.getElementById('ivEditNotes').value = iv.interview_notes || '';

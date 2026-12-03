@@ -16,6 +16,7 @@ $todayCalls = (int) ($data['today_calls'] ?? 0);
 $yesterdayCalls = (int) ($data['yesterday_calls'] ?? 0);
 $activeCampaignsCount = (int) ($data['active_campaigns_count'] ?? 0);
 $queuedJobsCount = (int) ($data['queued_jobs_count'] ?? 0);
+$todayIst = \LeadOps\Core\Clock::istTodayDate();
 
 $timeframe = (string) $data['timeframe'];
 $tfLabel = match ($timeframe) {
@@ -61,8 +62,8 @@ $ivFunnelMax = max(1, (int) $totalsCall['interview_interested'], (int) $ivMatrix
 $ivFunnelSteps = [
     ['label' => 'Interview Interested', 'value' => (int) $totalsCall['interview_interested'], 'cls' => 'bar-info', 'href' => '/department?name=HR+Calling&stage=Interview+Interested'],
     ['label' => 'Total in HR Interview', 'value' => (int) $ivMatrix['total_interview'], 'cls' => 'bar-primary', 'href' => '/department?name=HR+Interview'],
-    ['label' => 'Today Total', 'value' => (int) $ivMatrix['today_total'], 'cls' => 'bar-warning', 'href' => '/department?name=HR+Interview&stage=Today+Total'],
-    ['label' => 'Today Final Confirmed', 'value' => (int) $ivMatrix['today_confirmed'], 'cls' => 'bar-success', 'href' => '/department?name=HR+Interview&stage=Today+Final+Confirmed'],
+    ['label' => 'Today Total', 'value' => (int) $ivMatrix['today_total'], 'cls' => 'bar-warning', 'href' => '/department?' . http_build_query(['name' => 'HR Interview', 'stage' => 'Scheduled', 'scheduled_date' => $todayIst])],
+    ['label' => 'Today Final Confirmed', 'value' => (int) $ivMatrix['today_confirmed'], 'cls' => 'bar-success', 'href' => '/department?' . http_build_query(['name' => 'HR Interview', 'stage' => 'Today Final Confirmed', 'scheduled_date' => $todayIst])],
     ['label' => 'Next Follow-Up', 'value' => (int) $ivMatrix['next_followup'], 'cls' => 'bar-slate', 'href' => '/department?name=HR+Interview&stage=Next+Followup'],
     ['label' => 'Cancelled / Old Pending', 'value' => (int) $ivMatrix['cancelled'] + (int) $ivMatrix['old_pending'], 'cls' => 'bar-danger', 'href' => '/department?name=HR+Interview&stage=Old+Pending'],
 ];
@@ -315,7 +316,7 @@ $ivFunnelSteps = [
                 <tr>
                     <th class="row-label">HR INTERVIEW</th>
                     <td><a href="/department?name=HR+Interview"><?= $ivMatrix['total_interview'] ?></a></td>
-                    <td><a href="/department?name=HR+Interview&amp;stage=Today+Total"><?= $ivMatrix['today_total'] ?></a></td>
+                    <td><a href="<?= $e('/department?' . http_build_query(['name' => 'HR Interview', 'stage' => 'Scheduled', 'scheduled_date' => $todayIst])) ?>"><?= $ivMatrix['today_total'] ?></a></td>
                     <td><a href="/department?name=HR+Interview&amp;stage=Today+Final+Confirmed"><?= $ivMatrix['today_confirmed'] ?></a></td>
                     <td><a href="/department?name=HR+Interview&amp;stage=Cancelled"><?= $ivMatrix['cancelled'] ?></a></td>
                     <td><a href="/department?name=HR+Interview&amp;stage=Old+Pending"><?= $ivMatrix['old_pending'] ?></a></td>

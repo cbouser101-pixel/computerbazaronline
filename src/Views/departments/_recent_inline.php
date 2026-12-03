@@ -63,7 +63,10 @@ $callPageUrl = static function (int $page) use ($currentParams): string {
                 $aiAnalysis = [];
             }
             $structured = is_array($analysis['structuredOutput'] ?? null) ? $analysis['structuredOutput'] : [];
-            $outcome = trim((string) ($aiAnalysis['outcome'] ?? $analysis['outcome'] ?? ''));
+            $outcome = trim((string) ($rc['outcome_stage'] ?? ''));
+            if (!in_array($outcome, ['Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Interview Interested', 'Not Interested', 'Wrong Number'], true)) {
+                $outcome = trim((string) ($aiAnalysis['outcome'] ?? $analysis['outcome'] ?? ''));
+            }
             if ($outcome === '') {
                 $outcome = CallClassifier::classify([
                     'status' => $status,

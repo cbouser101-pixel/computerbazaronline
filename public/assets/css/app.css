@@ -700,6 +700,23 @@ a.kpi-card:hover { border-color: var(--primary); transform: translateY(-1px); }
 
 .la-toolbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .la-agent-select { min-width: 205px; }
+.hr-agent-label { color: var(--text-secondary); font-size: 0.78rem; font-weight: 700; }
+.hr-scope-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 6px 18px;
+    padding: 9px 14px;
+    margin-bottom: 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-surface);
+    color: var(--text-secondary);
+    font-size: 0.81rem;
+}
+.hr-scope-bar strong { color: var(--text-heading); }
+.hr-sync-warning { color: #b45309; font-weight: 700; }
 .la-btn-call {
     background: #fffbeb;
     border: 1px solid #f59e0b;
@@ -764,6 +781,12 @@ a.kpi-card:hover { border-color: var(--primary); transform: translateY(-1px); }
     gap: 12px;
     margin-bottom: 18px;
 }
+.hr-calling-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1000px) { .hr-calling-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .hr-calling-kpis { grid-template-columns: 1fr; } }
+.interview-schedule-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-bottom: 18px; }
+@media (max-width: 900px) { .interview-schedule-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .interview-schedule-kpis { grid-template-columns: 1fr; } }
 .la-kpi {
     background: var(--bg-surface);
     border: 1px solid var(--border);

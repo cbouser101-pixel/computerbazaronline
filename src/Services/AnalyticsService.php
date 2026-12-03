@@ -6,11 +6,13 @@ namespace LeadOps\Services;
 use LeadOps\Core\Clock;
 use LeadOps\Domain\Department\StageCatalog;
 use LeadOps\Domain\Lead\SourceCatalog;
+use LeadOps\Infrastructure\Persistence\CallRepository;
 use LeadOps\Infrastructure\Persistence\InterviewRepository;
 use PDO;
 
 final class AnalyticsService
 {
+    private const REPORTABLE_LEAD = "l.deleted_at IS NULL AND LOWER(TRIM(l.name)) <> 'name unavailable' AND LOWER(TRIM(l.source)) <> 'ai_voice_platform'";
     private PDO $pdo;
     private InterviewRepository $interviews;
 
@@ -40,24 +42,27 @@ final class AnalyticsService
         $params = $range ?? [];
 
         $departments = [];
-        foreach ($this->pdo->query('SELECT id, name, group_key FROM `departments` WHERE enabled = 1 ORDER BY id')->fetchAll() as $department) {
+        foreach ($this->pdo->query("SELECT id, name, group_key FROM `departments` WHERE enabled = 1 AND name IN ('HR Calling', 'HR Interview') ORDER BY id")->fetchAll() as $department) {
             $id = (int) $department['id'];
             $departments[$id] = ['id' => $id, 'name' => (string) $department['name'],
                 'group' => (string) $department['group_key'], 'leads' => 0,
                 'pending' => 0, 'interested' => 0, 'not_interested' => 0, 'wrong_number' => 0,
                 'interviews' => 0, 'confirmed' => 0, 'interview_stages' => [], 'calls' => 0, 'completed' => 0,
-                'failed' => 0, 'no_answer' => 0, 'recorded' => 0, 'duration' => 0, 'sources' => []];
+                'failed' => 0, 'no_answer' => 0, 'recorded' => 0, 'duration' => 0,
+                'pending_calls' => 0, 'interested_calls' => 0, 'not_interested_calls' => 0, 'wrong_number_calls' => 0,
+                'sources' => []];
         }
         $sourceTemplate = ['leads' => 0, 'pending' => 0,
             'interested' => 0, 'not_interested' => 0, 'wrong_number' => 0,
-            'calls' => 0, 'completed' => 0, 'failed' => 0, 'no_answer' => 0, 'recorded' => 0];
+            'calls' => 0, 'completed' => 0, 'failed' => 0, 'no_answer' => 0, 'recorded' => 0,
+            'pending_calls' => 0, 'interested_calls' => 0, 'not_interested_calls' => 0, 'wrong_number_calls' => 0];
         $leadSql = "SELECT l.department_id, COALESCE(NULLIF(TRIM(l.source), ''), 'Unspecified') AS source,
                     COUNT(*) AS leads,
                     SUM(CASE WHEN l.call_status = 'Pending Call' THEN 1 ELSE 0 END) AS pending,
                     SUM(CASE WHEN l.call_status = 'Interview Interested' THEN 1 ELSE 0 END) AS interested,
                     SUM(CASE WHEN l.call_status = 'Not Interested' THEN 1 ELSE 0 END) AS not_interested,
                     SUM(CASE WHEN l.call_status = 'Wrong Number' THEN 1 ELSE 0 END) AS wrong_number
-                    FROM `leads` l WHERE l.deleted_at IS NULL $leadTime
+                    FROM `leads` l WHERE " . self::REPORTABLE_LEAD . " $leadTime
                     GROUP BY l.department_id, l.source";
         $stmt = $this->pdo->prepare($leadSql);
         $stmt->execute($params);
@@ -74,26 +79,45 @@ final class AnalyticsService
 
         // Attribute only when the call's actual number matches its linked lead.
         $contactNumber = "CASE WHEN c.direction = 'inbound' THEN c.from_number ELSE c.to_number END";
+        $receivedCondition = CallRepository::outcomeStageCondition('Call Received');
+        $failedCondition = CallRepository::outcomeStageCondition('Call Failed');
+        $notReceivedCondition = CallRepository::outcomeStageCondition('Not Received');
+        $pendingCondition = CallRepository::outcomeStageCondition('Pending Call');
+        $interestedCondition = CallRepository::outcomeStageCondition('Interview Interested');
+        $notInterestedCondition = CallRepository::outcomeStageCondition('Not Interested');
+        $wrongNumberCondition = CallRepository::outcomeStageCondition('Wrong Number');
         $callSql = "SELECT c.department_id, COALESCE(NULLIF(TRIM(l.source), ''), 'Unattributed') AS source,
                     COUNT(*) AS calls,
-                    SUM(CASE WHEN LOWER(c.status) IN ('completed','ended','user-ended','agent-ended','success') THEN 1 ELSE 0 END) AS completed,
-                    SUM(CASE WHEN LOWER(c.status) IN ('failed','busy','cancelled','canceled','error') THEN 1 ELSE 0 END) AS failed,
-                    SUM(CASE WHEN LOWER(c.status) IN ('no-answer','not_answered','missed') THEN 1 ELSE 0 END) AS no_answer,
+                    SUM(CASE WHEN $receivedCondition THEN 1 ELSE 0 END) AS completed,
+                    SUM(CASE WHEN $failedCondition THEN 1 ELSE 0 END) AS failed,
+                    SUM(CASE WHEN $notReceivedCondition THEN 1 ELSE 0 END) AS no_answer,
+                    SUM(CASE WHEN $pendingCondition THEN 1 ELSE 0 END) AS pending_calls,
+                    SUM(CASE WHEN $interestedCondition THEN 1 ELSE 0 END) AS interested_calls,
+                    SUM(CASE WHEN $notInterestedCondition THEN 1 ELSE 0 END) AS not_interested_calls,
+                    SUM(CASE WHEN $wrongNumberCondition THEN 1 ELSE 0 END) AS wrong_number_calls,
                     SUM(CASE WHEN c.recording_url IS NOT NULL AND c.recording_url <> '' THEN 1 ELSE 0 END) AS recorded,
                     SUM(c.duration_sec) AS duration
-                    FROM `calls` c LEFT JOIN `leads` l ON l.id = c.lead_id AND l.deleted_at IS NULL
+                    FROM `calls` c LEFT JOIN `leads` l ON l.id = c.lead_id AND LOWER(TRIM(l.name)) <> 'name unavailable' AND LOWER(TRIM(l.source)) <> 'ai_voice_platform' AND l.deleted_at IS NULL
                     AND SUBSTR(l.phone_e164, -10) = SUBSTR($contactNumber, -10)
-                    WHERE c.deleted_at IS NULL $callTime
+                    WHERE c.deleted_at IS NULL
+                      AND c.department_id IN (SELECT id FROM `departments` WHERE name = 'HR Calling') $callTime
                     GROUP BY c.department_id, COALESCE(NULLIF(TRIM(l.source), ''), 'Unattributed')";
         $stmt = $this->pdo->prepare($callSql);
         $stmt->execute($params);
         $unassignedCalls = 0;
+        $unassignedTotals = ['completed' => 0, 'failed' => 0, 'no_answer' => 0, 'recorded' => 0,
+            'pending_calls' => 0, 'interested_calls' => 0, 'not_interested_calls' => 0, 'wrong_number_calls' => 0];
         foreach ($stmt->fetchAll() as $row) {
             $id = (int) $row['department_id'];
-            if (!isset($departments[$id])) { $unassignedCalls += (int) $row['calls']; continue; }
+            if (!isset($departments[$id])) {
+                $unassignedCalls += (int) $row['calls'];
+                foreach ($unassignedTotals as $key => $_) { $unassignedTotals[$key] += (int) $row[$key]; }
+                continue;
+            }
             $source = (string) $row['source'];
             $departments[$id]['sources'][$source] ??= $sourceTemplate;
-            foreach (['calls', 'completed', 'failed', 'no_answer', 'recorded'] as $key) {
+            foreach (['calls', 'completed', 'failed', 'no_answer', 'recorded', 'pending_calls',
+                'interested_calls', 'not_interested_calls', 'wrong_number_calls'] as $key) {
                 $departments[$id][$key] += (int) $row[$key];
                 $departments[$id]['sources'][$source][$key] += (int) $row[$key];
             }
@@ -104,7 +128,8 @@ final class AnalyticsService
         $interviewTime = $range !== null ? ' AND i.created_at BETWEEN ? AND ?' : '';
         $stmt = $this->pdo->prepare("SELECT l.department_id, i.stage, COUNT(*) AS interviews
                     FROM `interviews` i JOIN `leads` l ON l.id = i.lead_id
-                    WHERE l.deleted_at IS NULL $interviewTime GROUP BY l.department_id, i.stage");
+                    JOIN `departments` d ON d.id = l.department_id AND d.name = 'HR Interview'
+                    WHERE " . self::REPORTABLE_LEAD . " $interviewTime GROUP BY l.department_id, i.stage");
         $stmt->execute($params);
         foreach ($stmt->fetchAll() as $row) {
             $id = (int) $row['department_id'];
@@ -119,7 +144,10 @@ final class AnalyticsService
             }
         }
         $totals = ['leads' => 0, 'calls' => $unassignedCalls,
-            'completed' => 0, 'failed' => 0, 'no_answer' => 0, 'recorded' => 0, 'interviews' => 0];
+            'completed' => $unassignedTotals['completed'], 'failed' => $unassignedTotals['failed'],
+            'no_answer' => $unassignedTotals['no_answer'], 'recorded' => $unassignedTotals['recorded'], 'interviews' => 0,
+            'pending_calls' => $unassignedTotals['pending_calls'], 'interested_calls' => $unassignedTotals['interested_calls'],
+            'not_interested_calls' => $unassignedTotals['not_interested_calls'], 'wrong_number_calls' => $unassignedTotals['wrong_number_calls']];
         foreach ($departments as &$department) {
             ksort($department['sources']);
             foreach (array_keys($totals) as $key) { $totals[$key] += $department[$key]; }
@@ -193,7 +221,7 @@ final class AnalyticsService
                        SUM(CASE WHEN l.call_status = 'Interview Interested' THEN 1 ELSE 0 END) AS int_interest,
                        SUM(CASE WHEN l.call_status = 'Not Interested' THEN 1 ELSE 0 END) AS not_interest
                 FROM `leads` l
-                WHERE l.deleted_at IS NULL $whereTime
+                WHERE " . self::REPORTABLE_LEAD . " $whereTime
                 GROUP BY l.source";
         $stmt = $this->pdo->prepare($sql);
         $stmt->execute($params);
@@ -242,8 +270,9 @@ final class AnalyticsService
                     SUM(CASE WHEN l.call_status = 'Not Received' THEN 1 ELSE 0 END) AS not_received,
                     SUM(CASE WHEN l.created_at BETWEEN ? AND ? THEN 1 ELSE 0 END) AS added_today
              FROM `departments` d
-             LEFT JOIN `leads` l ON l.department_id = d.id AND l.deleted_at IS NULL
-             WHERE d.enabled = 1
+             LEFT JOIN `leads` l ON l.department_id = d.id AND LOWER(TRIM(l.name)) <> 'name unavailable'
+                  AND LOWER(TRIM(l.source)) <> 'ai_voice_platform' AND l.deleted_at IS NULL
+             WHERE d.enabled = 1 AND d.name IN ('HR Calling', 'HR Interview')
              GROUP BY d.id, d.name, d.group_key
              ORDER BY d.id ASC"
         );
@@ -257,6 +286,9 @@ final class AnalyticsService
 
         $businessOverview = [];
         foreach (StageCatalog::GROUPS as $groupKey => $group) {
+            if ($groupKey !== 'hr') {
+                continue;
+            }
             $summary = [
                 'key' => $groupKey,
                 'label' => $group['label'],
@@ -319,7 +351,7 @@ final class AnalyticsService
         [$trendStart] = Clock::istDayRangeUtc($trendDays[0]['date']);
         [, $trendEnd] = Clock::istDayRangeUtc($trendDays[6]['date']);
         $leadStmt = $this->pdo->prepare(
-            'SELECT ' . implode(', ', $leadExpressions) . ' FROM `leads` WHERE `deleted_at` IS NULL AND `created_at` BETWEEN ? AND ?'
+            'SELECT ' . implode(', ', $leadExpressions) . ' FROM `leads` l WHERE ' . self::REPORTABLE_LEAD . ' AND l.`created_at` BETWEEN ? AND ?'
         );
         $leadStmt->execute(array_merge($leadParams, [$trendStart, $trendEnd]));
         $leadTrend = $leadStmt->fetch() ?: [];

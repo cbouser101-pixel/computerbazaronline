@@ -1187,6 +1187,75 @@ $t->run('Performance counts actual calls by source and rejects stale lead IDs on
     $t->assertSame(0, $hr['sources']['WorkIndia Data']['calls']);
 });
 
+$t->run('HR Calling date and outcome filters keep cards, call list, calendar, and performance in sync', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $_SESSION = [];
+    $c->userRepo->create('filter_admin', 'filters@test.local', 'Filter Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('filter_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $deptId = (int) $c->deptRepo->findByName('HR Calling')['id'];
+    $today = Clock::istTodayDate();
+    $yesterday = (new DateTimeImmutable('-1 day', new DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+    $todayUtc = Clock::istDateTimeToUtc($today . ' 10:00:00');
+    $yesterdayUtc = Clock::istDateTimeToUtc($yesterday . ' 10:00:00');
+    $firstLead = (int) $c->ingestionService->ingest(['name' => 'Today Interested', 'phone' => '9811111111', 'source' => 'Job FB Data', 'department' => 'HR Calling'], false)['lead_id'];
+    $secondLead = (int) $c->ingestionService->ingest(['name' => 'Today No Answer', 'phone' => '9811111112', 'source' => 'WorkIndia Data', 'department' => 'HR Calling'], false)['lead_id'];
+    foreach ([
+        ['today_interested', $firstLead, '+919811111111', 'completed', $todayUtc, 'Interview Interested'],
+        ['today_no_answer', $secondLead, '+919811111112', 'failed', $todayUtc, 'Not Received'],
+        ['yesterday_failed', $firstLead, '+919811111111', 'failed', $yesterdayUtc, 'Call Failed'],
+    ] as [$providerId, $leadId, $phone, $status, $startedAt, $outcome]) {
+        $callId = $c->callRepo->upsertByProviderCallId([
+            'provider_call_id' => $providerId, 'lead_id' => $leadId, 'department_id' => $deptId,
+            'agent_id' => 'agent_hr_live', 'to_number' => $phone, 'direction' => 'outbound',
+            'status' => $status, 'started_at' => $startedAt,
+        ]);
+        $c->db->pdo()->prepare('INSERT INTO call_logs (lead_id, call_id, provider_call_id, status_assigned, called_at) VALUES (?, ?, ?, ?, ?)')
+            ->execute([$leadId, $callId, $providerId, $outcome, $startedAt]);
+    }
+
+    $todayFilters = ['agent_id' => 'agent_hr_live', 'date_preset' => 'today'];
+    $todaySummary = $c->callRepo->outcomeSummary(null, 'agent_hr_live', $todayFilters);
+    $t->assertSame(2, $todaySummary['total']);
+    $t->assertSame(1, $todaySummary['Call Received']);
+    $t->assertSame(1, $todaySummary['Not Received']);
+    $t->assertSame(1, $todaySummary['Interview Interested']);
+    $t->assertSame(0, $todaySummary['Call Failed']);
+    $t->assertSame(1, $c->callRepo->countRecentWithLeads(null, $todayFilters + ['outcome_stage' => 'Not Received']));
+    $t->assertSame(1, $c->callRepo->countRecentWithLeads(null, $todayFilters + ['source' => 'Job FB Data']));
+    $t->assertSame(1, $c->callRepo->countRecentWithLeads(null, $todayFilters + ['q' => 'Today Interested']));
+    $t->assertSame(2, $c->callRepo->dailyCountsForMonth(null, 'agent_hr_live', substr($today, 0, 7))[$today]);
+    $t->assertSame($todayUtc, $c->callRepo->latestStartedAt(null, 'agent_hr_live'));
+
+    $kernel = new AppKernel($c);
+    $todayPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today'], [], [], []));
+    $t->assertSame(200, $todayPage->status());
+    $t->assertTrue(str_contains($todayPage->body(), 'Today (IST)</strong> · 2 calls'));
+    $t->assertTrue(str_contains($todayPage->body(), 'hr-calling-kpis'));
+    $t->assertTrue(!str_contains($todayPage->body(), 'aria-label="Stage filters"'), 'HR Calling should not duplicate status filters above the cards');
+    $t->assertTrue(!str_contains($todayPage->body(), 'yesterday_failed'), 'Today list must exclude yesterday calls');
+    $sourcePage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today', 'source' => 'Job FB Data'], [], [], []));
+    $t->assertTrue(str_contains($sourcePage->body(), 'Today (IST)</strong> · 1 call'));
+    $t->assertTrue(!str_contains($sourcePage->body(), 'today_no_answer'), 'Source filter must also apply to the call list');
+    $receivedPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today', 'stage' => 'Call Received'], [], [], []));
+    $t->assertTrue(str_contains($receivedPage->body(), 'today_interested'));
+    $t->assertTrue(!str_contains($receivedPage->body(), 'today_no_answer'));
+    $customPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today', 'date_from' => $yesterday, 'date_to' => $yesterday], [], [], []));
+    $t->assertTrue(str_contains($customPage->body(), 'yesterday_failed'), 'Custom date must override a previous preset');
+    $t->assertTrue(!str_contains($customPage->body(), 'today_interested'));
+    $combinedPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'yesterday', 'date_from' => $today, 'date_to' => $today, 'stage' => 'Interview Interested'], [], [], []));
+    $t->assertTrue(str_contains($combinedPage->body(), '1 matching call of 2'), 'Date and interest filters must show the matching count');
+    $t->assertTrue(str_contains($combinedPage->body(), 'today_interested'));
+    $t->assertTrue(!str_contains($combinedPage->body(), 'today_no_answer'));
+
+    $report = $c->analyticsService->performanceReport('today');
+    $t->assertSame(2, $report['totals']['calls']);
+    $t->assertSame(1, $report['totals']['completed']);
+    $t->assertSame(1, $report['totals']['no_answer']);
+    $t->assertSame(0, $report['totals']['failed']);
+    $t->assertSame(1, $report['totals']['interested_calls']);
+    $t->assertSame(0, $report['totals']['pending_calls']);
+});
+
 $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call, call-batch, and unified HR Interview work end-to-end', function () use ($root, $t): void {
     $vozon = new FakeVozonClient();
     [$c] = makeTestContainer($root, $vozon);
@@ -1254,7 +1323,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
 
     $hrAllRes = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
     $t->assertSame(200, $hrAllRes->status());
-    $t->assertTrue(str_contains($hrAllRes->body(), 'All <span class="la-pill-cnt">2</span>'), 'All tab must count two actual attempts, not three leads');
+    $t->assertTrue(str_contains($hrAllRes->body(), 'All time: 2'), 'Total calls card must count two actual attempts, not three leads');
     $t->assertTrue(str_contains($hrAllRes->body(), 'Call (<span id="callBatchCountBadge">0</span>)'), 'Call button starts at zero until cards are selected');
     $t->assertSame(2, $c->callRepo->countRecentWithLeads(null, ['agent_id' => 'agent_hr_live', 'outcome_stage' => 'Call Failed']));
 
@@ -1498,7 +1567,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $hrCalRes = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'cal' => '1'], [], [], []));
     $t->assertSame(200, $hrCalRes->status());
     $t->assertTrue(!str_contains($hrCalRes->body(), 'Pipeline &amp; Calling Analytics'), 'HR Calling should not duplicate Pipeline & Calling Analytics');
-    $t->assertTrue(str_contains($hrCalRes->body(), 'HR Calling Activity Calendar'), 'Should render activity calendar when cal=1');
+    $t->assertTrue(str_contains($hrCalRes->body(), 'HR Calling Call Calendar'), 'Should render call calendar when cal=1');
     $t->assertTrue(str_contains($hrCalRes->body(), 'aria-label="Call log"'), 'Should show unified call log');
     $t->assertTrue(str_contains($hrCalRes->body(), 'hr_failed_candidate_call'), 'Synced calls should appear in unified call log');
     $t->assertTrue(!str_contains($hrCalRes->body(), 'HR Calling Recent Calls &amp; Recordings'), 'Should avoid a duplicate calls section');

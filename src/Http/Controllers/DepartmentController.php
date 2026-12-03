@@ -61,6 +61,9 @@ final class DepartmentController
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) {
             $dateTo = '';
         }
+        if ($dateFrom !== '' || $dateTo !== '') {
+            $datePreset = '';
+        }
         $sort = $req->query('sort', 'latest_call');
         if (!in_array($sort, ['latest_call', 'id_desc', 'id_asc', 'name_asc', 'duration_desc'], true)) {
             $sort = 'latest_call';
@@ -84,7 +87,6 @@ final class DepartmentController
             }
             $showInterviewCalendar = $showCalendar || $scheduledDate !== '';
             $counts = $this->c->interviewRepo->summaryCounts();
-            $callFunnel = $this->c->interviewRepo->hrCallingFunnel();
             $interviews = $this->c->interviewRepo->listFiltered($ivStage, 200, $sourceFilter, $q, $scheduledDate);
             $campaigns = $this->c->campaignRepo->listAll($deptId, 'all', '');
             $calendarDays = $showInterviewCalendar ? $this->c->interviewRepo->dailyCountsForMonth($calMonth) : [];
@@ -102,7 +104,6 @@ final class DepartmentController
                 'showCalendar' => $showInterviewCalendar,
                 'search' => $q,
                 'counts' => $counts,
-                'callFunnel' => $callFunnel,
                 'activityVersion' => $this->c->interviewRepo->activityVersion(),
                 'interviews' => $interviews,
                 'recentCalls' => $recentCalls,
@@ -116,7 +117,9 @@ final class DepartmentController
             ]));
         }
 
-        $vozonAgents = $this->c->vozon->isConfigured() ? ($this->c->vozon->listAgents()['agents'] ?? []) : [];
+        $vozonAgentResult = $this->c->vozon->isConfigured() ? $this->c->vozon->listAgents() : null;
+        $vozonAgents = $vozonAgentResult['agents'] ?? [];
+        $vozonKeyRejected = (int) ($vozonAgentResult['http_code'] ?? 0) === 401;
 
         $allowedStages = StageCatalog::stagesFor($deptName);
         $stageFilter = $req->query('stage', $req->query('status'));
@@ -162,21 +165,6 @@ final class DepartmentController
         $stats = $this->c->leadRepo->departmentStats($deptId);
         $stageCounts = $this->c->leadRepo->stageCounts($deptId);
         $agentCallSummary = null;
-        if ($deptName === 'HR Calling') {
-            $agentCallSummary = $this->c->callRepo->outcomeSummary($callScopeDeptId, $activeCallAgentId);
-            foreach (StageCatalog::stagesFor($deptName) as $stageName) {
-                $stageCounts[$stageName] = (int) ($agentCallSummary[$stageName] ?? 0);
-            }
-            $stats['pending'] = $stageCounts['Pending Call'];
-            $stats['received'] = $stageCounts['Call Received'];
-            $stats['failed'] = $stageCounts['Call Failed'];
-            $stats['not_received'] = $stageCounts['Not Received'];
-            $stats['interested'] = $stageCounts['Interview Interested'];
-            $stats['not_interested'] = $stageCounts['Not Interested'];
-            $stats['wrong_number'] = $stageCounts['Wrong Number'];
-            $stats['today_calls'] = (int) $agentCallSummary['today_calls'];
-            $stats['yesterday_calls'] = (int) $agentCallSummary['yesterday_calls'];
-        }
 
         if ($deptName === 'HR Calling') {
             $callableCount = 0; // HR Calling dials only explicitly selected call cards.
@@ -204,6 +192,27 @@ final class DepartmentController
         if ($activeCallAgentId !== '') {
             $callLogFilters['agent_id'] = $activeCallAgentId;
         }
+        $allTimeCallsCount = null;
+        $latestCallStartedAt = null;
+        if ($deptName === 'HR Calling') {
+            $summaryFilters = $callLogFilters;
+            unset($summaryFilters['outcome_stage']);
+            $agentCallSummary = $this->c->callRepo->outcomeSummary($callScopeDeptId, $activeCallAgentId, $summaryFilters);
+            foreach (StageCatalog::stagesFor($deptName) as $stageName) {
+                $stageCounts[$stageName] = (int) ($agentCallSummary[$stageName] ?? 0);
+            }
+            foreach (['pending' => 'Pending Call', 'received' => 'Call Received', 'failed' => 'Call Failed',
+                'not_received' => 'Not Received', 'interested' => 'Interview Interested',
+                'not_interested' => 'Not Interested', 'wrong_number' => 'Wrong Number'] as $key => $stageName) {
+                $stats[$key] = $stageCounts[$stageName];
+            }
+            $stats['today_calls'] = (int) $agentCallSummary['today_calls'];
+            $stats['yesterday_calls'] = (int) $agentCallSummary['yesterday_calls'];
+            $allTimeFilters = $summaryFilters;
+            unset($allTimeFilters['date_preset'], $allTimeFilters['date_from'], $allTimeFilters['date_to']);
+            $allTimeCallsCount = $this->c->callRepo->countRecentWithLeads($callScopeDeptId, $allTimeFilters);
+            $latestCallStartedAt = $this->c->callRepo->latestStartedAt($callScopeDeptId, $activeCallAgentId);
+        }
         $callPageSize = 50;
         $callPage = max(1, min(10000, (int) $req->query('call_page', '1')));
         $totalCallsCount = $this->c->callRepo->countRecentWithLeads($callScopeDeptId, $callLogFilters);
@@ -215,7 +224,12 @@ final class DepartmentController
             $callLogFilters,
             $showRecentCalls ? (($callPage - 1) * $callPageSize) : 0
         );
-        $calendarDays = ($showCalendar || $dateFrom !== '') ? $this->c->leadRepo->dailyCountsForMonth($deptId, $calMonth) : [];
+        $calendarDays = [];
+        if ($showCalendar || $dateFrom !== '') {
+            $calendarDays = $deptName === 'HR Calling'
+                ? $this->c->callRepo->dailyCountsForMonth($callScopeDeptId, $activeCallAgentId, $calMonth, ['source' => $sourceFilter, 'q' => $q])
+                : $this->c->leadRepo->dailyCountsForMonth($deptId, $calMonth);
+        }
 
         return Response::html($this->c->view->render('departments/show', [
             'pageTitle' => $deptName . ' Lead Analyzer',
@@ -242,12 +256,15 @@ final class DepartmentController
             'campaigns' => $campaigns,
             'totalCallsCount' => $totalCallsCount,
             'allAgentCallsCount' => $agentCallSummary !== null ? (int) $agentCallSummary['total'] : $totalCallsCount,
+            'allTimeCallsCount' => $allTimeCallsCount ?? $totalCallsCount,
             'callPage' => $callPage,
             'callPageCount' => $callPageCount,
             'callPageSize' => $callPageSize,
             'recentCalls' => $recentCalls,
             'showRecentCalls' => $showRecentCalls,
             'vozonAgents' => $vozonAgents,
+            'vozonKeyRejected' => $vozonKeyRejected,
+            'latestCallStartedAt' => $latestCallStartedAt,
             'sources' => $this->c->leadRepo->sourcesForDepartment($deptId),
             'allDepartments' => $this->c->deptRepo->allEnabledWithCounts(),
             'user' => $user,

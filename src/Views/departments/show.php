@@ -55,6 +55,15 @@ $stageFilterUrl = static function (string $targetStage) use ($currentParams, $de
     }
     return '/department?' . http_build_query($params);
 };
+$dateFilterUrl = static function (string $preset) use ($currentParams, $deptName): string {
+    $params = $currentParams;
+    $params['name'] = $deptName;
+    unset($params['stage'], $params['date_from'], $params['date_to'], $params['date_preset'], $params['call_page']);
+    if ($preset !== '') {
+        $params['date_preset'] = $preset;
+    }
+    return '/department?' . http_build_query($params);
+};
 $contactsUrl = '/department?' . http_build_query(array_merge($currentParams, ['view' => 'contacts']));
 $recentUrl = '/department?' . http_build_query(array_merge($currentParams, ['view' => 'calls']));
 $calToggleUrl = '/department?' . http_build_query(array_merge($currentParams, ['cal' => $showCalendar ? '0' : '1', 'cal_month' => $calMonth]));
@@ -66,6 +75,17 @@ $callableCount = (int) ($callableCount ?? 0);
 $totalLeads = max(0, (int) ($stats['total'] ?? 0));
 $calledCount = (int) ($stats['called'] ?? 0);
 $allAgentCallsCount = max(0, (int) ($allAgentCallsCount ?? 0));
+$allTimeCallsCount = max(0, (int) ($allTimeCallsCount ?? $allAgentCallsCount));
+$todayLabel = Clock::istNow()->format('j M');
+$yesterdayLabel = Clock::istNow()->modify('-1 day')->format('j M');
+$lastCallLabel = Clock::formatUtcToIst($latestCallStartedAt ?? null, 'j M Y, g:i A');
+$periodLabel = match ($datePreset) {
+    'today' => 'Today',
+    'yesterday' => 'Yesterday',
+    '7d' => 'Last 7 days',
+    '30d' => 'Last 30 days',
+    default => $dateFrom !== '' || $dateTo !== '' ? trim($dateFrom . ' to ' . $dateTo) : 'All time',
+};
 $dialRate = $isHrCalling
     ? ($allAgentCallsCount > 0 ? (int) round(((int) ($stats['received'] ?? 0) / $allAgentCallsCount) * 100) : 0)
     : ($totalLeads > 0 ? (int) round(($calledCount / $totalLeads) * 100) : 0);
@@ -109,8 +129,9 @@ $stageDotClass = static function (string $st): string {
 <!-- Lead Analyzer Toolbar Card (matching screenshot structure) -->
 <section class="la-toolbar-card">
     <div class="la-toolbar-row">
+        <?php if (!$isHrCalling): ?>
         <div class="la-pill-group" role="navigation" aria-label="Stage filters">
-            <a href="<?= $isHrCalling ? '/department?name=HR+Calling' : $e($stageFilterUrl('')) ?>" class="la-pill <?= $stageFilter === '' ? 'active' : '' ?>">
+            <a href="<?= $e($stageFilterUrl('')) ?>" class="la-pill <?= $stageFilter === '' ? 'active' : '' ?>">
                 All <span class="la-pill-cnt"><?= $isHrCalling ? $allAgentCallsCount : $totalLeads ?></span>
             </a>
             <?php foreach ($allowedStages as $st):
@@ -124,6 +145,7 @@ $stageDotClass = static function (string $st): string {
                 </a>
             <?php endforeach; ?>
         </div>
+        <?php endif; ?>
 
         <div class="la-toolbar-right">
             <?php if ($canManageCampaigns): ?>
@@ -131,6 +153,7 @@ $stageDotClass = static function (string $st): string {
                     <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
                     <input type="hidden" name="department" value="<?= $e($deptName) ?>">
                     <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+                    <?php if ($isHrCalling): ?><label for="deptConnectedAgentSelect" class="hr-agent-label">Agent</label><?php endif; ?>
                     <select name="vozon_agent_id" id="deptConnectedAgentSelect" class="form-control la-agent-select" aria-label="Connected Vozon agent for <?= $e($deptName) ?>">
                         <option value="">Connect Vozon Agent...</option>
                         <?php foreach ($vozonAgents as $va):
@@ -143,7 +166,7 @@ $stageDotClass = static function (string $st): string {
                             </option>
                         <?php endforeach; ?>
                         <?php if ($boundAgentId !== '' && !array_filter($vozonAgents, static fn (array $a): bool => (string) ($a['id'] ?? '') === $boundAgentId)): ?>
-                            <option value="<?= $e($boundAgentId) ?>" selected><?= $e($boundAgentId) ?> (Configured)</option>
+                            <option value="<?= $e($boundAgentId) ?>" selected><?= $e('Configured agent · ' . substr($boundAgentId, -6)) ?></option>
                         <?php endif; ?>
                     </select>
                 </form>
@@ -157,11 +180,19 @@ $stageDotClass = static function (string $st): string {
         </div>
     </div>
 
+    <?php if ($isHrCalling): ?>
+        <div class="la-pill-group" role="navigation" aria-label="Call date filters">
+            <?php foreach (['' => 'All time', 'today' => 'Today ' . $todayLabel, 'yesterday' => 'Yesterday ' . $yesterdayLabel, '7d' => 'Last 7 days', '30d' => 'Last 30 days'] as $preset => $label): ?>
+                <a href="<?= $e($dateFilterUrl($preset)) ?>" class="la-pill <?= $datePreset === $preset && ($preset !== '' || ($dateFrom === '' && $dateTo === '')) ? 'active' : '' ?>"><?= $e($label) ?><?php if ($preset === ''): ?> <span class="la-pill-cnt"><?= $allTimeCallsCount ?></span><?php elseif ($preset === 'today'): ?> <span class="la-pill-cnt"><?= (int) ($stats['today_calls'] ?? 0) ?></span><?php elseif ($preset === 'yesterday'): ?> <span class="la-pill-cnt"><?= (int) ($stats['yesterday_calls'] ?? 0) ?></span><?php endif; ?></a>
+            <?php endforeach; ?>
+        </div>
+    <?php endif; ?>
+
     <search>
         <form method="GET" action="/department" class="la-search-row">
             <input type="hidden" name="name" value="<?= $e($deptName) ?>">
             <input type="hidden" name="view" value="<?= $showRecentCalls ? 'calls' : 'contacts' ?>">
-            <?php if ($datePreset !== ''): ?>
+            <?php if ($datePreset !== '' && $dateFrom === '' && $dateTo === ''): ?>
                 <input type="hidden" name="date_preset" value="<?= $e($datePreset) ?>">
             <?php endif; ?>
             <?php if ($stageFilter !== ''): ?>
@@ -196,45 +227,74 @@ $stageDotClass = static function (string $st): string {
     </search>
 </section>
 
-<!-- 6-Card Top-Accented KPI Strip -->
-<div class="la-kpi-strip">
-    <a class="la-kpi kpi-top-blue <?= $stageFilter === '' && $datePreset === '' && $dateFrom === '' ? 'kpi-active' : '' ?>" href="/department?name=<?= rawurlencode($deptName) ?>">
-        <div class="la-kpi-lbl"><span class="dot dot-primary"></span> <?= $isHrCalling ? 'TOTAL CALLS' : 'TOTAL LEADS' ?></div>
+<?php if ($isHrCalling): ?>
+    <div class="hr-scope-bar" role="status">
+        <span><strong><?= $e($periodLabel) ?> (IST)</strong> · <?php if ($stageFilter !== ''): ?><?= (int) $totalCallsCount ?> matching <?= (int) $totalCallsCount === 1 ? 'call' : 'calls' ?> of <?= $allAgentCallsCount ?> · <?= $e($stageFilter) ?><?php else: ?><?= $allAgentCallsCount ?> <?= $allAgentCallsCount === 1 ? 'call' : 'calls' ?><?php endif; ?></span>
+        <span>Latest saved call: <?= $e($lastCallLabel) ?> IST</span>
+        <?php if ($vozonKeyRejected ?? false): ?><span class="hr-sync-warning">Vozon API key rejected (401); new calls cannot sync.</span><?php endif; ?>
+    </div>
+<?php endif; ?>
+
+<!-- Call outcome KPI strip -->
+<div class="la-kpi-strip <?= $isHrCalling ? 'hr-calling-kpis' : '' ?>">
+    <a class="la-kpi kpi-top-blue <?= $stageFilter === '' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-primary"></span> <?= $isHrCalling ? ($datePreset !== '' || $dateFrom !== '' || $dateTo !== '' ? 'CALLS IN VIEW' : 'TOTAL CALLS') : 'TOTAL LEADS' ?></div>
         <div class="la-kpi-val"><?= $isHrCalling ? $allAgentCallsCount : $totalLeads ?></div>
-        <div class="la-kpi-meta"><?= $isHrCalling ? 'synced calls from connected agent' : ('+' . (int) ($stats['added_today'] ?? 0) . ' added today') ?></div>
+        <div class="la-kpi-meta"><?= $isHrCalling ? 'All time: ' . $allTimeCallsCount : ('+' . (int) ($stats['added_today'] ?? 0) . ' added today') ?></div>
     </a>
-    <a class="la-kpi kpi-top-cyan <?= $datePreset === 'today' ? 'kpi-active' : '' ?>" href="/department?name=<?= rawurlencode($deptName) ?>&amp;date_preset=today">
+    <?php if (!$isHrCalling): ?>
+    <a class="la-kpi kpi-top-cyan <?= $datePreset === 'today' ? 'kpi-active' : '' ?>" href="<?= $e($dateFilterUrl('today')) ?>">
         <div class="la-kpi-lbl"><span class="dot dot-info"></span> CALLS TODAY / YEST</div>
         <div class="la-kpi-val"><?= (int) ($stats['today_calls'] ?? 0) ?> <span class="kpi-subval">/ <?= (int) ($stats['yesterday_calls'] ?? 0) ?></span></div>
-        <div class="la-kpi-meta"><?= $isHrCalling ? $dialRate . '% completed calls' : $dialRate . '% dial coverage' ?></div>
+        <div class="la-kpi-meta"><?= $dialRate ?>% dial coverage</div>
     </a>
-    <a class="la-kpi kpi-top-amber <?= $stageFilter === 'Pending Call' ? 'kpi-active' : '' ?>" href="/department?name=<?= rawurlencode($deptName) ?>&amp;stage=Pending+Call">
+    <?php endif; ?>
+    <a class="la-kpi kpi-top-amber <?= $stageFilter === 'Pending Call' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Pending Call')) ?>">
         <div class="la-kpi-lbl"><span class="dot dot-warning"></span> PENDING CALL</div>
         <div class="la-kpi-val"><?= (int) ($stats['pending'] ?? 0) ?></div>
-        <div class="la-kpi-meta">awaiting dialing</div>
+        <div class="la-kpi-meta"><?= $isHrCalling ? 'Awaiting call result' : 'awaiting dialing' ?></div>
     </a>
-    <a class="la-kpi kpi-top-blue <?= $stageFilter === 'Call Received' ? 'kpi-active' : '' ?>" href="/department?name=<?= rawurlencode($deptName) ?>&amp;stage=Call+Received">
+    <a class="la-kpi kpi-top-blue <?= $stageFilter === 'Call Received' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Call Received')) ?>">
         <div class="la-kpi-lbl"><span class="dot dot-primary"></span> CALL RECEIVED</div>
         <div class="la-kpi-val"><?= (int) ($stats['received'] ?? 0) ?></div>
-        <div class="la-kpi-meta"><?= (int) ($stats['not_received'] ?? 0) ?> not received</div>
+        <div class="la-kpi-meta"><?= $isHrCalling ? 'Completed call attempts' : (int) ($stats['not_received'] ?? 0) . ' not received' ?></div>
     </a>
-    <a class="la-kpi kpi-top-rose <?= $stageFilter === 'Call Failed' ? 'kpi-active' : '' ?>" href="/department?name=<?= rawurlencode($deptName) ?>&amp;stage=Call+Failed">
+    <?php if ($isHrCalling): ?>
+    <a class="la-kpi kpi-top-cyan <?= $stageFilter === 'Not Received' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Not Received')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-info"></span> NOT RECEIVED</div>
+        <div class="la-kpi-val"><?= (int) ($stats['not_received'] ?? 0) ?></div>
+        <div class="la-kpi-meta">No answer or saved outcome</div>
+    </a>
+    <?php endif; ?>
+    <a class="la-kpi kpi-top-rose <?= $stageFilter === 'Call Failed' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Call Failed')) ?>">
         <div class="la-kpi-lbl"><span class="dot dot-danger"></span> CALL FAILED</div>
         <div class="la-kpi-val"><?= (int) ($stats['failed'] ?? 0) ?></div>
-        <div class="la-kpi-meta">click to filter &amp; redial</div>
+        <div class="la-kpi-meta"><?= $isHrCalling ? 'Failed call attempts' : 'click to filter &amp; redial' ?></div>
     </a>
-    <a class="la-kpi kpi-top-emerald <?= $stageFilter === 'Interview Interested' ? 'kpi-active' : '' ?>" href="/department?name=<?= rawurlencode($deptName) ?>&amp;stage=<?= $isHrCalling ? 'Interview+Interested' : rawurlencode((string) ($allowedStages[0] ?? '')) ?>">
+    <a class="la-kpi kpi-top-emerald <?= $stageFilter === 'Interview Interested' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl($isHrCalling ? 'Interview Interested' : (string) ($allowedStages[0] ?? ''))) ?>">
         <div class="la-kpi-lbl"><span class="dot dot-success"></span> <?= $isHrCalling ? 'INTERVIEW INTERESTED' : 'NOT INTERESTED' ?></div>
         <div class="la-kpi-val"><?= $isHrCalling ? (int) ($stats['interested'] ?? 0) : (int) ($stats['not_interested'] ?? 0) ?></div>
-        <div class="la-kpi-meta"><?= $isHrCalling ? 'connected to HR Interview' : ('wrong #: ' . (int) ($stats['wrong_number'] ?? 0)) ?></div>
+        <div class="la-kpi-meta"><?= $isHrCalling ? 'Saved call outcome' : ('wrong #: ' . (int) ($stats['wrong_number'] ?? 0)) ?></div>
     </a>
+    <?php if ($isHrCalling): ?>
+    <a class="la-kpi kpi-top-amber <?= $stageFilter === 'Not Interested' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Not Interested')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-warning"></span> NOT INTERESTED</div>
+        <div class="la-kpi-val"><?= (int) ($stats['not_interested'] ?? 0) ?></div>
+        <div class="la-kpi-meta">recorded call outcome</div>
+    </a>
+    <a class="la-kpi kpi-top-rose <?= $stageFilter === 'Wrong Number' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Wrong Number')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-danger"></span> WRONG NUMBER</div>
+        <div class="la-kpi-val"><?= (int) ($stats['wrong_number'] ?? 0) ?></div>
+        <div class="la-kpi-meta">recorded call outcome</div>
+    </a>
+    <?php endif; ?>
 </div>
 
 <?php if ($showCalendar):
     $calBaseParams = $currentParams;
     $calDateParam = 'date_from';
     $selectedDate = $dateFrom;
-    $calTitle = $deptName . ' Activity Calendar';
+    $calTitle = $deptName . ($isHrCalling ? ' Call Calendar' : ' Activity Calendar');
     require __DIR__ . '/_calendar.php';
 endif; ?>
 

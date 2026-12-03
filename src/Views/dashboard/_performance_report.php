@@ -27,8 +27,10 @@ foreach ($trend as $day) {
 
 <div class="kpi-grid kpi-grid-dense performance-kpis">
     <div class="kpi-card kpi-accent-primary"><span class="kpi-label">Call attempts</span><div class="kpi-value"><?= (int) $totals['calls'] ?></div><div class="kpi-meta">Actual Vozon call records in period</div></div>
-    <div class="kpi-card kpi-accent-success"><span class="kpi-label">Completed calls</span><div class="kpi-value"><?= (int) $totals['completed'] ?></div><div class="kpi-meta">Provider completed status</div></div>
-    <div class="kpi-card kpi-accent-danger"><span class="kpi-label">Failed / busy</span><div class="kpi-value"><?= (int) $totals['failed'] ?></div><div class="kpi-meta">Provider failed, busy or error</div></div>
+    <div class="kpi-card kpi-accent-success"><span class="kpi-label">Call received</span><div class="kpi-value"><?= (int) $totals['completed'] ?></div><div class="kpi-meta">Completed provider calls</div></div>
+    <div class="kpi-card kpi-accent-danger"><span class="kpi-label">Call failed</span><div class="kpi-value"><?= (int) $totals['failed'] ?></div><div class="kpi-meta">Failed or busy, excluding not received outcomes</div></div>
+    <div class="kpi-card kpi-accent-warning"><span class="kpi-label">Not received</span><div class="kpi-value"><?= (int) $totals['no_answer'] ?></div><div class="kpi-meta">No answer or verified not received outcome</div></div>
+    <div class="kpi-card kpi-accent-success"><span class="kpi-label">Interested calls</span><div class="kpi-value"><?= (int) $totals['interested_calls'] ?></div><div class="kpi-meta">Latest saved call outcome</div></div>
     <div class="kpi-card kpi-accent-info"><span class="kpi-label">New leads</span><div class="kpi-value"><?= (int) $totals['leads'] ?></div><div class="kpi-meta">Created in selected period</div></div>
     <div class="kpi-card kpi-accent-warning"><span class="kpi-label">Sources</span><div class="kpi-value"><?= count($sourceNames) ?></div><div class="kpi-meta">Stored source channels</div></div>
     <div class="kpi-card kpi-accent-success"><span class="kpi-label">Interview records</span><div class="kpi-value"><?= (int) $totals['interviews'] ?></div><div class="kpi-meta">Created in selected period</div></div>
@@ -38,7 +40,7 @@ foreach ($trend as $day) {
     <div class="card-header-clean"><div><h2 class="card-title-clean">Department performance</h2><p class="text-muted">Leads and interviews use creation date; calls use call start date. All dates are IST.</p></div></div>
     <div class="table-wrapper performance-scroll" tabindex="0" role="region" aria-label="Department performance matrix">
         <table class="matrix-table performance-table">
-            <thead><tr><th>Department</th><th>New leads</th><th>Sources</th><th>Call attempts</th><th>Completed</th><th>Failed / busy</th><th>No answer</th><th>Recordings</th><th>Interview records</th><th>Confirmed</th><th>Manual verified</th></tr></thead>
+            <thead><tr><th>Department</th><th>New leads</th><th>Sources</th><th>Call attempts</th><th>Call received</th><th>Call failed</th><th>Not received</th><th>Recordings</th><th>Interview records</th><th>Confirmed</th><th>Manual verified</th></tr></thead>
             <tbody>
             <?php foreach ($report['departments'] as $dept): ?>
                 <tr>
@@ -56,16 +58,16 @@ foreach ($trend as $day) {
 
 <?php foreach ($report['departments'] as $dept): ?>
 <section class="software-card performance-section">
-    <div class="card-header-clean"><div><h2 class="card-title-clean"><?= $escape($dept['name']) ?> by source</h2><p class="text-muted">Source labels come from stored leads. Lead outcomes are current statuses of leads created in this period.</p></div><a class="btn btn-secondary btn-sm" href="/department?name=<?= rawurlencode($dept['name']) ?>">Open calls</a></div>
+    <div class="card-header-clean"><div><h2 class="card-title-clean"><?= $escape($dept['name']) ?> by source</h2><p class="text-muted">New leads use creation date. Calls use start date (IST) and the latest saved outcome. Outcome columns may overlap provider status columns.</p></div><a class="btn btn-secondary btn-sm" href="/department?name=<?= rawurlencode($dept['name']) ?>">Open calls</a></div>
     <div class="table-wrapper performance-scroll" tabindex="0" role="region" aria-label="<?= $escape($dept['name']) ?> source matrix">
         <table class="matrix-table performance-table">
-            <thead><tr><th>Source</th><th>New leads</th><th>Call attempts</th><th>Completed</th><th>Failed / busy</th><th>No answer</th><th>Pending leads</th><th>Interested leads</th><th>Not interested</th><th>Wrong number</th><th>Recordings</th></tr></thead>
+            <thead><tr><th>Source</th><th>New leads</th><th>Call attempts</th><th>Call received</th><th>Call failed</th><th>Not received</th><th>Pending calls</th><th>Interested calls</th><th>Not interested calls</th><th>Wrong number calls</th><th>Recordings</th></tr></thead>
             <tbody>
             <?php if ($dept['sources'] === []): ?><tr><td colspan="11" class="text-muted">No leads or calls in this period.</td></tr><?php endif; ?>
             <?php foreach ($dept['sources'] as $source => $row): ?>
                 <tr>
                     <th class="row-label"><?= $escape((string) $source) ?></th>
-                    <?php foreach (['leads', 'calls', 'completed', 'failed', 'no_answer', 'pending', 'interested', 'not_interested', 'wrong_number', 'recorded'] as $key): ?><td><?= (int) $row[$key] ?></td><?php endforeach; ?>
+                    <?php foreach (['leads', 'calls', 'completed', 'failed', 'no_answer', 'pending_calls', 'interested_calls', 'not_interested_calls', 'wrong_number_calls', 'recorded'] as $key): ?><td><?= (int) $row[$key] ?></td><?php endforeach; ?>
                 </tr>
             <?php endforeach; ?>
             </tbody>
