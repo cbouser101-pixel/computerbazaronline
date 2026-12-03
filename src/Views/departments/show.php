@@ -244,7 +244,7 @@ endif; ?>
         <div class="inline-form">
             <?php if ($isHrCalling): ?>
                 <strong>HR Calling · All Calls</strong>
-                <label class="inline-form text-muted"><input type="checkbox" id="selectVisibleContacts" aria-label="Select all visible calls"> Select all callable</label>
+                <label class="inline-form text-muted"><input type="checkbox" id="selectVisibleContacts" aria-label="Select all visible callable contacts and calls"> Select all callable</label>
                 <span class="text-muted"><?= (int) ($totalCallsCount ?? count($recentCalls)) ?> calls</span>
             <?php else: ?>
                 <a href="<?= $e($recentUrl) ?>" class="btn btn-sm <?= $showRecentCalls ? 'btn-primary' : 'btn-secondary' ?>">All Calls (<?= (int) ($totalCallsCount ?? count($recentCalls)) ?>)</a>
@@ -255,6 +255,9 @@ endif; ?>
     </div>
 
     <?php if ($showRecentCalls): ?>
+        <?php if ($isHrCalling): ?>
+            <?php require __DIR__ . '/_loaded_contacts_inline.php'; ?>
+        <?php endif; ?>
         <?php require __DIR__ . '/_recent_inline.php'; ?>
     <?php else: ?>
     <div tabindex="0" role="region" aria-labelledby="deptContactsCaption" class="table-wrapper responsive-stack">

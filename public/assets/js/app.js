@@ -232,7 +232,7 @@
         var checkedBoxes = uniqueContactChecks('.contact-select-check:checked');
         var eligibleChecked = checkedBoxes.filter(isCallableContact);
         if (callBatchBtn && callBatchBtn.getAttribute('data-require-selection') === '1' && eligibleChecked.length === 0) {
-            window.alert('Select at least one callable call card before clicking Call.');
+            window.alert('Select at least one callable contact or call card before clicking Call.');
             return;
         }
         var allVisible = uniqueContactChecks('.contact-select-check').filter(function (cb) {

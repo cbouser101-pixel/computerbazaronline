@@ -791,6 +791,37 @@ $t->run('CsvImportService imports valid rows, normalizes phones/sources, and ski
     ], 'Other Data', 'HR Calling', false, 5242880, $uid, 'imp', '127.0.0.1');
     @unlink($blankCsv);
     $t->assertTrue(!$blankResult['success'] && str_contains($blankResult['error'], 'no non-empty contacts'));
+
+    $eightCsv = tempnam(sys_get_temp_dir(), 'lo_eight_') . '.csv';
+    $eightRows = ["Name,phone_number,"];
+    for ($i = 0; $i < 8; $i++) {
+        $eightRows[] = 'Candidate ' . ($i + 1) . ',9198100991' . sprintf('%02d', $i) . ',';
+    }
+    file_put_contents($eightCsv, implode("\n", $eightRows) . "\n");
+    $eightResult = $c->csvImportService->importUploadedFile([
+        'name' => 'eight.csv', 'tmp_name' => $eightCsv, 'error' => UPLOAD_ERR_OK, 'size' => filesize($eightCsv),
+    ], 'Other Data', 'HR Calling', false, 5242880, $uid, 'imp', '127.0.0.1', true, true);
+    @unlink($eightCsv);
+    $t->assertSame(8, $eightResult['imported']);
+    $hrDept = $c->deptRepo->findByName('HR Calling');
+    $loaded = $c->leadRepo->listLoadedContacts((int) $hrDept['id'], ['q' => 'Candidate'], 1, 25);
+    $t->assertSame(8, $loaded['total']);
+    $t->assertSame(8, count($loaded['rows']));
+    $t->assertSame(3, count($c->leadRepo->listLoadedContacts((int) $hrDept['id'], ['q' => 'Candidate'], 2, 3)['rows']));
+
+    $parcelSamePhone = $c->ingestionService->ingest([
+        'name' => 'Parcel Contact', 'phone' => '9810099211', 'department' => 'Parcel', 'source' => 'Other Data',
+    ], false, $uid, 'imp', '127.0.0.1');
+    $t->assertTrue($parcelSamePhone['ok']);
+    $crossDeptCsv = tempnam(sys_get_temp_dir(), 'lo_cross_') . '.csv';
+    file_put_contents($crossDeptCsv, "Name,phone_number\nHR Contact,919810099211\n");
+    $crossDeptResult = $c->csvImportService->importUploadedFile([
+        'name' => 'cross.csv', 'tmp_name' => $crossDeptCsv, 'error' => UPLOAD_ERR_OK, 'size' => filesize($crossDeptCsv),
+    ], 'Other Data', 'HR Calling', false, 5242880, $uid, 'imp', '127.0.0.1', true, true);
+    @unlink($crossDeptCsv);
+    $t->assertSame(1, $crossDeptResult['imported'], 'Phone in another department must not consume this HR import');
+    $t->assertTrue((int) $crossDeptResult['lead_ids'][0] !== (int) $parcelSamePhone['lead_id']);
+    $t->assertSame((int) $hrDept['id'], (int) $c->leadRepo->findById((int) $crossDeptResult['lead_ids'][0])['department_id']);
 });
 
 $t->run('CallClassifier, VozonSyncService detail enrichment & Call views render structured transcripts and recordings cleanly', function () use ($root, $t): void {
@@ -1259,6 +1290,10 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $importedLead = $c->leadRepo->findByPhoneAndOptionalDepartment('+919810099002', (int) $importDept['id']);
     $t->assertTrue($importedLead !== null, 'CSV with phone_number header and blank rows must import');
     $t->assertTrue(str_contains((string) ($_SESSION['flash_msg'] ?? ''), '1 new'), 'Import feedback must show one new contact');
+    $loadedPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
+    $t->assertSame(200, $loadedPage->status());
+    $t->assertTrue(str_contains($loadedPage->body(), 'Loaded Contacts:'), 'HR Calling must show loaded contact count');
+    $t->assertTrue(str_contains($loadedPage->body(), 'John CSV') && str_contains($loadedPage->body(), '+919810099002'), 'Loaded contact name and mobile must be visible');
 
     // 5. HR Calling -> Send to HR Interview connects both views
     $sendIvRes = $kernel->handle(new Request('POST', '/department/send-to-interview', [], [

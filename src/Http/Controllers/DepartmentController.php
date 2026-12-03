@@ -213,6 +213,25 @@ final class DepartmentController
             $callLogFilters,
             $showRecentCalls ? (($callPage - 1) * $callPageSize) : 0
         );
+        $contactPage = max(1, min(10000, (int) $req->query('contact_page', '1')));
+        $loadedContacts = ['rows' => [], 'total' => 0];
+        if ($deptName === 'HR Calling') {
+            $loadedFilters = [
+                'source' => $sourceFilter,
+                'stage' => $stageFilter,
+                'q' => $q,
+                'date_preset' => $datePreset,
+                'date_from' => $dateFrom,
+                'date_to' => $dateTo,
+                'sort' => $sort,
+            ];
+            $loadedContacts = $this->c->leadRepo->listLoadedContacts($deptId, $loadedFilters, $contactPage, 25);
+            $lastContactPage = max(1, (int) ceil($loadedContacts['total'] / 25));
+            if ($contactPage > $lastContactPage) {
+                $contactPage = $lastContactPage;
+                $loadedContacts = $this->c->leadRepo->listLoadedContacts($deptId, $loadedFilters, $contactPage, 25);
+            }
+        }
         $calendarDays = ($showCalendar || $dateFrom !== '') ? $this->c->leadRepo->dailyCountsForMonth($deptId, $calMonth) : [];
 
         return Response::html($this->c->view->render('departments/show', [
@@ -244,6 +263,8 @@ final class DepartmentController
             'callPageCount' => $callPageCount,
             'callPageSize' => $callPageSize,
             'recentCalls' => $recentCalls,
+            'loadedContacts' => $loadedContacts,
+            'contactPage' => $contactPage,
             'showRecentCalls' => $showRecentCalls,
             'vozonAgents' => $vozonAgents,
             'sources' => $this->c->leadRepo->sourcesForDepartment($deptId),
@@ -508,13 +529,25 @@ final class DepartmentController
                 $launched = $this->c->campaignService->launchCampaign($cid, $agentId, (int) $dept['id'], (int) $user['id'], (string) $user['username'], $req->ip());
                 if ($launched['ok']) {
                     $sentNow = 0;
+                    $dispatch = ['failed' => 0, 'last_error' => ''];
+                    $dispatchError = false;
                     try {
                         $dispatch = $this->c->dispatchService->dispatchDueJobs(min($concurrency, 5), '', $cid);
                         $sentNow = (int) ($dispatch['sent'] ?? 0);
                     } catch (\Throwable $e) {
+                        $dispatchError = true;
                         $this->c->logger->error('CSV batch immediate dispatch failed', ['campaign_id' => $cid, 'error' => $e->getMessage()]);
                     }
-                    $summary .= ' Calling started for ' . count($leadIds) . ' contacts' . ($sentNow > 0 ? " ({$sentNow} dialed immediately)." : ' (queued for worker).');
+                    $summary .= ' Calling queued for ' . count($leadIds) . ' contacts.';
+                    if ($sentNow > 0) {
+                        $summary .= " {$sentNow} dialed immediately; remaining calls will be dispatched by the worker.";
+                    }
+                    if ($dispatchError || (int) ($dispatch['failed'] ?? 0) > 0 || (string) ($dispatch['last_error'] ?? '') !== '') {
+                        $reason = $dispatchError ? 'Immediate dispatch could not run; check the worker and server log.'
+                            : ((string) ($dispatch['last_error'] ?: 'Some calls failed to dispatch.'));
+                        $_SESSION['flash_err'] = $summary . ' ' . $reason;
+                        return Response::redirect('/department?name=' . rawurlencode($deptName));
+                    }
                 } else {
                     $_SESSION['flash_err'] = $summary . ' Auto-call not launched: ' . ($launched['error'] ?? 'configure Vozon agent.');
                     return Response::redirect('/department?name=' . rawurlencode($deptName));

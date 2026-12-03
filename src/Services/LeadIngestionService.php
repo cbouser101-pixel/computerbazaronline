@@ -110,7 +110,7 @@ final class LeadIngestionService
         ): array {
             $existing = ($apiKeyId !== null && $externalId !== '')
                 ? $this->leads->findByExternalReference($apiKeyId, $externalId)
-                : $this->leads->findByPhoneAndOptionalDepartment($phoneE164, $deptId);
+                : $this->leads->findByPhoneInDepartments($phoneE164, [$deptId]);
             if ($existing !== null) {
                 $existingId = (int) $existing['id'];
                 $pdo = $this->db->pdo();
