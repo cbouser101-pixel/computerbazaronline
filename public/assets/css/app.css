@@ -990,15 +990,5 @@ dialog.app-dialog.campaign-drawer[open] { animation: campaign-drawer-in 180ms ea
 .call-log-pagination { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; border-top: 1px solid #e8edf4; color: var(--text-secondary); font-size: .8rem; }
 .call-log-page-links { display: flex; align-items: center; gap: 5px; }
 .call-log-empty { padding: 30px 18px; color: var(--text-secondary); text-align: center; }
-.loaded-contacts { margin: 0 16px 10px; border: 1px solid #dce5ef; border-radius: 12px; background: var(--bg-surface); overflow: hidden; }
-.loaded-contacts > summary { padding: 12px 16px; cursor: pointer; font-size: .82rem; color: var(--text-heading); }
-.loaded-contacts > summary:hover { background: #f8fbff; }
-.loaded-contacts-scroll { max-height: 360px; overflow: auto; }
-.loaded-contacts-table { width: 100%; border-collapse: collapse; font-size: .78rem; }
-.loaded-contacts-table th, .loaded-contacts-table td { padding: 8px 12px; text-align: left; border-top: 1px solid #e8edf4; white-space: nowrap; }
-.loaded-contacts-table th { color: #8292a8; font-size: .66rem; text-transform: uppercase; }
-.loaded-contacts-table tr:hover td { background: #f8fbff; }
-.loaded-contacts-actions { display: flex; gap: 5px; align-items: center; }
-.loaded-contacts-actions .inline-form { display: inline-flex; }
 @media (max-width: 1250px) { .call-log-card { min-width: 1190px; } }
 @media (max-width: 700px) { .call-card-grid { padding: 0 8px 10px; } .call-log-pagination { align-items: flex-start; flex-direction: column; padding: 10px; } .call-log-page-links { flex-wrap: wrap; } }

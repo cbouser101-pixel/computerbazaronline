@@ -804,10 +804,6 @@ $t->run('CsvImportService imports valid rows, normalizes phones/sources, and ski
     @unlink($eightCsv);
     $t->assertSame(8, $eightResult['imported']);
     $hrDept = $c->deptRepo->findByName('HR Calling');
-    $loaded = $c->leadRepo->listLoadedContacts((int) $hrDept['id'], ['q' => 'Candidate'], 1, 25);
-    $t->assertSame(8, $loaded['total']);
-    $t->assertSame(8, count($loaded['rows']));
-    $t->assertSame(3, count($c->leadRepo->listLoadedContacts((int) $hrDept['id'], ['q' => 'Candidate'], 2, 3)['rows']));
 
     $parcelSamePhone = $c->ingestionService->ingest([
         'name' => 'Parcel Contact', 'phone' => '9810099211', 'department' => 'Parcel', 'source' => 'Other Data',
@@ -1292,8 +1288,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $t->assertTrue(str_contains((string) ($_SESSION['flash_msg'] ?? ''), '1 new'), 'Import feedback must show one new contact');
     $loadedPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
     $t->assertSame(200, $loadedPage->status());
-    $t->assertTrue(str_contains($loadedPage->body(), 'Loaded Contacts:'), 'HR Calling must show loaded contact count');
-    $t->assertTrue(str_contains($loadedPage->body(), 'John CSV') && str_contains($loadedPage->body(), '+919810099002'), 'Loaded contact name and mobile must be visible');
+    $t->assertTrue(!str_contains($loadedPage->body(), 'Loaded Contacts:'), 'HR Calling must not show a separate loaded contacts table');
 
     // 5. HR Calling -> Send to HR Interview connects both views
     $sendIvRes = $kernel->handle(new Request('POST', '/department/send-to-interview', [], [

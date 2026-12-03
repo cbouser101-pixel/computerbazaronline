@@ -213,25 +213,6 @@ final class DepartmentController
             $callLogFilters,
             $showRecentCalls ? (($callPage - 1) * $callPageSize) : 0
         );
-        $contactPage = max(1, min(10000, (int) $req->query('contact_page', '1')));
-        $loadedContacts = ['rows' => [], 'total' => 0];
-        if ($deptName === 'HR Calling') {
-            $loadedFilters = [
-                'source' => $sourceFilter,
-                'stage' => $stageFilter,
-                'q' => $q,
-                'date_preset' => $datePreset,
-                'date_from' => $dateFrom,
-                'date_to' => $dateTo,
-                'sort' => $sort,
-            ];
-            $loadedContacts = $this->c->leadRepo->listLoadedContacts($deptId, $loadedFilters, $contactPage, 25);
-            $lastContactPage = max(1, (int) ceil($loadedContacts['total'] / 25));
-            if ($contactPage > $lastContactPage) {
-                $contactPage = $lastContactPage;
-                $loadedContacts = $this->c->leadRepo->listLoadedContacts($deptId, $loadedFilters, $contactPage, 25);
-            }
-        }
         $calendarDays = ($showCalendar || $dateFrom !== '') ? $this->c->leadRepo->dailyCountsForMonth($deptId, $calMonth) : [];
 
         return Response::html($this->c->view->render('departments/show', [
@@ -263,8 +244,6 @@ final class DepartmentController
             'callPageCount' => $callPageCount,
             'callPageSize' => $callPageSize,
             'recentCalls' => $recentCalls,
-            'loadedContacts' => $loadedContacts,
-            'contactPage' => $contactPage,
             'showRecentCalls' => $showRecentCalls,
             'vozonAgents' => $vozonAgents,
             'sources' => $this->c->leadRepo->sourcesForDepartment($deptId),
