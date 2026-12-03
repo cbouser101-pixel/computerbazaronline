@@ -40,10 +40,12 @@ $runTick = static function () use ($container): void {
 if (!$daemon) {
     $runTick();
 } else {
-    $iterations = 0;
-    while ($iterations < 720) {
-        $runTick();
-        $iterations++;
+    while (true) {
+        try {
+            $runTick();
+        } catch (\Throwable $e) {
+            $container->logger->error('Worker tick failed', ['error' => $e->getMessage()]);
+        }
         sleep(30);
     }
 }

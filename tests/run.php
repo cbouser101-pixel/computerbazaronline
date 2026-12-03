@@ -1031,5 +1031,266 @@ $t->run('Request strips subdirectory/public/index.php base paths, returns JSON 4
     $t->assertTrue(is_array($workerJson) && ($workerJson['success'] ?? false) === true);
 });
 
+$t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call, call-batch, and unified HR Interview work end-to-end', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    [$c] = makeTestContainer($root, $vozon);
+    $_SESSION = [];
+    $uid = $c->userRepo->create('exec_mgr', 'exec@test.local', 'Exec Manager', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('exec_mgr', 'VeryStrongPass123!', '127.0.0.1');
+
+    // Open calling windows 00:00 - 23:59 for test determinism
+    $c->db->pdo()->exec("UPDATE `departments` SET `calling_start` = '00:00', `calling_end` = '23:59'");
+
+    // Seed leads across HR Calling and Field Payment to verify strict isolation
+    $hrFailedId = (int) $c->ingestionService->ingest([
+        'name' => 'HR Failed Candidate',
+        'phone' => '9810011001',
+        'source' => 'Job FB Data',
+        'department' => 'HR Calling',
+    ], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE `leads` SET `call_status` = 'Call Failed', `department_stage` = 'Call Failed' WHERE `id` = ?")->execute([$hrFailedId]);
+
+    $hrInterestedId = (int) $c->ingestionService->ingest([
+        'name' => 'HR Interested Candidate',
+        'phone' => '9810011002',
+        'source' => 'WorkIndia Data',
+        'department' => 'HR Calling',
+    ], false)['lead_id'];
+
+    $fpId = (int) $c->ingestionService->ingest([
+        'name' => 'Field Payment Customer',
+        'phone' => '9810011003',
+        'source' => 'Other Data',
+        'department' => 'Field Payment',
+    ], false)['lead_id'];
+    $t->assertTrue($fpId > 0);
+
+    $kernel = new AppKernel($c);
+    $csrf = CsrfGuard::token();
+
+    // 1. Performance Matrices renders charts, campaigns monitor, and simplified sidebar (no duplicate Operations nav)
+    $dashRes = $kernel->handle(new Request('GET', '/', [], [], [], []));
+    $t->assertSame(200, $dashRes->status());
+    $dashBody = $dashRes->body();
+    $t->assertTrue(str_contains($dashBody, 'Call Outcome Distribution'), 'Should show Call Outcome Distribution chart');
+    $t->assertTrue(str_contains($dashBody, '7-Day Leads vs Outbound Calls'), 'Should show 7-day trend chart');
+    $t->assertTrue(str_contains($dashBody, 'Bulk Calling &amp; Active Campaigns Monitor'), 'Should show bulk calling monitor');
+    $t->assertTrue(!str_contains($dashBody, 'All Contacts Directory'), 'Removed duplicate All Contacts Directory nav');
+    $t->assertTrue(!str_contains($dashBody, 'Departments Hub'), 'Removed duplicate Departments Hub nav');
+    $t->assertTrue(!str_contains($dashBody, 'Full Analytics'), 'Removed duplicate Full Analytics nav');
+
+    // 2. HR Calling filtered by Call Failed shows ONLY HR Failed Candidate, never Field Payment
+    $hrFilterRes = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'stage' => 'Call Failed'], [], [], []));
+    $t->assertSame(200, $hrFilterRes->status());
+    $hrBody = $hrFilterRes->body();
+    $t->assertTrue(str_contains($hrBody, 'HR Failed Candidate'), 'Should show matching Call Failed lead');
+    $t->assertTrue(!str_contains($hrBody, 'Field Payment Customer'), 'Must isolate HR Calling from Field Payment');
+
+    // 3. Call button (/department/call-batch) auto-selects filtered leads and dials immediately
+    $callsBefore = $vozon->outboundCalls;
+    $batchRes = $kernel->handle(new Request('POST', '/department/call-batch', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Calling',
+        'selected_ids' => '[]',
+        'filter_stage' => 'Call Failed',
+        'campaign_name' => 'Retry Failed HR Batch',
+        'launch_agent_id' => 'agent_hr_live',
+        'concurrency' => '3',
+        'retry_attempts' => '2',
+        'retry_delay_hours' => '12',
+    ], [], []));
+    $t->assertSame(302, $batchRes->status());
+    $t->assertSame($callsBefore + 1, $vozon->outboundCalls, 'call-batch should dial filtered lead immediately');
+
+    // 4. Department CSV Bulk Import with start_calling=1 imports strictly into HR Calling and dials immediately
+    $csvTmp = tempnam(sys_get_temp_dir(), 'dept_csv_') . '.csv';
+    file_put_contents($csvTmp, "Name,Phone,Email,City,Source,Department\nRohan CSV,9810099001,rohan@example.com,Delhi,Job FB Data,Parcel\n");
+    $csvRes = $kernel->handle(new Request('POST', '/department/csv-import', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Calling',
+        'default_source' => 'Job FB Data',
+        'start_calling' => '1',
+        'launch_agent_id' => 'agent_hr_live',
+        'concurrency' => '2',
+        'retry_attempts' => '1',
+        'retry_delay_hours' => '24',
+    ], [
+        'csv_file' => [
+            'name' => 'hr_batch.csv',
+            'type' => 'text/csv',
+            'tmp_name' => $csvTmp,
+            'error' => UPLOAD_ERR_OK,
+            'size' => filesize($csvTmp),
+        ],
+    ], []));
+    @unlink($csvTmp);
+    $t->assertSame(302, $csvRes->status());
+    $t->assertSame($callsBefore + 2, $vozon->outboundCalls, 'Department CSV import with start_calling should dial immediately');
+
+    // 5. HR Calling -> Send to HR Interview connects both views
+    $sendIvRes = $kernel->handle(new Request('POST', '/department/send-to-interview', [], [
+        '_csrf' => $csrf,
+        'lead_id' => (string) $hrInterestedId,
+    ], [], []));
+    $t->assertSame(302, $sendIvRes->status());
+
+    $ivPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview'], [], [], []));
+    $t->assertSame(200, $ivPage->status());
+    $t->assertTrue(str_contains($ivPage->body(), 'HR Interested Candidate'), 'Unified HR Interview workspace should show connected candidate');
+    $t->assertTrue(str_contains($ivPage->body(), 'Interview Schedule Calendar'), 'HR Interview should render monthly schedule calendar');
+
+    // HR Interview can call a candidate already moved there and a linked candidate still stored in HR Calling.
+    $linkedId = (int) $c->ingestionService->ingest([
+        'name' => 'Linked HR Candidate',
+        'phone' => '9810011004',
+        'source' => 'WorkIndia Data',
+        'department' => 'HR Calling',
+    ], false)['lead_id'];
+    $c->interviewRepo->ensureForLead($linkedId);
+    $c->db->pdo()->prepare("UPDATE `departments` SET `vozon_agent_id` = 'agent_hr_live' WHERE `name` = 'HR Interview'")->execute();
+    $beforeLinkedCalls = $vozon->outboundCalls;
+    $linkedBatch = $kernel->handle(new Request('POST', '/department/call-batch', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Interview',
+        'selected_ids' => json_encode([$linkedId, $hrInterestedId]),
+        'launch_agent_id' => 'agent_hr_live',
+        'campaign_name' => 'Interview Followups',
+    ], [], []));
+    $t->assertSame(302, $linkedBatch->status());
+    $t->assertSame($beforeLinkedCalls + 2, $vozon->outboundCalls, 'Both linked interview candidates should dial');
+    $t->assertTrue(!isset($_SESSION['flash_err']), 'Linked interview batch must not reject valid contacts');
+    $t->assertSame('HR Interview', $vozon->outboundRequests[count($vozon->outboundRequests) - 1]['metadata']['department']);
+
+    $beforeFilteredCalls = $vozon->outboundCalls;
+    $filteredInterviewBatch = $kernel->handle(new Request('POST', '/department/call-batch', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Interview',
+        'selected_ids' => '[]',
+        'filter_q' => 'Linked HR Candidate',
+        'launch_agent_id' => 'agent_hr_live',
+        'campaign_name' => 'Filtered Interview Followup',
+    ], [], []));
+    $t->assertSame(302, $filteredInterviewBatch->status());
+    $t->assertSame($beforeFilteredCalls + 1, $vozon->outboundCalls, 'Unselected interview batch should dial filtered candidate');
+    $t->assertSame((string) $linkedId, $vozon->outboundRequests[count($vozon->outboundRequests) - 1]['metadata']['leadId']);
+
+    $manualCall = $kernel->handle(new Request('POST', '/calls/trigger', [], [
+        '_csrf' => $csrf,
+        'lead_id' => (string) $linkedId,
+        'department' => 'HR Interview',
+    ], [], []));
+    $manualResult = json_decode($manualCall->body(), true);
+    $t->assertSame(200, $manualCall->status());
+    $t->assertTrue(($manualResult['success'] ?? false) === true, 'Single linked interview call should be accepted');
+    $t->assertSame('HR Interview', $vozon->outboundRequests[count($vozon->outboundRequests) - 1]['metadata']['department']);
+
+    $c->db->pdo()->prepare("UPDATE `leads` SET `call_status` = 'Interview Interested' WHERE `id` = ?")->execute([$hrInterestedId]);
+    $beforeInterestedCalls = $vozon->outboundCalls;
+    $interestedBatch = $kernel->handle(new Request('POST', '/department/call-batch', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Calling',
+        'selected_ids' => json_encode([$hrInterestedId]),
+        'launch_agent_id' => 'agent_hr_live',
+        'campaign_name' => 'Interested HR Followup',
+    ], [], []));
+    $t->assertSame(302, $interestedBatch->status());
+    $t->assertSame($beforeInterestedCalls + 1, $vozon->outboundCalls, 'HR Calling selected interested candidate should dial after transfer');
+
+    $beforeForeignCalls = $vozon->outboundCalls;
+    $kernel->handle(new Request('POST', '/department/call-batch', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Calling',
+        'selected_ids' => json_encode([$hrFailedId, $fpId]),
+        'launch_agent_id' => 'agent_hr_live',
+        'campaign_name' => 'Foreign Department Should Fail',
+    ], [], []));
+    $t->assertSame($beforeForeignCalls, $vozon->outboundCalls, 'Unrelated department contact must stay blocked');
+    $t->assertTrue(str_contains((string) ($_SESSION['flash_err'] ?? ''), 'Only 1 of 2 selected contacts'), 'Mixed-department selection should be rejected clearly');
+    unset($_SESSION['flash_err']);
+
+    // Campaign source contacts follow the chosen department, even if stale IDs are submitted.
+    $sourceResponse = $kernel->handle(new Request('GET', '/campaigns/contacts', [
+        'department' => 'Field Payment', 'source' => 'Other Data',
+    ], [], [], []));
+    $sourcePayload = json_decode($sourceResponse->body(), true);
+    $t->assertSame(200, $sourceResponse->status());
+    $t->assertSame([$fpId], array_column($sourcePayload['contacts'] ?? [], 'id'));
+    $campaignCreate = $kernel->handle(new Request('POST', '/campaigns/create', [], [
+        '_csrf' => $csrf,
+        'department' => 'Field Payment',
+        'name' => 'Field Payment Source Campaign',
+        'target_audience' => 'Field Payment contacts',
+        'data_type' => 'Other Data',
+        'source_selection' => 'source',
+        'contact_ids_json' => json_encode([$hrFailedId]),
+    ], [], []));
+    $t->assertSame(302, $campaignCreate->status());
+    $createdCampaignId = (int) $c->db->pdo()->query("SELECT `id` FROM `campaigns` WHERE `name` = 'Field Payment Source Campaign'")->fetchColumn();
+    $t->assertTrue($createdCampaignId > 0, 'Source campaign should be created');
+    $createdContactId = (int) $c->db->pdo()->query('SELECT `lead_id` FROM `campaign_contacts` WHERE `campaign_id` = ' . $createdCampaignId)->fetchColumn();
+    $t->assertSame($fpId, $createdContactId, 'Source campaign must use the selected department contacts');
+
+    $istNow = new \DateTimeImmutable('now', new \DateTimeZone('Asia/Kolkata'));
+    $closedStart = $istNow->modify('+1 hour')->format('H:i');
+    $closedEnd = $istNow->modify('+2 hours')->format('H:i');
+    $c->db->pdo()->prepare('UPDATE `departments` SET `calling_start` = ?, `calling_end` = ? WHERE `name` = ?')
+        ->execute([$closedStart, $closedEnd, 'HR Calling']);
+    $beforeClosedCalls = $vozon->outboundCalls;
+    $closedWindowBatch = $kernel->handle(new Request('POST', '/department/call-batch', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Calling',
+        'selected_ids' => json_encode([$hrFailedId]),
+        'launch_agent_id' => 'agent_hr_live',
+        'campaign_name' => 'Closed Window Batch',
+    ], [], []));
+    $t->assertSame(302, $closedWindowBatch->status());
+    $t->assertSame($beforeClosedCalls, $vozon->outboundCalls, 'Closed calling window must not dial');
+    $t->assertTrue(str_contains((string) ($_SESSION['flash_msg'] ?? ''), 'no call will be sent outside this window'), 'Queue message must explain calling hours');
+    $hrCallingDept = $c->deptRepo->findByName('HR Calling');
+    $c->deptRepo->updateSettings((int) $hrCallingDept['id'], '00:00', '23:59', 'agent_hr_live', true);
+    $updatedWindow = $c->db->pdo()->query("SELECT `window_end` FROM `campaigns` WHERE `name` = 'Closed Window Batch'")->fetchColumn();
+    $t->assertSame('23:59', $updatedWindow, 'Changing department hours should update active queued campaigns');
+
+    $vozon->failNextOutbound = true;
+    $vozon->nextTimeout = true;
+    $timeoutBatch = $kernel->handle(new Request('POST', '/department/call-batch', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Calling',
+        'selected_ids' => json_encode([$hrFailedId]),
+        'launch_agent_id' => 'agent_hr_live',
+        'campaign_name' => 'Timeout Feedback Batch',
+    ], [], []));
+    $t->assertSame(302, $timeoutBatch->status());
+    $t->assertTrue(str_contains((string) ($_SESSION['flash_err'] ?? ''), 'Vozon timed out'), 'Timeout feedback must warn against retrying uncertain calls');
+    unset($_SESSION['flash_err']);
+    $vozon->failNextOutbound = false;
+    $vozon->nextTimeout = false;
+
+    $ivRoute = $kernel->handle(new Request('GET', '/interviews', [], [], [], []));
+    $t->assertSame(200, $ivRoute->status());
+    $t->assertTrue(str_contains($ivRoute->body(), 'HR Interview Lead Analysis &amp; Calendar'), '/interviews should render unified HR Interview view');
+
+    // 6. Department bind-agent & Lead Analyzer calendar with unified call history
+    $bindRes = $kernel->handle(new Request('POST', '/department/bind-agent', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Calling',
+        'vozon_agent_id' => 'agent_hr_live',
+    ], [], []));
+    $t->assertSame(302, $bindRes->status());
+    $t->assertSame('agent_hr_live', $c->deptRepo->findByName('HR Calling')['vozon_agent_id']);
+
+    $hrCalRes = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'cal' => '1'], [], [], []));
+    $t->assertSame(200, $hrCalRes->status());
+    $t->assertTrue(!str_contains($hrCalRes->body(), 'Pipeline &amp; Calling Analytics'), 'HR Calling should not duplicate Pipeline & Calling Analytics');
+    $t->assertTrue(str_contains($hrCalRes->body(), 'HR Calling Activity Calendar'), 'Should render activity calendar when cal=1');
+    $t->assertTrue(str_contains($hrCalRes->body(), 'Call history'), 'Should show call history in the contact table');
+    $t->assertTrue(!str_contains($hrCalRes->body(), 'HR Calling Recent Calls &amp; Recordings'), 'Should avoid a duplicate calls section');
+
+    // 7. VozonClient prefers Settings DB key over stale env key
+    $c->settingsRepo->set('vozon_api_key', 'db_fresh_key_123', true, $uid);
+    $vc = new \LeadOps\Infrastructure\Vozon\VozonClient('https://api.vozon.ai/api/v1', 'stale_env_key', 10, $c->settingsRepo, $c->logger);
+    $t->assertSame('db_fresh_key_123', $vc->resolveApiKey(), 'Settings DB Vozon key should override stale env key');
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

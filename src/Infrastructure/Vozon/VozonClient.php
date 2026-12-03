@@ -13,6 +13,7 @@ final class VozonClient implements VozonClientInterface
     private int $timeoutSeconds;
     private SettingsRepository $settings;
     private Logger $logger;
+    private const AGENTS_CACHE_TTL_SECONDS = 60;
 
     /** @var array{fetched_at: int, agents: list<array{id: string, name: string, status: string}>}|null */
     private ?array $agentsCache = null;
@@ -33,10 +34,11 @@ final class VozonClient implements VozonClientInterface
 
     public function resolveApiKey(): string
     {
-        if ($this->envApiKey !== '') {
-            return $this->envApiKey;
+        $dbKey = $this->settings->get('vozon_api_key', '');
+        if ($dbKey !== '') {
+            return $dbKey;
         }
-        return $this->settings->get('vozon_api_key', '');
+        return $this->envApiKey;
     }
 
     public function isConfigured(): bool
@@ -46,8 +48,15 @@ final class VozonClient implements VozonClientInterface
 
     public function listAgents(bool $bypassCache = false): array
     {
-        if (!$bypassCache && $this->agentsCache !== null && (time() - $this->agentsCache['fetched_at']) < 60) {
-            return ['success' => true, 'agents' => $this->agentsCache['agents'], 'error' => '', 'http_code' => 200];
+        if (!$bypassCache) {
+            if ($this->agentsCache !== null && (time() - $this->agentsCache['fetched_at']) < self::AGENTS_CACHE_TTL_SECONDS) {
+                return ['success' => true, 'agents' => $this->agentsCache['agents'], 'error' => '', 'http_code' => 200];
+            }
+            $cached = $this->readSharedAgentsCache();
+            if ($cached !== null) {
+                $this->agentsCache = $cached;
+                return ['success' => true, 'agents' => $cached['agents'], 'error' => '', 'http_code' => 200];
+            }
         }
 
         $res = $this->request('GET', 'agents');
@@ -73,7 +82,46 @@ final class VozonClient implements VozonClientInterface
         }
 
         $this->agentsCache = ['fetched_at' => time(), 'agents' => $agents];
+        $this->writeSharedAgentsCache($this->agentsCache);
         return ['success' => true, 'agents' => $agents, 'error' => '', 'http_code' => 200];
+    }
+
+    /** @return array{fetched_at: int, agents: list<array{id: string, name: string, status: string}>}|null */
+    private function readSharedAgentsCache(): ?array
+    {
+        $path = $this->sharedAgentsCachePath();
+        $raw = @file_get_contents($path);
+        if (!is_string($raw) || $raw === '') {
+            return null;
+        }
+        $cached = json_decode($raw, true);
+        if (!is_array($cached) || !is_array($cached['agents'] ?? null)) {
+            return null;
+        }
+        $fetchedAt = (int) ($cached['fetched_at'] ?? 0);
+        if ($fetchedAt <= 0 || time() - $fetchedAt >= self::AGENTS_CACHE_TTL_SECONDS) {
+            return null;
+        }
+        return ['fetched_at' => $fetchedAt, 'agents' => $cached['agents']];
+    }
+
+    /** @param array{fetched_at: int, agents: list<array{id: string, name: string, status: string}>} $cache */
+    private function writeSharedAgentsCache(array $cache): void
+    {
+        $path = $this->sharedAgentsCachePath();
+        $json = json_encode($cache, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+        if ($json === false) {
+            return;
+        }
+        if (@file_put_contents($path, $json, LOCK_EX) !== false) {
+            @chmod($path, 0600);
+        }
+    }
+
+    private function sharedAgentsCachePath(): string
+    {
+        $scope = hash('sha256', $this->baseUrl . '|' . $this->resolveApiKey());
+        return rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'leadops_agents_' . substr($scope, 0, 24) . '.json';
     }
 
     public function triggerOutboundCall(string $agentId, string $phoneE164, array $metadata = [], string $idempotencyKey = ''): array

@@ -130,13 +130,13 @@ final class AdminController
 
         $backendVozonKey = (string) $this->c->appConfig->get('vozon.api_key', '');
         $storedVozonKey = $this->c->settingsRepo->get('vozon_api_key', '');
-        $effectiveVozonKey = $backendVozonKey !== '' ? $backendVozonKey : $storedVozonKey;
+        $effectiveVozonKey = $storedVozonKey !== '' ? $storedVozonKey : $backendVozonKey;
         $webhookSecret = $this->c->settingsRepo->get('vozon_webhook_secret', (string) $this->c->appConfig->get('vozon.webhook_secret', ''));
 
         return Response::html($this->c->view->render('admin/settings', [
             'pageTitle' => 'System Settings & API Keys',
             'activeNav' => 'settings',
-            'backendVozonManaged' => $backendVozonKey !== '',
+            'backendVozonManaged' => $storedVozonKey === '' && $backendVozonKey !== '',
             'maskedVozonKey' => SettingsRepository::maskSecret($effectiveVozonKey),
             'maskedWebhookSecret' => SettingsRepository::maskSecret($webhookSecret),
             'cryptoReady' => $this->c->crypto->isConfigured(),

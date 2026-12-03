@@ -1,0 +1,170 @@
+<?php
+declare(strict_types=1);
+
+use LeadOps\Core\Clock;
+use LeadOps\Domain\Call\CallClassifier;
+use LeadOps\Security\Sanitizer;
+
+/** @var list<array<string, mixed>> $recentCalls */
+$recentCalls = $recentCalls ?? [];
+$callPage = max(1, (int) ($callPage ?? 1));
+$callPageCount = max(1, (int) ($callPageCount ?? 1));
+$callPageSize = max(1, (int) ($callPageSize ?? 50));
+$totalCallsCount = max(0, (int) ($totalCallsCount ?? count($recentCalls)));
+$showingFrom = $totalCallsCount > 0 ? (($callPage - 1) * $callPageSize) + 1 : 0;
+$showingTo = min($totalCallsCount, $callPage * $callPageSize);
+$pagerStart = max(1, $callPage - 2);
+$pagerEnd = min($callPageCount, $callPage + 2);
+$callPageUrl = static function (int $page) use ($currentParams): string {
+    return '/department?' . http_build_query(array_merge($currentParams, ['call_page' => $page]));
+};
+?>
+<div class="call-card-grid" role="list" aria-label="Call log">
+    <?php if ($recentCalls === []): ?>
+        <div class="call-log-empty">
+            <?php if ($totalCallsCount === 0 && ($stageFilter !== '' || $sourceFilter !== '' || $search !== '' || $datePreset !== '' || $dateFrom !== '' || $dateTo !== '')): ?>
+                No calls match the selected filters. Adjust or clear the filters to see more calls.
+            <?php else: ?>
+                No calls have been synced for this department yet. Use Sync Vozon to fetch the agent's call records.
+            <?php endif; ?>
+        </div>
+    <?php else: ?>
+        <?php foreach ($recentCalls as $rc):
+            $callId = (int) $rc['id'];
+            $leadId = (int) ($rc['lead_id'] ?? 0);
+            $leadName = trim((string) ($rc['lead_name'] ?? '')) ?: 'Name unavailable';
+            $phoneShown = (string) (($rc['direction'] ?? 'outbound') === 'inbound' ? ($rc['from_number'] ?: $rc['to_number']) : ($rc['to_number'] ?: $rc['from_number']));
+            $status = strtolower((string) ($rc['status'] ?? 'unknown'));
+            $statusClass = match (true) {
+                in_array($status, ['completed', 'ended', 'user-ended', 'agent-ended', 'success'], true) => 'pill-dot-success',
+                in_array($status, ['failed', 'busy', 'no-answer', 'missed', 'cancelled', 'canceled'], true) => 'pill-dot-danger',
+                default => 'pill-dot-info',
+            };
+            $analysis = json_decode((string) ($rc['analysis_json'] ?? ''), true);
+            $analysis = is_array($analysis) ? $analysis : [];
+            $structured = is_array($analysis['structuredOutput'] ?? null) ? $analysis['structuredOutput'] : [];
+            $outcome = trim((string) ($analysis['outcome'] ?? ''));
+            if ($outcome === '') {
+                $outcome = CallClassifier::classify([
+                    'status' => $status,
+                    'durationSeconds' => (int) ($rc['duration_sec'] ?? 0),
+                    'structuredOutput' => $structured,
+                    'transcript' => (string) ($rc['transcription'] ?? ''),
+                ]);
+            }
+            $summary = trim((string) ($structured['summary'] ?? $structured['call_summary'] ?? $analysis['summary'] ?? ''));
+            if ($summary === '') {
+                $summary = $outcome;
+            }
+            $hasRecording = !empty($rc['recording_url']);
+            $startedIst = Clock::formatUtcToIst((string) $rc['started_at'], 'd M, H:i');
+            $agentShown = (string) ($rc['agent_name'] ?: ($rc['agent_id'] ?: 'Vozon Agent'));
+            $providerCallId = (string) ($rc['provider_call_id'] ?? ('call-' . $callId));
+            $duration = (int) ($rc['duration_sec'] ?? 0);
+            $durationShown = $duration > 0 ? sprintf('%d:%02d', intdiv($duration, 60), $duration % 60) : 'N/A';
+            $leadCanBeCalled = $leadId > 0 && (int) ($rc['lead_do_not_call'] ?? 0) === 0
+                && ((int) ($rc['lead_department_id'] ?? 0) === (int) $dept['id']
+                    || ($deptName === 'HR Calling'
+                        && ((string) ($rc['lead_call_status'] ?? '') === 'Interview Interested' || !empty($rc['lead_has_interview']))));
+            $canDialLead = $canCall && $leadCanBeCalled;
+            $payload = Sanitizer::jsonForScript([
+                'id' => $leadId,
+                'name' => $leadName,
+                'phone_e164' => $phoneShown,
+                'source' => (string) ($rc['lead_source'] ?? ''),
+                'interest_summary' => $summary,
+                'transcript' => (string) ($rc['transcription'] ?? ''),
+                'has_recording' => $hasRecording,
+                'call_id' => $callId,
+                'call_status' => (string) $rc['status'],
+                'call_duration' => (int) ($rc['duration_sec'] ?? 0),
+                'call_started' => $startedIst,
+                'agent_name' => (string) ($rc['agent_name'] ?? ''),
+            ]);
+            ?>
+            <article class="call-log-card <?= $statusClass === 'pill-dot-success' ? 'is-success' : ($statusClass === 'pill-dot-danger' ? 'is-failed' : '') ?>" role="listitem">
+                <div class="call-log-cell call-log-call-id">
+                    <?php if ($leadId > 0): ?>
+                        <label class="call-log-select">
+                            <input type="checkbox" class="contact-select-check" value="<?= $leadId ?>"
+                                data-phone="<?= Sanitizer::e($phoneShown) ?>" data-name="<?= Sanitizer::e($leadName) ?>"
+                                data-dnc="<?= (int) ($rc['lead_do_not_call'] ?? 0) === 1 ? '1' : '0' ?>"
+                                data-callable="<?= $leadCanBeCalled ? '1' : '0' ?>"
+                                <?= !$leadCanBeCalled ? 'disabled' : '' ?>
+                                aria-label="Select <?= Sanitizer::e($leadName) ?> to call">
+                        </label>
+                    <?php endif; ?>
+                    <span class="call-direction-icon <?= ($rc['direction'] ?? '') === 'inbound' ? 'is-inbound' : 'is-outbound' ?>" aria-label="<?= ($rc['direction'] ?? '') === 'inbound' ? 'Inbound call' : 'Outbound call' ?>">
+                        &#9742;
+                    </span>
+                    <div class="call-log-cell-copy">
+                        <span class="call-log-label">ID</span>
+                        <strong class="call-log-value" title="<?= Sanitizer::e($providerCallId) ?>"><?= Sanitizer::e($providerCallId) ?></strong>
+                    </div>
+                </div>
+                <div class="call-log-cell">
+                    <span class="call-log-label">Agent</span>
+                    <strong class="call-log-value"><?= Sanitizer::e($agentShown) ?></strong>
+                </div>
+                <div class="call-log-cell">
+                    <span class="call-log-label"><?= ($rc['direction'] ?? '') === 'inbound' ? 'Caller' : 'Called to' ?></span>
+                    <strong class="call-log-value"><?= Sanitizer::e($leadName) ?></strong>
+                    <span class="call-log-subvalue mono"><?= Sanitizer::e($phoneShown ?: 'Unknown number') ?></span>
+                </div>
+                <div class="call-log-cell call-log-status">
+                    <span class="call-log-label">Status / Outcome</span>
+                    <div class="call-log-status-pills">
+                        <span class="stage-pill <?= $statusClass ?>"><i class="dot"></i> <?= Sanitizer::e(strtoupper($status)) ?></span>
+                        <span class="call-interest"><?= Sanitizer::e($outcome) ?></span>
+                    </div>
+                </div>
+                <div class="call-log-cell">
+                    <span class="call-log-label">Duration</span>
+                    <strong class="call-log-value"><?= Sanitizer::e($durationShown) ?></strong>
+                </div>
+                <div class="call-log-cell">
+                    <span class="call-log-label">Timestamp</span>
+                    <strong class="call-log-value"><?= Sanitizer::e($startedIst) ?> IST</strong>
+                </div>
+                <div class="call-log-recording" aria-label="Call recording">
+                    <?php if ($hasRecording): ?>
+                        <audio controls preload="none" class="mini-audio" src="/calls/<?= $callId ?>/audio" data-audio-player aria-label="Call recording for <?= Sanitizer::e($leadName) ?>"></audio>
+                    <?php else: ?>
+                        <span class="call-log-no-audio" title="Recording not available">No recording</span>
+                    <?php endif; ?>
+                </div>
+                <div class="call-log-actions">
+                    <?php if ($canDialLead): ?>
+                        <button type="button" class="btn btn-primary btn-sm" data-trigger-call data-lead-id="<?= $leadId ?>" data-call-department="<?= Sanitizer::e($deptName) ?>" data-lead-name="<?= Sanitizer::e($leadName) ?>" data-lead-phone="<?= Sanitizer::e($phoneShown) ?>">Call</button>
+                    <?php endif; ?>
+                    <button type="button" class="btn btn-secondary btn-sm" data-view-transcript data-lead-json="<?= Sanitizer::e($payload) ?>">Details</button>
+                    <?php if ($canDeleteCall): ?>
+                        <form method="POST" action="/calls/delete" class="inline-form" data-confirm="Delete this call record?">
+                            <input type="hidden" name="_csrf" value="<?= Sanitizer::e($csrf) ?>">
+                            <input type="hidden" name="call_id" value="<?= $callId ?>">
+                            <input type="hidden" name="department" value="<?= Sanitizer::e($deptName) ?>">
+                            <input type="hidden" name="return_to" value="<?= Sanitizer::e($recentUrl) ?>">
+                            <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                        </form>
+                    <?php endif; ?>
+                </div>
+            </article>
+        <?php endforeach; ?>
+    <?php endif; ?>
+</div>
+<div class="call-log-pagination">
+    <span>Showing <strong><?= $showingFrom ?>–<?= $showingTo ?></strong> of <strong><?= $totalCallsCount ?></strong> calls</span>
+    <?php if ($callPageCount > 1): ?>
+        <nav class="call-log-page-links" aria-label="Call log pages">
+            <?php if ($callPage > 1): ?>
+                <a class="btn btn-secondary btn-sm" href="<?= Sanitizer::e($callPageUrl($callPage - 1)) ?>" rel="prev">Previous</a>
+            <?php endif; ?>
+            <?php for ($pageNumber = $pagerStart; $pageNumber <= $pagerEnd; $pageNumber++): ?>
+                <a class="btn btn-sm <?= $pageNumber === $callPage ? 'btn-primary' : 'btn-secondary' ?>" href="<?= Sanitizer::e($callPageUrl($pageNumber)) ?>" <?= $pageNumber === $callPage ? 'aria-current="page"' : '' ?>><?= $pageNumber ?></a>
+            <?php endfor; ?>
+            <?php if ($callPage < $callPageCount): ?>
+                <a class="btn btn-secondary btn-sm" href="<?= Sanitizer::e($callPageUrl($callPage + 1)) ?>" rel="next">Next</a>
+            <?php endif; ?>
+        </nav>
+    <?php endif; ?>
+</div>

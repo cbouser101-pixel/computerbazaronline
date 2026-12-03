@@ -183,15 +183,112 @@
         }
     }
 
-    // 4. Master checkbox & "Create campaign from selected"
+    // 4. Master checkbox, "Create campaign from selected", & Department Call Batch Modal
     var selectAllBox = document.getElementById('selectVisibleContacts');
+    var callBatchBtn = document.getElementById('btnOpenCallBatch');
+    var callBatchCountBadge = document.getElementById('callBatchCountBadge');
+    var callBatchDlg = document.getElementById('deptCallBatchDialog');
+
+    function uniqueContactChecks(selector) {
+        var seen = Object.create(null);
+        return Array.prototype.slice.call(document.querySelectorAll(selector)).filter(function (cb) {
+            var key = String(cb.value || '');
+            if (!key || seen[key]) return false;
+            seen[key] = true;
+            return true;
+        });
+    }
+
+    function isCallableContact(cb) {
+        return cb.getAttribute('data-dnc') !== '1' && cb.getAttribute('data-callable') !== '0';
+    }
+
+    function updateCallBatchBadge() {
+        if (!callBatchCountBadge) return;
+        var checked = uniqueContactChecks('.contact-select-check:checked');
+        if (checked.length > 0) {
+            callBatchCountBadge.textContent = String(checked.length);
+        } else if (callBatchBtn) {
+            callBatchCountBadge.textContent = callBatchBtn.getAttribute('data-default-count') || '0';
+        }
+    }
+
     if (selectAllBox) {
         selectAllBox.addEventListener('change', function () {
             document.querySelectorAll('.contact-select-check').forEach(function (cb) {
-                cb.checked = selectAllBox.checked;
+                cb.checked = selectAllBox.checked && isCallableContact(cb);
             });
+            updateCallBatchBadge();
         });
     }
+    document.addEventListener('change', function (e) {
+        if (e.target && e.target.classList && e.target.classList.contains('contact-select-check')) {
+            updateCallBatchBadge();
+        }
+    });
+
+    function openDeptCallBatchDialog() {
+        if (!callBatchDlg) return;
+        var checkedBoxes = uniqueContactChecks('.contact-select-check:checked');
+        var eligibleChecked = checkedBoxes.filter(isCallableContact);
+        var allVisible = uniqueContactChecks('.contact-select-check').filter(function (cb) {
+            return isCallableContact(cb);
+        });
+        if (checkedBoxes.length && !eligibleChecked.length) {
+            window.alert('Selected contacts are no longer eligible from this department. Refresh the list and choose a callable contact.');
+            return;
+        }
+        if (!checkedBoxes.length && !allVisible.length) {
+            window.alert('No callable contacts are visible for this selection.');
+            return;
+        }
+        var idsInput = document.getElementById('callBatchSelectedIds');
+        var summaryEl = document.getElementById('callBatchSummary');
+        var previewEl = document.getElementById('callBatchNumbersPreview');
+        var chosen = eligibleChecked.length > 0 ? eligibleChecked : allVisible;
+
+        if (idsInput) {
+            if (eligibleChecked.length > 0) {
+                idsInput.value = JSON.stringify(eligibleChecked.map(function (cb) { return Number(cb.value); }));
+            } else {
+                idsInput.value = '[]';
+            }
+        }
+        if (summaryEl) {
+            if (eligibleChecked.length > 0) {
+                summaryEl.textContent = eligibleChecked.length + ' selected contact(s) ready to dial';
+            } else {
+                var totalDef = callBatchBtn ? Number(callBatchBtn.getAttribute('data-default-count') || chosen.length) : chosen.length;
+                summaryEl.textContent = 'All ' + totalDef + ' filtered contact(s) auto-selected for calling';
+            }
+        }
+        if (previewEl) {
+            var nums = chosen.slice(0, 6).map(function (cb) {
+                var nm = cb.getAttribute('data-name') || '';
+                var ph = cb.getAttribute('data-phone') || '';
+                return nm ? (nm + ' (' + ph + ')') : ph;
+            });
+            previewEl.textContent = nums.length
+                ? (nums.join(' · ') + (chosen.length > 6 ? ' + ' + (chosen.length - 6) + ' more' : ''))
+                : 'No eligible non-DNC contacts in current view.';
+        }
+        var agentSel = document.getElementById('cbAgentSelect');
+        if (agentSel) {
+            populateAgentSelect(agentSel, null, agentSel.getAttribute('data-selected') || '', '');
+        }
+        var campaignDrawer = document.getElementById('deptCampaignDrawer');
+        if (campaignDrawer && campaignDrawer.open) campaignDrawer.close();
+        callBatchDlg.showModal();
+    }
+
+    if (callBatchBtn) {
+        callBatchBtn.addEventListener('click', openDeptCallBatchDialog);
+    }
+    document.addEventListener('click', function (e) {
+        if (e.target.closest('[data-trigger-call-batch]')) {
+            openDeptCallBatchDialog();
+        }
+    });
 
     var createCampFromSelBtn = document.getElementById('btnCreateCampaignFromSelected');
     if (createCampFromSelBtn) {
@@ -287,20 +384,54 @@
 
     // 5. Contacts: Transcript modal & Manual AI Call modal
     var transcriptDialog = document.getElementById('transcriptModal');
+    var transcriptBaseLead = null;
     document.addEventListener('click', function (e) {
+        var historyBtn = e.target.closest('[data-modal-call-history]');
         var btn = e.target.closest('[data-view-transcript]');
-        if (!btn || !transcriptDialog) return;
-        var rowJson = btn.getAttribute('data-lead-json');
-        if (!rowJson) return;
+        if ((!btn && !historyBtn) || !transcriptDialog) return;
         var lead;
-        try { lead = JSON.parse(rowJson); } catch (err) { return; }
+        if (historyBtn && transcriptBaseLead && Array.isArray(transcriptBaseLead.call_history)) {
+            var historyIndex = Number(historyBtn.getAttribute('data-modal-call-history'));
+            var selectedCall = transcriptBaseLead.call_history[historyIndex];
+            if (!selectedCall) return;
+            lead = Object.assign({}, transcriptBaseLead, selectedCall);
+        } else {
+            var rowJson = btn && btn.getAttribute('data-lead-json');
+            if (!rowJson) return;
+            try { lead = JSON.parse(rowJson); } catch (err) { return; }
+            transcriptBaseLead = lead;
+        }
 
         document.getElementById('tModalName').textContent = lead.name || 'Candidate';
         document.getElementById('tModalMeta').textContent = (lead.phone_e164 || '') + (lead.city ? ' • ' + lead.city : '') + ' • ' + (lead.source || '');
         document.getElementById('tModalSummary').textContent = lead.interest_summary || lead.ai_notes || 'No summary recorded yet.';
+        var facts = document.getElementById('tModalCallFacts');
+        var factsText = document.getElementById('tModalCallFactsText');
+        if (facts && factsText) {
+            var parts = [lead.call_started, lead.call_status, lead.agent_name];
+            if (lead.call_duration !== undefined) parts.push(String(lead.call_duration) + 's');
+            factsText.textContent = parts.filter(Boolean).join(' · ');
+            facts.classList.toggle('hidden', !factsText.textContent);
+        }
+        var historyBox = document.getElementById('tModalHistoryBox');
+        var historyList = document.getElementById('tModalHistory');
+        var calls = Array.isArray(lead.call_history) ? lead.call_history : [];
+        if (historyBox && historyList) {
+            historyList.replaceChildren();
+            historyBox.classList.toggle('hidden', calls.length < 2);
+            calls.forEach(function (call, index) {
+                var item = document.createElement('button');
+                item.type = 'button';
+                item.className = 'btn btn-sm ' + (Number(call.call_id) === Number(lead.call_id) ? 'btn-primary' : 'btn-secondary');
+                item.setAttribute('data-modal-call-history', String(index));
+                item.textContent = (call.has_recording ? '▶ ' : '') + (call.call_started || 'Call') + ' · ' + (call.call_status || 'unknown');
+                historyList.appendChild(item);
+            });
+        }
 
         var audioBox = document.getElementById('tModalAudioBox');
         var audioPlayer = document.getElementById('tModalAudio');
+        var audioEmpty = document.getElementById('tModalAudioEmpty');
         var audioErr = document.getElementById('tModalAudioErr');
         var audioDl = document.getElementById('tModalAudioDownload');
         if (audioErr) {
@@ -312,17 +443,27 @@
             var streamUrl = '/calls/' + encodeURIComponent(lead.call_id) + '/audio';
             audioPlayer.src = streamUrl;
             audioPlayer.load();
+            audioPlayer.classList.remove('hidden');
+            if (audioEmpty) audioEmpty.classList.add('hidden');
             bindAudioErrorFeedback(audioPlayer);
             if (audioDl) {
                 audioDl.href = streamUrl + '?download=1';
                 audioDl.classList.remove('hidden');
             }
-            audioBox.classList.remove('hidden');
+            if (audioBox) audioBox.classList.remove('hidden');
         } else {
             audioPlayer.pause();
             audioPlayer.removeAttribute('src');
+            audioPlayer.classList.add('hidden');
             if (audioDl) audioDl.classList.add('hidden');
-            audioBox.classList.add('hidden');
+            if (audioEmpty) {
+                var hasAnyRec = calls.some(function (c) { return Boolean(c && c.has_recording); });
+                audioEmpty.textContent = hasAnyRec
+                    ? 'No audio for this attempt — click a ▶ call in Call History below to listen.'
+                    : 'No audio recording available for this call attempt.';
+                audioEmpty.classList.remove('hidden');
+            }
+            if (audioBox) audioBox.classList.remove('hidden');
         }
 
         var container = document.getElementById('tModalTurns');
@@ -351,7 +492,7 @@
                 container.appendChild(div);
             });
         }
-        transcriptDialog.showModal();
+        if (!transcriptDialog.open) transcriptDialog.showModal();
     });
 
     var aiCallDialog = document.getElementById('aiCallDialog');
@@ -395,6 +536,9 @@
 
         var body = new URLSearchParams();
         body.set('lead_id', leadId || '');
+        if (btn.getAttribute('data-call-department')) {
+            body.set('department', btn.getAttribute('data-call-department'));
+        }
         fetch('/calls/trigger', {
             method: 'POST',
             headers: {
@@ -535,6 +679,13 @@
             .catch(function () {});
     }
 
+    var deptAgentSelect = document.getElementById('deptConnectedAgentSelect');
+    if (deptAgentSelect && deptAgentSelect.form) {
+        deptAgentSelect.addEventListener('change', function () {
+            deptAgentSelect.form.submit();
+        });
+    }
+
     // 7. Campaign Wizard & Modals
     var campBoot = readJsonScript('campaignPageState');
     var wizardDlg = document.getElementById('campaignWizardDialog');
@@ -548,6 +699,7 @@
         var btnNext = document.getElementById('wizNext');
         var btnSubmit = document.getElementById('wizSubmit');
         var dataTypeSel = document.getElementById('wizDataType');
+        var wizardDeptSel = document.getElementById('wizDept');
         var hiddenIds = document.getElementById('wizContactIdsJson');
         var srcSelInput = document.getElementById('wizSourceSelection');
         var csvPanel = document.getElementById('wizCsvUpload');
@@ -598,6 +750,7 @@
             step = 1;
             wizardContacts = prefill ? prefill.slice() : [];
             if (prefill && prefill.length) {
+                if (wizardDeptSel) wizardDeptSel.value = prefill[0].department_name || '';
                 dataTypeSel.value = 'Selected Contacts';
                 srcSelInput.value = 'directory';
                 document.getElementById('wizName').value = (prefill[0].department_name || 'Department') + ' Calling Campaign';
@@ -623,8 +776,13 @@
         btnNext.addEventListener('click', function () {
             if (step === 1) {
                 var dt = dataTypeSel.value;
+                var campaignDept = wizardDeptSel ? wizardDeptSel.value : campBoot.selectedDeptName;
                 if (!dt || !document.getElementById('wizName').value.trim() || !document.getElementById('wizAudience').value.trim()) {
                     window.alert('Select a data type and enter Campaign Name and Target Audience.');
+                    return;
+                }
+                if (!campaignDept) {
+                    window.alert('Choose a department for this campaign.');
                     return;
                 }
                 if (dt === 'CSV Upload') {
@@ -634,11 +792,32 @@
                     }
                     wizardContacts = [];
                     srcSelInput.value = 'csv';
-                } else {
-                    if (!wizardContacts.length && campBoot.leadsBySource && campBoot.leadsBySource[dt]) {
-                        wizardContacts = campBoot.leadsBySource[dt].slice();
+                } else if (dt === 'Selected Contacts') {
+                    if (!wizardContacts.length || wizardContacts.some(function (contact) { return contact.department_name !== campaignDept; })) {
+                        window.alert('Select contacts from this department in the directory first.');
+                        return;
                     }
-                    srcSelInput.value = dt === 'Selected Contacts' && wizardContacts.length ? 'directory' : '';
+                    srcSelInput.value = 'directory';
+                } else {
+                    btnNext.disabled = true;
+                    fetch('/campaigns/contacts?department=' + encodeURIComponent(campaignDept) + '&source=' + encodeURIComponent(dt), {
+                        credentials: 'same-origin', headers: { 'Accept': 'application/json' }
+                    })
+                        .then(function (response) { return response.json(); })
+                        .then(function (result) {
+                            if (!result.success) throw new Error(result.error || 'Could not load contacts.');
+                            wizardContacts = Array.isArray(result.contacts) ? result.contacts : [];
+                            if (!wizardContacts.length) {
+                                window.alert('No callable contacts found in this department and data source.');
+                                return;
+                            }
+                            srcSelInput.value = 'source';
+                            step = 2;
+                            renderStep();
+                        })
+                        .catch(function (error) { window.alert(error.message || 'Could not load contacts.'); })
+                        .finally(function () { btnNext.disabled = false; });
+                    return;
                 }
                 step = 2;
                 renderStep();
@@ -773,9 +952,6 @@
                 .catch(function () {});
         };
         callRefreshBtn.addEventListener('click', refreshCalls);
-        setInterval(function () {
-            if (document.visibilityState === 'visible') refreshCalls();
-        }, 30000);
     }
 
     // 10. Settings: Test Vozon API Connectivity

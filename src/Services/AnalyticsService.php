@@ -32,12 +32,14 @@ final class AnalyticsService
      */
     public function executiveMatrices(string $timeframe = 'all'): array
     {
-        $timeframe = in_array($timeframe, ['today', '7d', '30d', 'all'], true) ? $timeframe : 'all';
+        $timeframe = in_array($timeframe, ['today', 'yesterday', '7d', '30d', 'all'], true) ? $timeframe : 'all';
 
         $callMatrix = [];
         $totalsCall = [
             'total_data' => 0,
             'total_calls' => 0,
+            'pending_call' => 0,
+            'call_failed' => 0,
             'not_received' => 0,
             'call_received' => 0,
             'wrong_number' => 0,
@@ -52,6 +54,11 @@ final class AnalyticsService
         $params = [];
         if ($timeframe === 'today') {
             [$s, $e] = Clock::istDayRangeUtc();
+            $whereTime = ' AND l.created_at BETWEEN ? AND ?';
+            $params = [$s, $e];
+        } elseif ($timeframe === 'yesterday') {
+            $yestIst = (new \DateTimeImmutable('-1 day', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            [$s, $e] = Clock::istDayRangeUtc($yestIst);
             $whereTime = ' AND l.created_at BETWEEN ? AND ?';
             $params = [$s, $e];
         } elseif ($timeframe === '7d') {
@@ -69,6 +76,8 @@ final class AnalyticsService
         $sql = "SELECT l.source,
                        COUNT(*) AS total_data,
                        SUM(CASE WHEN l.call_status != 'Pending Call' THEN 1 ELSE 0 END) AS total_calls,
+                       SUM(CASE WHEN l.call_status = 'Pending Call' THEN 1 ELSE 0 END) AS pending_call,
+                       SUM(CASE WHEN l.call_status = 'Call Failed' OR l.department_stage = 'Call Failed' THEN 1 ELSE 0 END) AS call_failed,
                        SUM(CASE WHEN l.call_status = 'Not Received' THEN 1 ELSE 0 END) AS not_recv,
                        SUM(CASE WHEN l.call_status = 'Call Received' THEN 1 ELSE 0 END) AS call_recv,
                        SUM(CASE WHEN l.call_status = 'Wrong Number' THEN 1 ELSE 0 END) AS wrong_num,
@@ -83,6 +92,8 @@ final class AnalyticsService
             $src = SourceCatalog::normalize((string) $row['source']);
             $callMatrix[$src]['total_data'] += (int) $row['total_data'];
             $callMatrix[$src]['total_calls'] += (int) $row['total_calls'];
+            $callMatrix[$src]['pending_call'] += (int) $row['pending_call'];
+            $callMatrix[$src]['call_failed'] += (int) $row['call_failed'];
             $callMatrix[$src]['not_received'] += (int) $row['not_recv'];
             $callMatrix[$src]['call_received'] += (int) $row['call_recv'];
             $callMatrix[$src]['wrong_number'] += (int) $row['wrong_num'];
@@ -91,6 +102,8 @@ final class AnalyticsService
 
             $totalsCall['total_data'] += (int) $row['total_data'];
             $totalsCall['total_calls'] += (int) $row['total_calls'];
+            $totalsCall['pending_call'] += (int) $row['pending_call'];
+            $totalsCall['call_failed'] += (int) $row['call_failed'];
             $totalsCall['not_received'] += (int) $row['not_recv'];
             $totalsCall['call_received'] += (int) $row['call_recv'];
             $totalsCall['wrong_number'] += (int) $row['wrong_num'];
@@ -114,6 +127,7 @@ final class AnalyticsService
             "SELECT d.id, d.name, d.group_key,
                     COUNT(l.id) AS total_contacts,
                     SUM(CASE WHEN l.call_status = 'Pending Call' THEN 1 ELSE 0 END) AS pending_calls,
+                    SUM(CASE WHEN l.call_status = 'Call Failed' OR l.department_stage = 'Call Failed' THEN 1 ELSE 0 END) AS call_failed,
                     SUM(CASE WHEN l.call_status = 'Interview Interested' THEN 1 ELSE 0 END) AS interested,
                     SUM(CASE WHEN l.call_status = 'Call Received' THEN 1 ELSE 0 END) AS call_received,
                     SUM(CASE WHEN l.call_status = 'Not Received' THEN 1 ELSE 0 END) AS not_received,
@@ -170,6 +184,81 @@ final class AnalyticsService
             $businessOverview[] = $summary;
         }
 
+        // 7-day IST daily trend (leads & outbound calls)
+        $dailyTrend = [];
+        $istTz = new \DateTimeZone('Asia/Kolkata');
+        $todayCalls = 0;
+        $yesterdayCalls = 0;
+        $trendDays = [];
+        $leadExpressions = [];
+        $leadParams = [];
+        $callExpressions = [];
+        $callParams = [];
+        for ($i = 6; $i >= 0; $i--) {
+            $dayObj = new \DateTimeImmutable('-' . $i . ' days', $istTz);
+            $dayStr = $dayObj->format('Y-m-d');
+            [$ds, $de] = Clock::istDayRangeUtc($dayStr);
+            $idx = count($trendDays);
+            $trendDays[] = ['date' => $dayStr, 'label' => $i === 0 ? 'Today' : ($i === 1 ? 'Yesterday' : $dayObj->format('d M'))];
+            $leadExpressions[] = "SUM(CASE WHEN `created_at` BETWEEN ? AND ? THEN 1 ELSE 0 END) AS leads_{$idx}";
+            array_push($leadParams, $ds, $de);
+            $leadExpressions[] = "SUM(CASE WHEN `created_at` BETWEEN ? AND ? AND `call_status` = 'Interview Interested' THEN 1 ELSE 0 END) AS interested_{$idx}";
+            array_push($leadParams, $ds, $de);
+            $callExpressions[] = "SUM(CASE WHEN `started_at` BETWEEN ? AND ? THEN 1 ELSE 0 END) AS calls_{$idx}";
+            array_push($callParams, $ds, $de);
+        }
+        [$trendStart] = Clock::istDayRangeUtc($trendDays[0]['date']);
+        [, $trendEnd] = Clock::istDayRangeUtc($trendDays[6]['date']);
+        $leadStmt = $this->pdo->prepare(
+            'SELECT ' . implode(', ', $leadExpressions) . ' FROM `leads` WHERE `deleted_at` IS NULL AND `created_at` BETWEEN ? AND ?'
+        );
+        $leadStmt->execute(array_merge($leadParams, [$trendStart, $trendEnd]));
+        $leadTrend = $leadStmt->fetch() ?: [];
+        $callStmt = $this->pdo->prepare(
+            "SELECT " . implode(', ', $callExpressions) . " FROM `calls`
+             WHERE `deleted_at` IS NULL AND `direction` = 'outbound' AND `started_at` BETWEEN ? AND ?"
+        );
+        $callStmt->execute(array_merge($callParams, [$trendStart, $trendEnd]));
+        $callTrend = $callStmt->fetch() ?: [];
+        foreach ($trendDays as $idx => $day) {
+            $cCnt = (int) ($callTrend['calls_' . $idx] ?? 0);
+            $dailyTrend[] = [
+                'date_ist' => $day['date'],
+                'label' => $day['label'],
+                'leads' => (int) ($leadTrend['leads_' . $idx] ?? 0),
+                'calls' => $cCnt,
+                'interested' => (int) ($leadTrend['interested_' . $idx] ?? 0),
+            ];
+            if ($idx === 5) {
+                $yesterdayCalls = $cCnt;
+            } elseif ($idx === 6) {
+                $todayCalls = $cCnt;
+            }
+        }
+
+        // Bulk calling & active campaigns summary
+        $campStmt = $this->pdo->query(
+            "SELECT c.id, c.name, c.status, c.source_channel, c.concurrency, c.vozon_agent_id, c.created_at,
+                    d.name AS department_name,
+                    c.total_contacts AS total_targets,
+                    (SELECT COUNT(*) FROM `outbound_call_jobs` q WHERE q.campaign_id = c.id AND q.status IN ('queued', 'sending')) AS queued_jobs,
+                    (SELECT COUNT(*) FROM `outbound_call_jobs` q WHERE q.campaign_id = c.id AND q.status IN ('accepted', 'completed')) AS done_jobs,
+                    (SELECT COUNT(*) FROM `outbound_call_jobs` q WHERE q.campaign_id = c.id AND q.status IN ('failed', 'uncertain')) AS failed_jobs
+             FROM `campaigns` c
+             INNER JOIN `departments` d ON d.id = c.department_id
+             ORDER BY c.id DESC
+             LIMIT 12"
+        );
+        $recentCampaigns = $campStmt ? $campStmt->fetchAll() : [];
+        $activeCampaigns = 0;
+        $queuedTotal = 0;
+        foreach ($recentCampaigns as $rc) {
+            if (($rc['status'] ?? '') === 'active') {
+                $activeCampaigns++;
+            }
+            $queuedTotal += (int) ($rc['queued_jobs'] ?? 0);
+        }
+
         return [
             'timeframe' => $timeframe,
             'call_matrix' => $callMatrix,
@@ -177,6 +266,12 @@ final class AnalyticsService
             'interview_matrix' => $interviewMatrix,
             'department_overview' => $deptRows,
             'business_overview' => $businessOverview,
+            'daily_trend' => $dailyTrend,
+            'today_calls' => $todayCalls,
+            'yesterday_calls' => $yesterdayCalls,
+            'recent_campaigns' => $recentCampaigns,
+            'active_campaigns_count' => $activeCampaigns,
+            'queued_jobs_count' => $queuedTotal,
         ];
     }
 }

@@ -59,16 +59,25 @@ final class UploadController
         }
 
         $maxBytes = (int) $this->c->securityConfig->get('upload.max_bytes', 5 * 1024 * 1024);
+        $enqueueAutoCalls = $req->postString('enqueue_auto_calls') === '1';
         $result = $this->c->csvImportService->importUploadedFile(
             $file,
             $req->postString('default_source', SourceCatalog::SOURCE_FB),
             $deptName,
-            $req->postString('enqueue_auto_calls') === '1',
+            $enqueueAutoCalls,
             $maxBytes,
             (int) ($user['id'] ?? 0),
             (string) ($user['username'] ?? ''),
             $req->ip()
         );
+        if (!empty($result['success']) && $enqueueAutoCalls && (int) ($result['queued_calls'] ?? 0) > 0) {
+            try {
+                $dispatched = $this->c->dispatchService->dispatchDueJobs(5);
+                $result['dispatched_now'] = (int) ($dispatched['sent'] ?? 0);
+            } catch (\Throwable $e) {
+                $this->c->logger->error('CSV immediate dispatch failed', ['error' => $e->getMessage()]);
+            }
+        }
         $_SESSION['upload_result'] = $result;
         return Response::redirect('/upload?department=' . rawurlencode($deptName));
     }

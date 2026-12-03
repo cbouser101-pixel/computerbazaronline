@@ -29,13 +29,6 @@ final class AppKernel
         $this->c = $c;
     }
 
-    /** @var list<string> */
-    private const AUTO_SYNC_PATHS = [
-        '/', '/index.php', '/performance', '/performance.php', '/departments', '/departments.php',
-        '/workspace', '/workspace.php', '/department', '/department.php', '/contacts', '/contacts.php',
-        '/campaigns', '/campaigns.php', '/calls', '/calls.php', '/interviews', '/interviews.php',
-    ];
-
     public function handle(Request $req): Response
     {
         $nonce = SecurityHeaders::generateNonce();
@@ -43,19 +36,6 @@ final class AppKernel
         $isLogout = in_array($req->path(), ['/logout', '/logout.php'], true) && $req->isPost();
 
         try {
-            if (
-                $req->method() === 'GET'
-                && in_array($req->path(), self::AUTO_SYNC_PATHS, true)
-                && $req->query('ajax') !== '1'
-                && $req->query('export') === ''
-                && $this->c->appConfig->get('env') !== 'testing'
-                && $this->c->auth->user() !== null
-            ) {
-                $syncState = $this->c->syncService->syncIfDue(60, $this->c->rootPath . '/storage/vozon_sync.stamp');
-                if ($syncState['error'] !== '' && empty($_SESSION['flash_err'])) {
-                    $_SESSION['flash_err'] = 'Vozon Sync Error: ' . $syncState['error'] . ' Set valid VOZON_API_KEY in backend .env or ~/.leadops/vozon-api-key.txt.';
-                }
-            }
             $router = $this->buildRouter();
             $response = $router->dispatch($req);
         } catch (\Throwable $e) {
@@ -128,6 +108,10 @@ final class AppKernel
         $r->get('/department.php', [$deptCtrl, 'show'], $auth('leads.view'));
         $r->post('/department/stage', [$deptCtrl, 'updateStage'], $auth('leads.edit'));
         $r->post('/department/move', [$deptCtrl, 'moveDepartment'], $auth('leads.transfer'));
+        $r->post('/department/call-batch', [$deptCtrl, 'callBatch'], $auth('campaigns.launch'));
+        $r->post('/department/csv-import', [$deptCtrl, 'csvImport'], $auth('leads.import'));
+        $r->post('/department/send-to-interview', [$deptCtrl, 'sendToInterview'], $auth('leads.edit'));
+        $r->post('/department/bind-agent', [$deptCtrl, 'bindAgent'], $auth('campaigns.manage'));
         $r->get('/department-settings', [$deptCtrl, 'settings'], $auth('departments.configure'));
         $r->get('/department_settings.php', [$deptCtrl, 'settings'], $auth('departments.configure'));
         $r->post('/department-settings', [$deptCtrl, 'saveSettings'], $auth('departments.configure'));
@@ -150,6 +134,7 @@ final class AppKernel
         // Campaigns
         $r->get('/campaigns', [$campCtrl, 'index'], $auth('campaigns.view'));
         $r->get('/campaigns.php', [$campCtrl, 'index'], $auth('campaigns.view'));
+        $r->get('/campaigns/contacts', [$campCtrl, 'contactsForSource'], $auth('campaigns.manage'));
         $r->post('/campaigns/create', [$campCtrl, 'create'], $auth('campaigns.manage'));
         $r->post('/campaigns/launch', [$campCtrl, 'launch'], $auth('campaigns.launch'));
         $r->post('/campaigns/toggle', [$campCtrl, 'toggle'], $auth('campaigns.manage'));

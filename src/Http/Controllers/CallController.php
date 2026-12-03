@@ -163,6 +163,10 @@ final class CallController
         } elseif ($groupKey !== '') {
             $qs['group'] = $groupKey;
         }
+        $returnTo = trim($req->postString('return_to'));
+        if ($returnTo !== '' && str_starts_with($returnTo, '/') && !str_starts_with($returnTo, '//')) {
+            return Response::redirect($returnTo);
+        }
         return Response::redirect('/calls' . ($qs !== [] ? '?' . http_build_query($qs) : ''));
     }
 
@@ -174,11 +178,19 @@ final class CallController
         if ($lead === null) {
             return Response::json(['success' => false, 'error' => 'Lead not found.'], 404);
         }
-        if ($user === null || !RbacPolicy::canAccessDepartment($user, (int) $lead['department_id'])) {
+        $callingDept = null;
+        $callingDeptName = trim($req->postString('department'));
+        if ($callingDeptName !== '') {
+            $callingDept = $this->c->deptRepo->findByName($callingDeptName);
+            if ($callingDept === null || $user === null || !RbacPolicy::canAccessDepartment($user, (int) $callingDept['id'])
+                || $this->c->leadRepo->findByIdsForDepartmentCall([$leadId], (int) $callingDept['id'], (string) $callingDept['name']) === []) {
+                return Response::json(['success' => false, 'error' => 'Forbidden for this department.'], 403);
+            }
+        } elseif ($user === null || !RbacPolicy::canAccessDepartment($user, (int) $lead['department_id'])) {
             return Response::json(['success' => false, 'error' => 'Forbidden for this department.'], 403);
         }
 
-        $res = $this->c->dispatchService->triggerManualCall($leadId, (int) $user['id'], (string) $user['username'], $req->ip());
+        $res = $this->c->dispatchService->triggerManualCall($leadId, (int) $user['id'], (string) $user['username'], $req->ip(), $callingDept);
         $code = (int) ($res['http_code'] ?? 200);
         if (!empty($res['local_call_id'])) {
             $res['audio_proxy_url'] = '/calls/' . (int) $res['local_call_id'] . '/audio';
@@ -189,12 +201,16 @@ final class CallController
     public function syncNow(Request $req): Response
     {
         $user = $this->c->auth->user();
-        $returnTo = $req->postString('return_to', '/calls');
-        if (!in_array($returnTo, ['/calls', '/settings', '/contacts'], true)) {
+        $returnTo = trim($req->postString('return_to', '/calls'));
+        if ($returnTo === '' || !str_starts_with($returnTo, '/') || str_starts_with($returnTo, '//')) {
             $returnTo = '/calls';
         }
         $full = $req->postString('full', '0') === '1';
-        $res = $this->c->syncService->syncIncremental($full);
+        $quick = $req->postString('quick', '0') === '1';
+        $hasCalls = (int) $this->c->db->pdo()->query('SELECT COUNT(*) FROM `calls` WHERE `deleted_at` IS NULL')->fetchColumn() > 0;
+        $res = ($full || !$hasCalls)
+            ? $this->c->syncService->syncIncremental($full, 25, 20)
+            : ($quick ? $this->c->syncService->syncQuickRecent(50, 3, 5) : $this->c->syncService->syncQuickRecent(100, 15, 10));
         if ($req->wantsJson()) {
             return Response::json($res, !empty($res['success']) ? 200 : 503);
         }

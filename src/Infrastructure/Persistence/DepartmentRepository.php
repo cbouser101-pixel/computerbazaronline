@@ -62,10 +62,18 @@ final class DepartmentRepository
 
     public function updateSettings(int $id, string $start, string $end, string $agentId, bool $autoCallEnabled): void
     {
+        $now = Clock::utcNow();
         $stmt = $this->pdo->prepare(
             'UPDATE `departments` SET `calling_start` = ?, `calling_end` = ?, `vozon_agent_id` = ?, `auto_call_enabled` = ?, `updated_at` = ? WHERE `id` = ?'
         );
-        $stmt->execute([$start, $end, trim($agentId), $autoCallEnabled ? 1 : 0, Clock::utcNow(), $id]);
+        $stmt->execute([$start, $end, trim($agentId), $autoCallEnabled ? 1 : 0, $now, $id]);
+
+        // Campaign windows are initially copied from the department, so current campaigns must follow later changes.
+        $campaigns = $this->pdo->prepare(
+            "UPDATE `campaigns` SET `window_start` = ?, `window_end` = ?, `updated_at` = ?
+             WHERE `department_id` = ? AND `status` IN ('draft', 'scheduled', 'active', 'paused')"
+        );
+        $campaigns->execute([$start, $end, $now, $id]);
     }
 
     public function seedDefaults(string $defaultHrAgentId = ''): void

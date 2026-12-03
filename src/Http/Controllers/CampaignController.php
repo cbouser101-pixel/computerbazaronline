@@ -76,19 +76,6 @@ final class CampaignController
             unset($_SESSION['auto_launch_campaign_id']);
         }
 
-        // Available real leads per channel for wizard preview
-        $leadsBySource = [];
-        foreach (SourceCatalog::CANONICAL_SOURCES as $src) {
-            $dir = $this->c->leadRepo->searchDirectory(['department_id' => (int) ($deptId ?? 0), 'source' => $src], 1, 200);
-            $leadsBySource[$src] = array_map(static fn (array $r): array => [
-                'id' => (int) $r['id'],
-                'name' => (string) $r['name'],
-                'phone' => (string) $r['phone_e164'],
-                'email' => (string) $r['email'],
-                'department' => (string) $r['department_name'],
-            ], $dir['rows']);
-        }
-
         return Response::html($this->c->view->render('campaigns/index', [
             'pageTitle' => $selectedDept ? ($selectedDept['name'] . ' Voice Campaigns') : 'Executive Voice Campaigns',
             'activeNav' => $selectedDept ? 'dept:' . $selectedDept['slug'] : 'campaigns',
@@ -97,7 +84,6 @@ final class CampaignController
             'campaigns' => $filtered,
             'statusFilter' => $statusFilter,
             'search' => $search,
-            'leadsBySource' => $leadsBySource,
             'prefilledContacts' => $prefilledContacts,
             'autoOpenWizard' => $autoOpenWizard,
             'autoLaunchCampaign' => $autoLaunchCampaign,
@@ -198,8 +184,18 @@ final class CampaignController
             return Response::redirect('/campaigns' . '?department=' . rawurlencode($deptName));
         }
 
-        $rawIds = json_decode($req->postString('contact_ids_json', '[]'), true);
-        $leadIds = is_array($rawIds) ? array_map('intval', $rawIds) : [];
+        if ($sourceSelection === 'directory') {
+            $rawIds = json_decode($req->postString('contact_ids_json', '[]'), true);
+            $leadIds = is_array($rawIds) ? array_map('intval', $rawIds) : [];
+        } elseif (in_array($campaignInput['source_channel'], SourceCatalog::CANONICAL_SOURCES, true)) {
+            $leadIds = $this->c->leadRepo->findIdsForFilter([
+                'department_id' => (int) $dept['id'],
+                'source' => $campaignInput['source_channel'],
+            ], 500);
+        } else {
+            $_SESSION['flash_err'] = 'Choose a valid lead data source or select contacts from the directory.';
+            return Response::redirect('/campaigns' . ($deptName !== '' ? '?department=' . rawurlencode($deptName) : ''));
+        }
 
         $res = $this->c->campaignService->createCampaign($campaignInput, $leadIds, (int) $user['id'], (string) $user['username'], $req->ip());
 
@@ -213,6 +209,28 @@ final class CampaignController
         }
 
         return Response::redirect('/campaigns' . ($deptName !== '' ? '?department=' . rawurlencode($deptName) : ''));
+    }
+
+    public function contactsForSource(Request $req): Response
+    {
+        $user = $this->c->auth->user();
+        $dept = $this->c->deptRepo->findByName($req->query('department'));
+        $source = $req->query('source');
+        if ($dept === null || $user === null || !RbacPolicy::canAccessDepartment($user, (int) $dept['id'])) {
+            return Response::json(['success' => false, 'error' => 'Department access denied.'], 403);
+        }
+        if (!in_array($source, SourceCatalog::CANONICAL_SOURCES, true)) {
+            return Response::json(['success' => false, 'error' => 'Choose a valid lead data source.'], 422);
+        }
+        $ids = $this->c->leadRepo->findIdsForFilter(['department_id' => (int) $dept['id'], 'source' => $source], 500);
+        $rows = $this->c->leadRepo->findByIdsInDepartment($ids, (int) $dept['id']);
+        $contacts = array_map(static fn (array $row): array => [
+            'id' => (int) $row['id'],
+            'name' => (string) $row['name'],
+            'phone_e164' => (string) $row['phone_e164'],
+            'department_name' => (string) $row['department_name'],
+        ], $rows);
+        return Response::json(['success' => true, 'contacts' => $contacts]);
     }
 
     public function launch(Request $req): Response
@@ -239,10 +257,12 @@ final class CampaignController
         $dispatch = $this->dispatchCampaignNow($cid, $scopedDept);
         if ($dispatch['sent'] > 0) {
             $_SESSION['flash_msg'] = "Campaign launched: {$dispatch['sent']} call(s) started immediately; remaining contacts are queued for background dialing within IST calling hours.";
+        } elseif (($dispatch['last_error'] ?? '') !== '') {
+            $_SESSION['flash_err'] = 'Campaign queued, but no call started: ' . $dispatch['last_error'];
         } else {
             $_SESSION['flash_msg'] = $res['message'] ?? 'Campaign launched.';
         }
-        return Response::redirect('/campaigns' . ($deptName !== '' ? '?department=' . rawurlencode($deptName) : ''));
+        return Response::redirect($this->safeRedirectTarget($req, $deptName));
     }
 
     public function toggle(Request $req): Response
@@ -265,7 +285,7 @@ final class CampaignController
         } else {
             $_SESSION['flash_err'] = $res['error'] ?? 'Unable to update campaign.';
         }
-        return Response::redirect('/campaigns' . ($deptName !== '' ? '?department=' . rawurlencode($deptName) : ''));
+        return Response::redirect($this->safeRedirectTarget($req, $deptName));
     }
 
     public function schedule(Request $req): Response
@@ -315,14 +335,23 @@ final class CampaignController
             $this->c->auditRepo->log((int) ($user['id'] ?? 0), (string) ($user['username'] ?? ''), 'campaign_deleted', 'campaign', (string) $cid, [], $req->ip());
             $_SESSION['flash_msg'] = 'Campaign deleted.';
         }
-        return Response::redirect('/campaigns' . ($deptName !== '' ? '?department=' . rawurlencode($deptName) : ''));
+        return Response::redirect($this->safeRedirectTarget($req, $deptName));
+    }
+
+    private function safeRedirectTarget(Request $req, string $deptName): string
+    {
+        $target = trim($req->postString('redirect_to'));
+        if ($target !== '' && str_starts_with($target, '/') && !str_starts_with($target, '//')) {
+            return $target;
+        }
+        return '/campaigns' . ($deptName !== '' ? '?department=' . rawurlencode($deptName) : '');
     }
 
     /**
      * Dispatch an initial bounded batch immediately so campaigns start dialing on launch/resume
      * without waiting for the next background worker cron tick.
      *
-     * @return array{sent: int, waiting: int, failed: int, reclaimed: int}
+     * @return array{sent: int, waiting: int, failed: int, reclaimed: int, last_error: string}
      */
     private function dispatchCampaignNow(int $campaignId, ?int $scopedDeptId): array
     {
@@ -336,7 +365,7 @@ final class CampaignController
                 'campaign_id' => $campaignId,
                 'error' => $e->getMessage(),
             ]);
-            return ['sent' => 0, 'waiting' => 0, 'failed' => 0, 'reclaimed' => 0];
+            return ['sent' => 0, 'waiting' => 0, 'failed' => 0, 'reclaimed' => 0, 'last_error' => 'Immediate dispatch failed; check the server log.'];
         }
     }
 

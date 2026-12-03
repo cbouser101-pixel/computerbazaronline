@@ -139,7 +139,7 @@ final class LeadController
         } else {
             $_SESSION['flash_msg'] = 'Contact saved.' . (!empty($res['auto_call_queued']) ? ' Automatic call queued for background worker.' : '');
         }
-        return Response::redirect('/contacts?department=' . rawurlencode($deptName));
+        return Response::redirect($this->safeRedirectTarget($req, '/contacts?department=' . rawurlencode($deptName)));
     }
 
     public function updateName(Request $req): Response
@@ -156,7 +156,7 @@ final class LeadController
                 $_SESSION['flash_msg'] = 'Contact name updated.';
             }
         }
-        return Response::redirect('/contacts?department=' . rawurlencode($deptName));
+        return Response::redirect($this->safeRedirectTarget($req, '/contacts?department=' . rawurlencode($deptName)));
     }
 
     public function delete(Request $req): Response
@@ -170,7 +170,7 @@ final class LeadController
             $this->c->auditRepo->log((int) $user['id'], (string) $user['username'], 'lead_deleted', 'lead', (string) $leadId, [], $req->ip());
             $_SESSION['flash_msg'] = "Contact #{$leadId} archived.";
         }
-        return Response::redirect('/contacts?department=' . rawurlencode($deptName));
+        return Response::redirect($this->safeRedirectTarget($req, '/contacts?department=' . rawurlencode($deptName)));
     }
 
     public function queueFollowups(Request $req): Response
@@ -185,7 +185,7 @@ final class LeadController
         $count = $this->c->leadRepo->queueTwoDayFollowUps((int) $dept['id'], false);
         $this->c->auditRepo->log((int) $user['id'], (string) $user['username'], 'followups_queued', 'department', (string) $dept['id'], ['count' => $count], $req->ip());
         $_SESSION['flash_msg'] = "Scheduled 2-day follow-up review for {$count} Not Interested contact(s).";
-        return Response::redirect('/contacts?department=' . rawurlencode($deptName));
+        return Response::redirect($this->safeRedirectTarget($req, '/contacts?department=' . rawurlencode($deptName)));
     }
 
     public function toggleDnc(Request $req): Response
@@ -200,7 +200,16 @@ final class LeadController
             $this->c->auditRepo->log((int) $user['id'], (string) $user['username'], 'lead_dnc_toggled', 'lead', (string) $leadId, ['do_not_call' => $nextDnc], $req->ip());
             $_SESSION['flash_msg'] = $nextDnc ? 'Contact marked Do Not Call.' : 'Do Not Call flag removed.';
         }
-        return Response::redirect('/contacts?department=' . rawurlencode($deptName));
+        return Response::redirect($this->safeRedirectTarget($req, '/contacts?department=' . rawurlencode($deptName)));
+    }
+
+    private function safeRedirectTarget(Request $req, string $fallback): string
+    {
+        $target = trim($req->postString('redirect_to'));
+        if ($target !== '' && str_starts_with($target, '/') && !str_starts_with($target, '//')) {
+            return $target;
+        }
+        return $fallback;
     }
 
     public function campaignPrefill(Request $req): Response

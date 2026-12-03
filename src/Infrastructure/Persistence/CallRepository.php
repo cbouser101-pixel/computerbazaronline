@@ -52,7 +52,7 @@ final class CallRepository
             $stmt = $this->pdo->prepare(
                 'UPDATE `calls` SET `lead_id` = COALESCE(?, `lead_id`), `department_id` = COALESCE(?, `department_id`), `campaign_id` = COALESCE(?, `campaign_id`),
                  `agent_id` = ?, `agent_name` = ?, `from_number` = ?, `to_number` = ?, `direction` = ?, `status` = ?, `duration_sec` = ?,
-                 `recording_url` = ?, `transcription` = ?, `analysis_json` = ?, `started_at` = ?, `updated_at` = ?
+                 `recording_url` = COALESCE(?, `recording_url`), `transcription` = COALESCE(?, `transcription`), `analysis_json` = ?, `started_at` = ?, `updated_at` = ?
                  WHERE `id` = ?'
             );
             $stmt->execute([
@@ -196,6 +196,211 @@ final class CallRepository
         }
         $stmt->execute($params);
         return $stmt->rowCount() > 0;
+    }
+
+    /**
+     * @param array<string, mixed> $filters
+     * @return list<array<string, mixed>>
+     */
+    public function recentWithLeads(?int $departmentId = null, int $limit = 20, array $filters = [], int $offset = 0): array
+    {
+        $clauses = ['c.deleted_at IS NULL'];
+        $params = [];
+        if ($departmentId !== null && $departmentId > 0) {
+            $clauses[] = 'c.department_id = ?';
+            $params[] = $departmentId;
+        }
+        if (!empty($filters['agent_id'])) {
+            $clauses[] = 'c.agent_id = ?';
+            $params[] = (string) $filters['agent_id'];
+        }
+        $source = trim((string) ($filters['source'] ?? ''));
+        if ($source !== '') {
+            $clauses[] = 'l.source = ?';
+            $params[] = $source;
+        }
+        $stage = trim((string) ($filters['stage'] ?? ''));
+        if ($stage !== '') {
+            $clauses[] = '(l.department_stage = ? OR l.call_status = ?)';
+            $params[] = $stage;
+            $params[] = $stage;
+        }
+        $q = trim((string) ($filters['q'] ?? ($filters['search'] ?? '')));
+        if ($q !== '') {
+            $term = '%' . $q . '%';
+            $clauses[] = '(c.provider_call_id LIKE ? OR c.from_number LIKE ? OR c.to_number LIKE ? OR c.agent_name LIKE ? OR l.name LIKE ? OR l.city LIKE ? OR c.transcription LIKE ?)';
+            array_push($params, $term, $term, $term, $term, $term, $term, $term);
+        }
+        $datePreset = trim((string) ($filters['date_preset'] ?? ''));
+        if ($datePreset === 'today') {
+            [$s, $e] = Clock::istDayRangeUtc();
+            $clauses[] = 'c.started_at BETWEEN ? AND ?';
+            $params[] = $s;
+            $params[] = $e;
+        } elseif ($datePreset === 'yesterday') {
+            $yest = (new \DateTimeImmutable('-1 day', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            [$s, $e] = Clock::istDayRangeUtc($yest);
+            $clauses[] = 'c.started_at BETWEEN ? AND ?';
+            $params[] = $s;
+            $params[] = $e;
+        } elseif (in_array($datePreset, ['7d', '30d'], true)) {
+            $today = new \DateTimeImmutable('today', new \DateTimeZone('Asia/Kolkata'));
+            $days = $datePreset === '7d' ? 6 : 29;
+            [$s] = Clock::istDayRangeUtc($today->modify('-' . $days . ' days')->format('Y-m-d'));
+            [, $e] = Clock::istDayRangeUtc($today->format('Y-m-d'));
+            $clauses[] = 'c.started_at BETWEEN ? AND ?';
+            array_push($params, $s, $e);
+        }
+        $dateFrom = trim((string) ($filters['date_from'] ?? ($filters['start_date'] ?? '')));
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom)) {
+            [$s] = Clock::istDayRangeUtc($dateFrom);
+            $clauses[] = 'c.started_at >= ?';
+            $params[] = $s;
+        }
+        $dateTo = trim((string) ($filters['date_to'] ?? ($filters['end_date'] ?? '')));
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) {
+            [, $e] = Clock::istDayRangeUtc($dateTo);
+            $clauses[] = 'c.started_at <= ?';
+            $params[] = $e;
+        }
+
+        $whereSql = 'WHERE ' . implode(' AND ', $clauses);
+        $orderBy = match ((string) ($filters['sort'] ?? 'latest_call')) {
+            'id_desc' => 'c.id DESC',
+            'id_asc' => 'c.id ASC',
+            'name_asc' => 'l.name ASC, c.started_at DESC, c.id DESC',
+            'duration_desc' => 'c.duration_sec DESC, c.started_at DESC, c.id DESC',
+            default => 'c.started_at DESC, c.id DESC',
+        };
+        $sql = "SELECT c.*, d.name AS department_name,
+                       l.name AS lead_name, l.source AS lead_source, l.call_status AS lead_call_status, l.city AS lead_city,
+                       l.department_id AS lead_department_id, l.do_not_call AS lead_do_not_call,
+                       EXISTS (SELECT 1 FROM `interviews` i WHERE i.lead_id = l.id) AS lead_has_interview
+                FROM `calls` c
+                LEFT JOIN `departments` d ON d.id = c.department_id
+                LEFT JOIN `leads` l ON l.id = c.lead_id AND l.deleted_at IS NULL
+                $whereSql
+                ORDER BY $orderBy LIMIT ? OFFSET ?";
+
+        $stmt = $this->pdo->prepare($sql);
+        $idx = 1;
+        foreach ($params as $p) {
+            $stmt->bindValue($idx++, $p);
+        }
+        $stmt->bindValue($idx++, max(1, $limit), PDO::PARAM_INT);
+        $stmt->bindValue($idx, max(0, $offset), PDO::PARAM_INT);
+        $stmt->execute();
+        return $stmt->fetchAll();
+    }
+
+    /**
+     * Count the same filtered call log rows returned by recentWithLeads().
+     * @param array<string, mixed> $filters
+     */
+    public function countRecentWithLeads(?int $departmentId = null, array $filters = []): int
+    {
+        $clauses = ['c.deleted_at IS NULL'];
+        $params = [];
+        if ($departmentId !== null && $departmentId > 0) {
+            $clauses[] = 'c.department_id = ?';
+            $params[] = $departmentId;
+        }
+        if (!empty($filters['agent_id'])) {
+            $clauses[] = 'c.agent_id = ?';
+            $params[] = (string) $filters['agent_id'];
+        }
+        $source = trim((string) ($filters['source'] ?? ''));
+        if ($source !== '') {
+            $clauses[] = 'l.source = ?';
+            $params[] = $source;
+        }
+        $stage = trim((string) ($filters['stage'] ?? ''));
+        if ($stage !== '') {
+            $clauses[] = '(l.department_stage = ? OR l.call_status = ?)';
+            $params[] = $stage;
+            $params[] = $stage;
+        }
+        $q = trim((string) ($filters['q'] ?? ($filters['search'] ?? '')));
+        if ($q !== '') {
+            $term = '%' . $q . '%';
+            $clauses[] = '(c.provider_call_id LIKE ? OR c.from_number LIKE ? OR c.to_number LIKE ? OR c.agent_name LIKE ? OR l.name LIKE ? OR l.city LIKE ? OR c.transcription LIKE ?)';
+            array_push($params, $term, $term, $term, $term, $term, $term, $term);
+        }
+        $datePreset = trim((string) ($filters['date_preset'] ?? ''));
+        if ($datePreset === 'today') {
+            [$s, $e] = Clock::istDayRangeUtc();
+            $clauses[] = 'c.started_at BETWEEN ? AND ?';
+            array_push($params, $s, $e);
+        } elseif ($datePreset === 'yesterday') {
+            $yest = (new \DateTimeImmutable('-1 day', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            [$s, $e] = Clock::istDayRangeUtc($yest);
+            $clauses[] = 'c.started_at BETWEEN ? AND ?';
+            array_push($params, $s, $e);
+        } elseif (in_array($datePreset, ['7d', '30d'], true)) {
+            $today = new \DateTimeImmutable('today', new \DateTimeZone('Asia/Kolkata'));
+            $days = $datePreset === '7d' ? 6 : 29;
+            [$s] = Clock::istDayRangeUtc($today->modify('-' . $days . ' days')->format('Y-m-d'));
+            [, $e] = Clock::istDayRangeUtc($today->format('Y-m-d'));
+            $clauses[] = 'c.started_at BETWEEN ? AND ?';
+            array_push($params, $s, $e);
+        }
+        $dateFrom = trim((string) ($filters['date_from'] ?? ($filters['start_date'] ?? '')));
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom)) {
+            [$s] = Clock::istDayRangeUtc($dateFrom);
+            $clauses[] = 'c.started_at >= ?';
+            $params[] = $s;
+        }
+        $dateTo = trim((string) ($filters['date_to'] ?? ($filters['end_date'] ?? '')));
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) {
+            [, $e] = Clock::istDayRangeUtc($dateTo);
+            $clauses[] = 'c.started_at <= ?';
+            $params[] = $e;
+        }
+        $stmt = $this->pdo->prepare(
+            'SELECT COUNT(*) FROM `calls` c LEFT JOIN `leads` l ON l.id = c.lead_id AND l.deleted_at IS NULL WHERE ' . implode(' AND ', $clauses)
+        );
+        $stmt->execute($params);
+        return (int) $stmt->fetchColumn();
+    }
+
+    public function countForDepartment(int $departmentId, string $agentId = ''): int
+    {
+        $sql = 'SELECT COUNT(*) FROM `calls` WHERE `deleted_at` IS NULL AND `department_id` = ?';
+        $params = [$departmentId];
+        if (trim($agentId) !== '') {
+            $sql .= ' AND `agent_id` = ?';
+            $params[] = trim($agentId);
+        }
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        return (int) $stmt->fetchColumn();
+    }
+
+    /** @param list<int> $leadIds
+     *  @return array<int, list<array<string, mixed>>>
+     */
+    public function historyForLeads(array $leadIds, int $departmentId, string $agentId = ''): array
+    {
+        $ids = array_values(array_unique(array_filter(array_map('intval', $leadIds), static fn (int $id): bool => $id > 0)));
+        if ($ids === []) {
+            return [];
+        }
+        $placeholders = implode(',', array_fill(0, count($ids), '?'));
+        $sql = "SELECT c.* FROM `calls` c WHERE c.deleted_at IS NULL AND c.department_id = ?
+             AND c.lead_id IN ($placeholders)";
+        $params = array_merge([$departmentId], $ids);
+        if (trim($agentId) !== '') {
+            $sql .= ' AND c.agent_id = ?';
+            $params[] = trim($agentId);
+        }
+        $sql .= ' ORDER BY c.started_at DESC, c.id DESC';
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        $grouped = [];
+        foreach ($stmt->fetchAll() as $call) {
+            $grouped[(int) $call['lead_id']][] = $call;
+        }
+        return $grouped;
     }
 
     /**

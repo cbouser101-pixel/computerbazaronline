@@ -3,10 +3,12 @@ declare(strict_types=1);
 
 namespace LeadOps\Http\Controllers;
 
+use LeadOps\Core\Clock;
 use LeadOps\Core\Container;
 use LeadOps\Core\Request;
 use LeadOps\Core\Response;
 use LeadOps\Domain\Department\StageCatalog;
+use LeadOps\Domain\Lead\SourceCatalog;
 use LeadOps\Security\RbacPolicy;
 
 final class DepartmentController
@@ -42,29 +44,192 @@ final class DepartmentController
         }
 
         $deptId = (int) $dept['id'];
-        $allowedStages = StageCatalog::stagesFor((string) $dept['name']);
+        $deptName = (string) $dept['name'];
+        $sourceFilter = trim($req->query('source'));
+        if ($sourceFilter !== '') {
+            $sourceFilter = SourceCatalog::normalize($sourceFilter);
+        }
+        $datePreset = $req->query('date_preset');
+        if (!in_array($datePreset, ['today', 'yesterday', '7d', '30d'], true)) {
+            $datePreset = '';
+        }
+        $dateFrom = trim($req->query('date_from'));
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom)) {
+            $dateFrom = '';
+        }
+        $dateTo = trim($req->query('date_to'));
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) {
+            $dateTo = '';
+        }
+        $sort = $req->query('sort', 'latest_call');
+        if (!in_array($sort, ['latest_call', 'id_desc', 'id_asc', 'name_asc', 'duration_desc'], true)) {
+            $sort = 'latest_call';
+        }
+        $calMonth = trim($req->query('cal_month'));
+        if (!preg_match('/^\d{4}-\d{2}$/', $calMonth)) {
+            $calMonth = substr($dateFrom !== '' ? $dateFrom : Clock::istTodayDate(), 0, 7);
+        }
+        $showCalendar = $req->query('cal') === '1';
+        $q = $req->query('q');
+
+        $vozonAgents = $this->c->vozon->isConfigured() ? ($this->c->vozon->listAgents()['agents'] ?? []) : [];
+
+        // Unified HR Interview Workspace
+        if ($deptName === 'HR Interview') {
+            $ivStage = $req->query('stage');
+            if ($ivStage !== '' && !in_array($ivStage, StageCatalog::INTERVIEW_STAGES, true)) {
+                $ivStage = '';
+            }
+            $scheduledDate = trim($req->query('scheduled_date', $dateFrom));
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $scheduledDate)) {
+                $scheduledDate = '';
+            }
+            $showInterviewCalendar = $showCalendar || $scheduledDate !== '';
+            $counts = $this->c->interviewRepo->summaryCounts();
+            $interviews = $this->c->interviewRepo->listFiltered($ivStage, 200, $sourceFilter, $q, $scheduledDate);
+            $campaigns = $this->c->campaignRepo->listAll($deptId, 'all', '');
+            $calendarDays = $showInterviewCalendar ? $this->c->interviewRepo->dailyCountsForMonth($calMonth) : [];
+            $recentCalls = $this->c->callRepo->recentWithLeads($deptId, 15);
+
+            return Response::html($this->c->view->render('departments/hr_interview', [
+                'pageTitle' => 'HR Interview Pipeline',
+                'activeNav' => 'dept:' . $dept['slug'],
+                'dept' => $dept,
+                'stageFilter' => $ivStage,
+                'sourceFilter' => $sourceFilter,
+                'scheduledDate' => $scheduledDate,
+                'calMonth' => $calMonth,
+                'calendarDays' => $calendarDays,
+                'showCalendar' => $showInterviewCalendar,
+                'search' => $q,
+                'counts' => $counts,
+                'interviews' => $interviews,
+                'recentCalls' => $recentCalls,
+                'vozonAgents' => $vozonAgents,
+                'stages' => StageCatalog::INTERVIEW_STAGES,
+                'sources' => SourceCatalog::CANONICAL_SOURCES,
+                'campaigns' => $campaigns,
+                'stats' => $this->c->leadRepo->departmentStats($deptId),
+                'user' => $user,
+                'departments' => $this->c->deptRepo->allEnabledWithCounts(),
+                'cspNonce' => $this->c->cspNonce,
+            ]));
+        }
+
+        $allowedStages = StageCatalog::stagesFor($deptName);
         $stageFilter = $req->query('stage', $req->query('status'));
         if ($stageFilter !== '' && !in_array($stageFilter, $allowedStages, true)) {
             $stageFilter = '';
         }
-        $q = $req->query('q');
 
-        $dir = $this->c->leadRepo->searchDirectory([
+        $hrInterviewDept = $deptName === 'HR Calling' ? $this->c->deptRepo->findByName('HR Interview') : null;
+        $hrInterviewDeptId = $hrInterviewDept ? (int) $hrInterviewDept['id'] : null;
+
+        $filters = [
             'department_id' => $deptId,
             'stage' => $stageFilter,
+            'source' => $sourceFilter,
+            'date_preset' => $datePreset,
+            'date_from' => $dateFrom,
+            'date_to' => $dateTo,
+            'sort' => $sort,
             'q' => $q,
-        ], 1, 200);
+        ];
+
+        // Keep HR Calling -> Interview Interested connected with candidates auto-routed to HR Interview
+        if ($deptName === 'HR Calling' && $stageFilter === 'Interview Interested' && $hrInterviewDeptId !== null) {
+            unset($filters['department_id'], $filters['stage']);
+            $filters['department_ids'] = [$deptId, $hrInterviewDeptId];
+            $filters['interest'] = 'interested';
+        }
+
+        $view = $req->query('view');
+        // HR Calling is a single call log workspace with selection on each call card.
+        $showRecentCalls = $deptName === 'HR Calling' || $view === 'calls';
+        $dir = $showRecentCalls
+            ? ['rows' => [], 'total' => 0]
+            : $this->c->leadRepo->searchDirectory($filters, 1, 200);
+        $leadIds = array_map(static fn (array $r): int => (int) $r['id'], $dir['rows']);
+        $callHistory = $showRecentCalls ? [] : $this->c->callRepo->historyForLeads($leadIds, $deptId);
+        $interviewMap = $deptName === 'HR Calling' && !$showRecentCalls ? $this->c->leadRepo->interviewMapForLeads($leadIds) : [];
+
+        $stats = $this->c->leadRepo->departmentStats($deptId);
+        $stageCounts = $this->c->leadRepo->stageCounts($deptId);
+        if ($deptName === 'HR Calling') {
+            $hrInterestedTotal = $this->c->leadRepo->countHrInterested($deptId, $hrInterviewDeptId);
+            $stats['interested'] = $hrInterestedTotal;
+            $stageCounts['Interview Interested'] = $hrInterestedTotal;
+        }
+
+        if ($showRecentCalls) {
+            $callableCount = $this->c->leadRepo->countForFilter($filters, true);
+        } else {
+            $callableCount = 0;
+            foreach ($dir['rows'] as $row) {
+                if ((int) ($row['do_not_call'] ?? 0) === 0) {
+                    $callableCount++;
+                }
+            }
+        }
+
+        $campaigns = $this->c->campaignRepo->listAll($deptId, 'all', '');
+        $activeCallAgentId = $deptName === 'HR Calling' ? trim((string) ($dept['vozon_agent_id'] ?? '')) : '';
+        $callLogFilters = $showRecentCalls ? [
+            'q' => $q,
+            'source' => $sourceFilter,
+            'stage' => $stageFilter,
+            'date_preset' => $datePreset,
+            'date_from' => $dateFrom,
+            'date_to' => $dateTo,
+            'sort' => $sort,
+        ] : [];
+        if ($activeCallAgentId !== '') {
+            $callLogFilters['agent_id'] = $activeCallAgentId;
+        }
+        $callPageSize = 50;
+        $callPage = max(1, min(10000, (int) $req->query('call_page', '1')));
+        $totalCallsCount = $this->c->callRepo->countRecentWithLeads($deptId, $callLogFilters);
+        $callPageCount = max(1, (int) ceil($totalCallsCount / $callPageSize));
+        $callPage = min($callPage, $callPageCount);
+        $recentCalls = $this->c->callRepo->recentWithLeads(
+            $deptId,
+            $showRecentCalls ? $callPageSize : 100,
+            $callLogFilters,
+            $showRecentCalls ? (($callPage - 1) * $callPageSize) : 0
+        );
+        $calendarDays = ($showCalendar || $dateFrom !== '') ? $this->c->leadRepo->dailyCountsForMonth($deptId, $calMonth) : [];
 
         return Response::html($this->c->view->render('departments/show', [
-            'pageTitle' => $dept['name'] . ' Workspace',
+            'pageTitle' => $deptName . ' Lead Analyzer',
             'activeNav' => 'dept:' . $dept['slug'],
             'dept' => $dept,
             'allowedStages' => $allowedStages,
             'stageFilter' => $stageFilter,
+            'sourceFilter' => $sourceFilter,
+            'datePreset' => $datePreset,
+            'dateFrom' => $dateFrom,
+            'dateTo' => $dateTo,
+            'sort' => $sort,
+            'calMonth' => $calMonth,
+            'calendarDays' => $calendarDays,
+            'showCalendar' => $showCalendar || $dateFrom !== '',
             'search' => $q,
-            'stats' => $this->c->leadRepo->departmentStats($deptId),
-            'stageCounts' => $this->c->leadRepo->stageCounts($deptId),
+            'stats' => $stats,
+            'stageCounts' => $stageCounts,
             'leads' => $dir['rows'],
+            'callHistory' => $callHistory,
+            'totalMatching' => (int) $dir['total'],
+            'callableCount' => $callableCount,
+            'interviewMap' => $interviewMap,
+            'campaigns' => $campaigns,
+            'totalCallsCount' => $totalCallsCount,
+            'callPage' => $callPage,
+            'callPageCount' => $callPageCount,
+            'callPageSize' => $callPageSize,
+            'recentCalls' => $recentCalls,
+            'showRecentCalls' => $showRecentCalls,
+            'vozonAgents' => $vozonAgents,
+            'sources' => SourceCatalog::CANONICAL_SOURCES,
             'allDepartments' => $this->c->deptRepo->allEnabledWithCounts(),
             'user' => $user,
             'departments' => $this->c->deptRepo->allEnabledWithCounts(),
@@ -72,17 +237,303 @@ final class DepartmentController
         ]));
     }
 
+    public function bindAgent(Request $req): Response
+    {
+        $user = $this->c->auth->user();
+        $deptName = $req->postString('department', 'HR Calling');
+        $dept = $this->c->deptRepo->findByName($deptName);
+        if ($dept === null || $user === null || !RbacPolicy::canAccessDepartment($user, (int) $dept['id'])) {
+            $_SESSION['flash_err'] = 'Department access denied.';
+            return Response::redirect('/');
+        }
+        if (!RbacPolicy::can($user, 'departments.configure') && !RbacPolicy::can($user, 'campaigns.manage')) {
+            $_SESSION['flash_err'] = 'Insufficient permissions to bind Vozon agent.';
+            return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode($deptName)));
+        }
+
+        $agentId = trim($req->postString('vozon_agent_id'));
+        $this->c->deptRepo->updateSettings(
+            (int) $dept['id'],
+            (string) $dept['calling_start'],
+            (string) $dept['calling_end'],
+            $agentId,
+            (int) $dept['auto_call_enabled'] === 1
+        );
+        $this->c->auditRepo->log((int) $user['id'], (string) $user['username'], 'department_agent_bound', 'department', (string) $dept['id'], ['department' => $deptName, 'agent_id' => $agentId], $req->ip());
+        $_SESSION['flash_msg'] = $agentId !== ''
+            ? "Connected Vozon agent ({$agentId}) to {$deptName}."
+            : "Cleared default Vozon agent for {$deptName}.";
+
+        return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode($deptName)));
+    }
+
+    public function callBatch(Request $req): Response
+    {
+        $user = $this->c->auth->user();
+        $deptName = $req->postString('department', 'HR Calling');
+        $dept = $this->c->deptRepo->findByName($deptName);
+        if ($dept === null || $user === null || !RbacPolicy::canAccessDepartment($user, (int) $dept['id'])) {
+            $_SESSION['flash_err'] = 'Valid department access is required.';
+            return Response::redirect('/');
+        }
+
+        $deptId = (int) $dept['id'];
+        $rawIds = json_decode($req->postString('selected_ids', '[]'), true);
+        $leadIds = is_array($rawIds) ? array_values(array_filter(array_map('intval', $rawIds), static fn (int $x): bool => $x > 0)) : [];
+
+        // If user did not manually tick checkboxes, select the matching non-DNC contacts.
+        if ($leadIds === []) {
+            $stage = $req->postString('filter_stage');
+            $source = $req->postString('filter_source');
+            $datePreset = $req->postString('filter_date_preset');
+            $q = $req->postString('filter_q');
+            if ($deptName === 'HR Interview') {
+                $interviews = $this->c->interviewRepo->listFiltered(
+                    $stage,
+                    500,
+                    $source,
+                    $q,
+                    $req->postString('filter_scheduled_date')
+                );
+                $leadIds = array_values(array_map('intval', array_column(
+                    array_filter($interviews, static fn (array $row): bool => (int) ($row['do_not_call'] ?? 0) === 0),
+                    'lead_id'
+                )));
+            } else {
+                $filters = [
+                    'department_id' => $deptId,
+                    'stage' => $stage,
+                    'source' => $source,
+                    'date_preset' => $datePreset,
+                    'q' => $q,
+                ];
+                if ($deptName === 'HR Calling' && $stage === 'Interview Interested') {
+                    $hrIv = $this->c->deptRepo->findByName('HR Interview');
+                    if ($hrIv !== null) {
+                        unset($filters['department_id'], $filters['stage']);
+                        $filters['department_ids'] = [$deptId, (int) $hrIv['id']];
+                        $filters['interest'] = 'interested';
+                    }
+                }
+                $leadIds = $this->c->leadRepo->findIdsForFilter($filters, 500);
+            }
+        }
+
+        if ($leadIds === []) {
+            $_SESSION['flash_err'] = 'No eligible (non-DNC) contacts found to call for the current selection.';
+            return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode($deptName)));
+        }
+
+        $requestedIds = array_values(array_unique($leadIds));
+        $verifiedLeads = $this->c->leadRepo->findByIdsForDepartmentCall($requestedIds, $deptId, $deptName);
+        if (count($verifiedLeads) !== count($requestedIds)) {
+            $_SESSION['flash_err'] = sprintf(
+                'Only %d of %d selected contacts can be called from %s. Review the selection; no calls were queued.',
+                count($verifiedLeads),
+                count($requestedIds),
+                $deptName
+            );
+            return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode($deptName)));
+        }
+        $leadIds = array_map(static fn (array $lead): int => (int) $lead['id'], $verifiedLeads);
+
+        $concurrency = max(1, min(10, (int) $req->postString('concurrency', '3')));
+        $retryAttempts = max(0, min(5, (int) $req->postString('retry_attempts', '1')));
+        $retryDelayHours = max(1, min(168, (int) $req->postString('retry_delay_hours', '24')));
+        $dailyLimit = max(1, min(5000, (int) $req->postString('daily_limit', '250')));
+        $detectVoicemail = $req->postString('detect_voicemail') === '1';
+        $campaignName = $req->postString('campaign_name');
+        if ($campaignName === '') {
+            $campaignName = $deptName . ' Call Batch · ' . Clock::formatUtcToIst(Clock::utcNow(), 'd M H:i');
+        }
+        $sourceLabel = $req->postString('filter_source') !== '' ? SourceCatalog::normalize($req->postString('filter_source')) : 'Filtered Batch';
+
+        $created = $this->c->campaignService->createCampaign([
+            'department_id' => $deptId,
+            'name' => $campaignName,
+            'target_audience' => $deptName . ' (' . count($leadIds) . ' leads)',
+            'source_channel' => $sourceLabel,
+            'daily_limit' => $dailyLimit,
+            'concurrency' => $concurrency,
+            'retry_attempts' => $retryAttempts,
+            'retry_delay_hours' => $retryDelayHours,
+            'first_message_mode' => $req->postString('first_message_mode', 'model-generated'),
+            'detect_voicemail' => $detectVoicemail,
+        ], $leadIds, (int) $user['id'], (string) $user['username'], $req->ip(), true);
+
+        if (!$created['ok']) {
+            $_SESSION['flash_err'] = $created['error'] ?? 'Could not create call batch.';
+            return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode($deptName)));
+        }
+
+        $campaignId = (int) $created['campaign_id'];
+        $agentId = trim($req->postString('launch_agent_id'));
+        $launched = $this->c->campaignService->launchCampaign(
+            $campaignId,
+            $agentId,
+            $deptId,
+            (int) $user['id'],
+            (string) $user['username'],
+            $req->ip()
+        );
+
+        if (!$launched['ok']) {
+            $_SESSION['flash_err'] = ($launched['error'] ?? 'Unable to launch calls.') . ' Batch saved as Draft in Campaigns.';
+            return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode($deptName)));
+        }
+
+        $sentNow = 0;
+        $dispatch = ['failed' => 0];
+        $dispatchError = false;
+        try {
+            $dispatch = $this->c->dispatchService->dispatchDueJobs(min($concurrency, 5), '', $campaignId);
+            $sentNow = (int) ($dispatch['sent'] ?? 0);
+        } catch (\Throwable $e) {
+            $dispatchError = true;
+            $this->c->logger->error('Department callBatch immediate dispatch failed', ['campaign_id' => $campaignId, 'error' => $e->getMessage()]);
+        }
+
+        $totalLeads = count($leadIds);
+        $startHm = substr((string) $dept['calling_start'], 0, 5);
+        $endHm = substr((string) $dept['calling_end'], 0, 5);
+        $nowHm = Clock::istTimeHm();
+        $windowOpen = $startHm <= $endHm
+            ? ($nowHm >= $startHm && $nowHm <= $endHm)
+            : ($nowHm >= $startHm || $nowHm <= $endHm);
+        if ($sentNow > 0) {
+            $_SESSION['flash_msg'] = "Calling started for {$totalLeads} contact(s): {$sentNow} call(s) dispatched immediately, remaining queued with {$concurrency}x concurrency.";
+        } elseif ($dispatchError) {
+            $_SESSION['flash_err'] = 'Call dispatch could not start. Check the server log and background worker.';
+        } elseif (!$windowOpen) {
+            $_SESSION['flash_msg'] = "Queued {$totalLeads} contact(s). {$deptName} calling hours are {$startHm}-{$endHm} IST; no call will be sent outside this window. Keep the background worker running for the next window.";
+        } elseif (($dispatch['failed'] ?? 0) > 0) {
+            $_SESSION['flash_err'] = "Call dispatch failed for {$dispatch['failed']} contact(s). " . ($dispatch['last_error'] ?? 'Check the campaign and Vozon settings.');
+        } elseif (($dispatch['last_error'] ?? '') !== '') {
+            $_SESSION['flash_err'] = "Calls remain queued: {$dispatch['last_error']}";
+        } else {
+            $_SESSION['flash_msg'] = "Queued {$totalLeads} contact(s), but no call was sent yet. Check the background worker and Vozon connection.";
+        }
+
+        return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode($deptName)));
+    }
+
+    public function csvImport(Request $req): Response
+    {
+        $user = $this->c->auth->user();
+        $deptName = $req->postString('department', 'HR Calling');
+        $dept = $this->c->deptRepo->findByName($deptName);
+        if ($dept === null || $user === null || !RbacPolicy::canAccessDepartment($user, (int) $dept['id'])) {
+            $_SESSION['flash_err'] = 'Department access denied.';
+            return Response::redirect('/');
+        }
+
+        $file = $req->file('csv_file');
+        if ($file === null) {
+            $_SESSION['flash_err'] = 'Please choose a CSV file to upload.';
+            return Response::redirect('/department?name=' . rawurlencode($deptName));
+        }
+
+        $startCalling = $req->postString('start_calling', '1') === '1';
+        $maxBytes = (int) $this->c->securityConfig->get('upload.max_bytes', 5 * 1024 * 1024);
+
+        $import = $this->c->csvImportService->importUploadedFile(
+            $file,
+            $req->postString('default_source', SourceCatalog::SOURCE_FB),
+            $deptName,
+            false,
+            $maxBytes,
+            (int) $user['id'],
+            (string) $user['username'],
+            $req->ip(),
+            true,
+            true,
+            10000
+        );
+
+        if (empty($import['success'])) {
+            $_SESSION['flash_err'] = (string) ($import['error'] ?? 'CSV import failed.');
+            return Response::redirect('/department?name=' . rawurlencode($deptName));
+        }
+
+        $leadIds = $import['lead_ids'] ?? [];
+        $summary = sprintf(
+            'CSV imported: %d new, %d updated, %d skipped.',
+            (int) ($import['imported'] ?? 0),
+            (int) ($import['deduplicated'] ?? 0),
+            (int) ($import['skipped'] ?? 0)
+        );
+
+        if ($startCalling && $leadIds !== []) {
+            $concurrency = max(1, min(10, (int) $req->postString('concurrency', '3')));
+            $retryAttempts = max(0, min(5, (int) $req->postString('retry_attempts', '1')));
+            $retryDelayHours = max(1, min(168, (int) $req->postString('retry_delay_hours', '24')));
+            $agentId = trim($req->postString('launch_agent_id'));
+            $campName = $deptName . ' CSV · ' . pathinfo((string) ($file['name'] ?? 'import'), PATHINFO_FILENAME) . ' · ' . Clock::formatUtcToIst(Clock::utcNow(), 'd M H:i');
+
+            $created = $this->c->campaignService->createCampaign([
+                'department_id' => (int) $dept['id'],
+                'name' => $campName,
+                'target_audience' => $deptName . ' CSV Import',
+                'source_channel' => SourceCatalog::normalize($req->postString('default_source', SourceCatalog::SOURCE_FB)),
+                'daily_limit' => max(250, count($leadIds)),
+                'concurrency' => $concurrency,
+                'retry_attempts' => $retryAttempts,
+                'retry_delay_hours' => $retryDelayHours,
+            ], $leadIds, (int) $user['id'], (string) $user['username'], $req->ip());
+
+            if ($created['ok']) {
+                $cid = (int) $created['campaign_id'];
+                $launched = $this->c->campaignService->launchCampaign($cid, $agentId, (int) $dept['id'], (int) $user['id'], (string) $user['username'], $req->ip());
+                if ($launched['ok']) {
+                    $sentNow = 0;
+                    try {
+                        $dispatch = $this->c->dispatchService->dispatchDueJobs(min($concurrency, 5), '', $cid);
+                        $sentNow = (int) ($dispatch['sent'] ?? 0);
+                    } catch (\Throwable $e) {
+                        $this->c->logger->error('CSV batch immediate dispatch failed', ['campaign_id' => $cid, 'error' => $e->getMessage()]);
+                    }
+                    $summary .= ' Calling started for ' . count($leadIds) . ' contacts' . ($sentNow > 0 ? " ({$sentNow} dialed immediately)." : ' (queued for worker).');
+                } else {
+                    $_SESSION['flash_err'] = $summary . ' Auto-call not launched: ' . ($launched['error'] ?? 'configure Vozon agent.');
+                    return Response::redirect('/department?name=' . rawurlencode($deptName));
+                }
+            }
+        }
+
+        $_SESSION['flash_msg'] = $summary;
+        return Response::redirect('/department?name=' . rawurlencode($deptName));
+    }
+
+    public function sendToInterview(Request $req): Response
+    {
+        $user = $this->c->auth->user();
+        $leadId = (int) $req->postString('lead_id', '0');
+        $fromDept = $this->c->deptRepo->findByName('HR Calling');
+        $toDept = $this->c->deptRepo->findByName('HR Interview');
+        if ($leadId <= 0 || $fromDept === null || $toDept === null || $user === null || !RbacPolicy::canAccessDepartment($user, (int) $fromDept['id'])) {
+            $_SESSION['flash_err'] = 'Unable to send candidate to HR Interview.';
+            return Response::redirect('/department?name=HR+Calling');
+        }
+
+        $this->c->leadRepo->moveDepartment($leadId, (int) $fromDept['id'], (int) $toDept['id'], 'Interview Pending');
+        $this->c->interviewRepo->ensureForLead($leadId, 'Today Total', 'Sent to HR Interview from HR Calling.');
+        $this->c->auditRepo->log((int) $user['id'], (string) $user['username'], 'lead_sent_to_interview', 'lead', (string) $leadId, [], $req->ip());
+        $_SESSION['flash_msg'] = 'Candidate connected to HR Interview pipeline.';
+
+        return Response::redirect($this->safeRedirect($req, '/department?name=HR+Calling'));
+    }
+
     public function updateStage(Request $req): Response
     {
         $deptName = $req->postString('department', $req->query('name'));
         $dept = $this->c->deptRepo->findByName($deptName);
         if ($dept === null) {
-            return Response::redirect('/departments');
+            return Response::redirect('/');
         }
         $user = $this->c->auth->user();
         if ($user === null || !RbacPolicy::canAccessDepartment($user, (int) $dept['id'])) {
             $_SESSION['flash_err'] = 'Department access denied.';
-            return Response::redirect('/departments');
+            return Response::redirect('/');
         }
 
         $leadId = (int) $req->postString('lead_id', '0');
@@ -91,13 +542,15 @@ final class DepartmentController
             $ok = $this->c->leadRepo->updateStage($leadId, (int) $dept['id'], (string) $dept['name'], $newStage);
             if ($ok && $dept['name'] === 'HR Interview') {
                 $this->c->interviewRepo->syncStageFromLead($leadId, $newStage);
+            } elseif ($ok && $dept['name'] === 'HR Calling' && $newStage === 'Interview Interested') {
+                $this->c->interviewRepo->ensureForLead($leadId, 'Today Total', 'Marked Interview Interested from HR Calling.');
             }
             if ($ok) {
                 $this->c->auditRepo->log((int) $user['id'], (string) $user['username'], 'lead_stage_updated', 'lead', (string) $leadId, ['department' => $dept['name'], 'stage' => $newStage], $req->ip());
                 $_SESSION['flash_msg'] = 'Stage updated to ' . $newStage . '.';
             }
         }
-        return Response::redirect('/department?name=' . rawurlencode((string) $dept['name']));
+        return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode((string) $dept['name'])));
     }
 
     public function moveDepartment(Request $req): Response
@@ -107,12 +560,12 @@ final class DepartmentController
         $fromDept = $this->c->deptRepo->findByName($fromName);
         $toDept = $this->c->deptRepo->findByName($toName);
         if ($fromDept === null || $toDept === null) {
-            return Response::redirect('/departments');
+            return Response::redirect('/');
         }
         $user = $this->c->auth->user();
         if ($user === null || !RbacPolicy::canAccessDepartment($user, (int) $fromDept['id'])) {
             $_SESSION['flash_err'] = 'Department access denied.';
-            return Response::redirect('/departments');
+            return Response::redirect('/');
         }
 
         $leadId = (int) $req->postString('lead_id', '0');
@@ -126,7 +579,7 @@ final class DepartmentController
                 $_SESSION['flash_msg'] = 'Contact moved to ' . $toDept['name'] . '.';
             }
         }
-        return Response::redirect('/department?name=' . rawurlencode((string) $fromDept['name']));
+        return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode((string) $fromDept['name'])));
     }
 
     public function settings(Request $req): Response
@@ -170,5 +623,14 @@ final class DepartmentController
         $this->c->auditRepo->log((int) ($user['id'] ?? 0), (string) ($user['username'] ?? ''), 'department_settings_updated', 'department', 'all', ['saved' => $saved], $req->ip());
         $_SESSION['flash_msg'] = "Saved calling windows and agent settings for {$saved} departments.";
         return Response::redirect('/department-settings');
+    }
+
+    private function safeRedirect(Request $req, string $fallback): string
+    {
+        $target = trim($req->postString('redirect_to'));
+        if ($target !== '' && str_starts_with($target, '/') && !str_starts_with($target, '//')) {
+            return $target;
+        }
+        return $fallback;
     }
 }

@@ -7,6 +7,7 @@ use LeadOps\Core\Container;
 use LeadOps\Core\Request;
 use LeadOps\Core\Response;
 use LeadOps\Domain\Department\StageCatalog;
+use LeadOps\Domain\Lead\SourceCatalog;
 use LeadOps\Security\Sanitizer;
 
 final class InterviewController
@@ -20,17 +21,52 @@ final class InterviewController
 
     public function index(Request $req): Response
     {
+        $dept = $this->c->deptRepo->findByName('HR Interview');
+        $deptId = $dept ? (int) $dept['id'] : 0;
         $stageFilter = $req->query('stage');
-        $counts = $this->c->interviewRepo->summaryCounts();
-        $rows = $this->c->interviewRepo->listFiltered($stageFilter, 200);
+        if ($stageFilter !== '' && !in_array($stageFilter, StageCatalog::INTERVIEW_STAGES, true)) {
+            $stageFilter = '';
+        }
+        $sourceFilter = trim($req->query('source'));
+        if ($sourceFilter !== '') {
+            $sourceFilter = SourceCatalog::normalize($sourceFilter);
+        }
+        $scheduledDate = trim($req->query('scheduled_date', $req->query('date_from')));
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $scheduledDate)) {
+            $scheduledDate = '';
+        }
+        $calMonth = trim($req->query('cal_month'));
+        if (!preg_match('/^\d{4}-\d{2}$/', $calMonth)) {
+            $calMonth = substr($scheduledDate !== '' ? $scheduledDate : \LeadOps\Core\Clock::istTodayDate(), 0, 7);
+        }
+        $search = $req->query('q');
 
-        return Response::html($this->c->view->render('interviews/index', [
-            'pageTitle' => 'Candidate Interview Pipeline',
-            'activeNav' => 'interviews',
+        $counts = $this->c->interviewRepo->summaryCounts();
+        $rows = $this->c->interviewRepo->listFiltered($stageFilter, 200, $sourceFilter, $search, $scheduledDate);
+        $campaigns = $deptId > 0 ? $this->c->campaignRepo->listAll($deptId, 'all', '') : [];
+        $calendarDays = $this->c->interviewRepo->dailyCountsForMonth($calMonth);
+        $recentCalls = $deptId > 0 ? $this->c->callRepo->recentWithLeads($deptId, 15) : [];
+        $vozonAgents = $this->c->vozon->isConfigured() ? ($this->c->vozon->listAgents()['agents'] ?? []) : [];
+
+        return Response::html($this->c->view->render('departments/hr_interview', [
+            'pageTitle' => 'HR Interview Pipeline',
+            'activeNav' => 'dept:hr-interview',
+            'dept' => $dept ?? ['id' => 0, 'name' => 'HR Interview', 'slug' => 'hr-interview', 'vozon_agent_id' => '', 'calling_start' => '09:00', 'calling_end' => '18:00', 'auto_call_enabled' => 1],
             'stageFilter' => $stageFilter,
+            'sourceFilter' => $sourceFilter,
+            'scheduledDate' => $scheduledDate,
+            'calMonth' => $calMonth,
+            'calendarDays' => $calendarDays,
+            'showCalendar' => true,
+            'search' => $search,
             'counts' => $counts,
             'interviews' => $rows,
+            'recentCalls' => $recentCalls,
+            'vozonAgents' => $vozonAgents,
             'stages' => StageCatalog::INTERVIEW_STAGES,
+            'sources' => SourceCatalog::CANONICAL_SOURCES,
+            'campaigns' => $campaigns,
+            'stats' => $deptId > 0 ? $this->c->leadRepo->departmentStats($deptId) : ['total' => 0, 'added_today' => 0, 'today_calls' => 0, 'yesterday_calls' => 0, 'pending' => 0],
             'user' => $this->c->auth->user(),
             'departments' => $this->c->deptRepo->allEnabledWithCounts(),
             'cspNonce' => $this->c->cspNonce,
@@ -52,7 +88,12 @@ final class InterviewController
         } else {
             $_SESSION['flash_err'] = 'Could not update interview record.';
         }
+
+        $redirectTo = trim($req->postString('redirect_to'));
+        if ($redirectTo !== '' && str_starts_with($redirectTo, '/') && !str_starts_with($redirectTo, '//')) {
+            return Response::redirect($redirectTo);
+        }
         $returnStage = $req->postString('return_stage');
-        return Response::redirect('/interviews' . ($returnStage !== '' ? '?stage=' . rawurlencode($returnStage) : ''));
+        return Response::redirect('/department?name=HR+Interview' . ($returnStage !== '' ? '&stage=' . rawurlencode($returnStage) : ''));
     }
 }

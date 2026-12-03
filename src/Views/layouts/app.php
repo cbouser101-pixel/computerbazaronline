@@ -12,6 +12,9 @@ $departments = $departments ?? [];
 $activeNav = $activeNav ?? '';
 $pageTitle = $pageTitle ?? 'LeadOps Enterprise';
 $nonce = $cspNonce ?? '';
+$assetRoot = dirname(__DIR__, 3) . '/public/assets';
+$cssVersion = (string) (@filemtime($assetRoot . '/css/app.css') ?: '1');
+$jsVersion = (string) (@filemtime($assetRoot . '/js/app.js') ?: '1');
 
 $flashSuccess = (string) ($_SESSION['flash_msg'] ?? '');
 $flashError = (string) ($_SESSION['flash_err'] ?? '');
@@ -23,17 +26,6 @@ $renderNav = static function () use ($e, $user, $departments, $activeNav): strin
     ?>
     <div class="menu-title">Executive</div>
     <a href="/" class="nav-item <?= $activeNav === 'index' ? 'active' : '' ?>">Performance Matrices</a>
-    <a href="/performance" class="nav-item <?= $activeNav === 'performance' ? 'active' : '' ?>">Full Analytics</a>
-    <a href="/departments" class="nav-item <?= $activeNav === 'departments' ? 'active' : '' ?>">Departments Hub</a>
-
-    <div class="menu-title">Operations</div>
-    <a href="/contacts" class="nav-item <?= $activeNav === 'contacts' ? 'active' : '' ?>">All Contacts Directory</a>
-    <a href="/calls" class="nav-item <?= $activeNav === 'calls' ? 'active' : '' ?>">Call Ledger</a>
-    <a href="/campaigns" class="nav-item <?= $activeNav === 'campaigns' ? 'active' : '' ?>">Voice Campaigns</a>
-    <a href="/interviews" class="nav-item <?= $activeNav === 'interviews' ? 'active' : '' ?>">Interview Pipeline</a>
-    <?php if (RbacPolicy::can($user, 'leads.import')): ?>
-        <a href="/upload" class="nav-item <?= $activeNav === 'upload' ? 'active' : '' ?>">CSV Bulk Import</a>
-    <?php endif; ?>
 
     <div class="menu-title">Departments</div>
     <?php foreach ($departments as $dept):
@@ -67,7 +59,7 @@ $navHtml = $renderNav();
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <meta name="csrf-token" content="<?= $e($csrf) ?>">
     <title><?= $e($pageTitle) ?> - LeadOps Enterprise</title>
-    <link rel="stylesheet" href="/assets/css/app.css">
+    <link rel="stylesheet" href="/assets/css/app.css?v=<?= rawurlencode($cssVersion) ?>">
 </head>
 <body>
     <aside class="sidebar" aria-label="Primary sidebar">
@@ -107,8 +99,8 @@ $navHtml = $renderNav();
                 <strong><?= $e($pageTitle) ?></strong>
             </div>
             <div class="topbar-right">
-                <a href="/calls" class="btn btn-secondary btn-sm">Call Ledger</a>
-                <a href="/campaigns" class="btn btn-primary btn-sm">Voice Campaigns</a>
+                <a href="/" class="btn btn-secondary btn-sm">Performance Matrices</a>
+                <a href="/department?name=HR+Calling" class="btn btn-primary btn-sm">HR Calling</a>
                 <form method="POST" action="/logout" class="inline-form">
                     <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
                     <button type="submit" class="btn btn-secondary btn-sm">Sign out (<?= $e((string) ($user['username'] ?? '')) ?>)</button>
@@ -148,6 +140,6 @@ $navHtml = $renderNav();
         </div>
     </dialog>
 
-    <script defer nonce="<?= $e($nonce) ?>" src="/assets/js/app.js"></script>
+    <script defer nonce="<?= $e($nonce) ?>" src="/assets/js/app.js?v=<?= rawurlencode($jsVersion) ?>"></script>
 </body>
 </html>

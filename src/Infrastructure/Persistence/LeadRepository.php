@@ -123,12 +123,13 @@ final class LeadRepository
         [$whereSql, $params] = $this->buildDirectoryWhere($filters);
 
         $sortMap = [
+            'latest_call' => 'COALESCE((SELECT MAX(cs.started_at) FROM `calls` cs WHERE cs.lead_id = l.id AND cs.deleted_at IS NULL), l.created_at) DESC, l.id DESC',
             'id_desc' => 'l.id DESC',
             'id_asc' => 'l.id ASC',
             'name_asc' => 'l.name ASC, l.id DESC',
             'duration_desc' => 'l.call_duration DESC, l.id DESC',
         ];
-        $orderBy = $sortMap[(string) ($filters['sort'] ?? 'id_desc')] ?? 'l.id DESC';
+        $orderBy = $sortMap[(string) ($filters['sort'] ?? 'latest_call')] ?? $sortMap['latest_call'];
 
         $countStmt = $this->pdo->prepare("SELECT COUNT(*) FROM `leads` l INNER JOIN `departments` d ON d.id = l.department_id $whereSql");
         $countStmt->execute($params);
@@ -136,6 +137,7 @@ final class LeadRepository
 
         $offset = max(0, ($page - 1) * $perPage);
         $dataSql = "SELECT l.*, d.name AS department_name,
+                           (SELECT MAX(cm.started_at) FROM `calls` cm WHERE cm.lead_id = l.id AND cm.deleted_at IS NULL) AS latest_call_at,
                            (SELECT q.status FROM `outbound_call_jobs` q WHERE q.lead_id = l.id ORDER BY q.id DESC LIMIT 1) AS auto_call_status,
                            COALESCE(
                                (SELECT c1.id FROM `calls` c1 WHERE c1.provider_call_id = l.vozon_call_id AND l.vozon_call_id != '' AND c1.deleted_at IS NULL AND c1.recording_url IS NOT NULL AND c1.recording_url != '' ORDER BY c1.id DESC LIMIT 1),
@@ -237,10 +239,22 @@ final class LeadRepository
         $clauses = ['l.deleted_at IS NULL'];
         $params = [];
 
-        $deptId = (int) ($filters['department_id'] ?? 0);
-        if ($deptId > 0) {
-            $clauses[] = 'l.department_id = ?';
-            $params[] = $deptId;
+        $deptIds = $filters['department_ids'] ?? null;
+        if (is_array($deptIds) && $deptIds !== []) {
+            $cleanIds = array_values(array_filter(array_map('intval', $deptIds), static fn (int $x): bool => $x > 0));
+            if ($cleanIds !== []) {
+                $ph = implode(',', array_fill(0, count($cleanIds), '?'));
+                $clauses[] = "l.department_id IN ($ph)";
+                foreach ($cleanIds as $cid) {
+                    $params[] = $cid;
+                }
+            }
+        } else {
+            $deptId = (int) ($filters['department_id'] ?? 0);
+            if ($deptId > 0) {
+                $clauses[] = 'l.department_id = ?';
+                $params[] = $deptId;
+            }
         }
         $source = trim((string) ($filters['source'] ?? ''));
         if ($source !== '') {
@@ -254,7 +268,8 @@ final class LeadRepository
         }
         $stage = trim((string) ($filters['stage'] ?? ''));
         if ($stage !== '') {
-            $clauses[] = 'l.department_stage = ?';
+            $clauses[] = '(l.department_stage = ? OR l.call_status = ?)';
+            $params[] = $stage;
             $params[] = $stage;
         }
         $interest = (string) ($filters['interest'] ?? '');
@@ -285,6 +300,31 @@ final class LeadRepository
             $clauses[] = 'l.call_duration >= 60 AND l.call_duration <= 120';
         } elseif ($duration === 'long') {
             $clauses[] = 'l.call_duration > 120';
+        }
+        $datePreset = trim((string) ($filters['date_preset'] ?? ''));
+        if ($datePreset === 'today') {
+            [$startUtc, $endUtc] = Clock::istDayRangeUtc();
+            $clauses[] = 'l.created_at BETWEEN ? AND ?';
+            $params[] = $startUtc;
+            $params[] = $endUtc;
+        } elseif ($datePreset === 'yesterday') {
+            $yestIst = (new \DateTimeImmutable('-1 day', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            [$startUtc, $endUtc] = Clock::istDayRangeUtc($yestIst);
+            $clauses[] = 'l.created_at BETWEEN ? AND ?';
+            $params[] = $startUtc;
+            $params[] = $endUtc;
+        } elseif ($datePreset === '7d') {
+            $fromIst = (new \DateTimeImmutable('-6 days', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            [$startUtc, $endUtc] = Clock::istRangeUtc($fromIst, Clock::istTodayDate());
+            $clauses[] = 'l.created_at BETWEEN ? AND ?';
+            $params[] = $startUtc;
+            $params[] = $endUtc;
+        } elseif ($datePreset === '30d') {
+            $fromIst = (new \DateTimeImmutable('-29 days', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            [$startUtc, $endUtc] = Clock::istRangeUtc($fromIst, Clock::istTodayDate());
+            $clauses[] = 'l.created_at BETWEEN ? AND ?';
+            $params[] = $startUtc;
+            $params[] = $endUtc;
         }
         $dateFrom = trim((string) ($filters['date_from'] ?? ''));
         if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom)) {
@@ -434,6 +474,37 @@ final class LeadRepository
     }
 
     /**
+     * Contacts shown in the two linked HR workspaces may still be stored in the other HR department.
+     * Only those specific workflow relationships may be called across departments.
+     *
+     * @param list<int> $ids
+     * @return list<array<string, mixed>>
+     */
+    public function findByIdsForDepartmentCall(array $ids, int $departmentId, string $departmentName): array
+    {
+        $clean = array_values(array_unique(array_filter(array_map('intval', $ids), static fn (int $x): bool => $x > 0)));
+        if ($clean === [] || $departmentId <= 0) {
+            return [];
+        }
+        $placeholders = implode(',', array_fill(0, count($clean), '?'));
+        $scope = 'l.department_id = ?';
+        if ($departmentName === 'HR Calling') {
+            $scope .= " OR (d.name = 'HR Interview' AND (l.call_status = 'Interview Interested'
+                OR EXISTS (SELECT 1 FROM `interviews` i WHERE i.lead_id = l.id)))";
+        } elseif ($departmentName === 'HR Interview') {
+            $scope .= " OR (d.name = 'HR Calling' AND EXISTS (SELECT 1 FROM `interviews` i WHERE i.lead_id = l.id))";
+        }
+        $stmt = $this->pdo->prepare(
+            "SELECT l.*, d.name AS department_name FROM `leads` l
+             INNER JOIN `departments` d ON d.id = l.department_id
+             WHERE l.id IN ($placeholders) AND l.deleted_at IS NULL AND l.do_not_call = 0
+               AND ($scope) ORDER BY l.id DESC"
+        );
+        $stmt->execute(array_merge($clean, [$departmentId]));
+        return $stmt->fetchAll();
+    }
+
+    /**
      * @return list<array<string, mixed>>
      */
     public function recentForDepartmentGroup(string $groupKey, int $limit = 15): array
@@ -450,6 +521,27 @@ final class LeadRepository
         $stmt->bindValue(2, $limit, PDO::PARAM_INT);
         $stmt->execute();
         return $stmt->fetchAll();
+    }
+
+    public function countHrInterested(int $hrCallingId, ?int $hrInterviewId): int
+    {
+        if ($hrInterviewId !== null && $hrInterviewId > 0) {
+            $stmt = $this->pdo->prepare(
+                "SELECT COUNT(*) FROM `leads`
+                 WHERE `deleted_at` IS NULL
+                   AND `department_id` IN (?, ?)
+                   AND (`call_status` = 'Interview Interested' OR `department_stage` = 'Interview Interested')"
+            );
+            $stmt->execute([$hrCallingId, $hrInterviewId]);
+            return (int) $stmt->fetchColumn();
+        }
+        $stmt = $this->pdo->prepare(
+            "SELECT COUNT(*) FROM `leads`
+             WHERE `deleted_at` IS NULL AND `department_id` = ?
+               AND (`call_status` = 'Interview Interested' OR `department_stage` = 'Interview Interested')"
+        );
+        $stmt->execute([$hrCallingId]);
+        return (int) $stmt->fetchColumn();
     }
 
     /**
@@ -469,44 +561,146 @@ final class LeadRepository
     }
 
     /**
+     * @param array<string, mixed> $filters
+     * @return list<int>
+     */
+    public function findIdsForFilter(array $filters, int $limit = 500): array
+    {
+        [$whereSql, $params] = $this->buildDirectoryWhere($filters);
+        $sql = "SELECT l.id
+                FROM `leads` l
+                INNER JOIN `departments` d ON d.id = l.department_id
+                $whereSql AND l.do_not_call = 0
+                ORDER BY l.id DESC
+                LIMIT ?";
+        $stmt = $this->pdo->prepare($sql);
+        $idx = 1;
+        foreach ($params as $p) {
+            $stmt->bindValue($idx++, $p);
+        }
+        $stmt->bindValue($idx, $limit, PDO::PARAM_INT);
+        $stmt->execute();
+        return array_values(array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN) ?: []));
+    }
+
+    /** @param array<string, mixed> $filters */
+    public function countForFilter(array $filters, bool $callableOnly = false): int
+    {
+        [$whereSql, $params] = $this->buildDirectoryWhere($filters);
+        if ($callableOnly) {
+            $whereSql .= ' AND l.do_not_call = 0';
+        }
+        $stmt = $this->pdo->prepare(
+            'SELECT COUNT(*) FROM `leads` l INNER JOIN `departments` d ON d.id = l.department_id ' . $whereSql
+        );
+        $stmt->execute($params);
+        return (int) $stmt->fetchColumn();
+    }
+
+    /**
+     * @param list<int> $leadIds
+     * @return array<int, array<string, mixed>>
+     */
+    public function interviewMapForLeads(array $leadIds): array
+    {
+        $clean = array_values(array_unique(array_filter(array_map('intval', $leadIds), static fn (int $x): bool => $x > 0)));
+        if ($clean === []) {
+            return [];
+        }
+        $placeholders = implode(',', array_fill(0, count($clean), '?'));
+        $stmt = $this->pdo->prepare(
+            "SELECT `id`, `lead_id`, `stage`, `scheduled_date`, `scheduled_time`
+             FROM `interviews`
+             WHERE `lead_id` IN ($placeholders)"
+        );
+        $stmt->execute($clean);
+        $map = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $map[(int) $row['lead_id']] = $row;
+        }
+        return $map;
+    }
+
+    /**
      * @return array<string, int>
      */
     public function departmentStats(int $departmentId): array
     {
         [$startUtc, $endUtc] = Clock::istDayRangeUtc();
+        $yestIst = (new \DateTimeImmutable('-1 day', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+        [$yestStartUtc, $yestEndUtc] = Clock::istDayRangeUtc($yestIst);
+
         $stmt = $this->pdo->prepare(
             "SELECT COUNT(*) AS total,
                     SUM(CASE WHEN `created_at` BETWEEN ? AND ? THEN 1 ELSE 0 END) AS added_today,
                     SUM(CASE WHEN `call_status` != 'Pending Call' THEN 1 ELSE 0 END) AS called,
                     SUM(CASE WHEN `call_status` = 'Pending Call' THEN 1 ELSE 0 END) AS pending,
                     SUM(CASE WHEN `call_status` = 'Call Received' THEN 1 ELSE 0 END) AS received,
+                    SUM(CASE WHEN `call_status` = 'Call Failed' OR `department_stage` = 'Call Failed' THEN 1 ELSE 0 END) AS failed,
                     SUM(CASE WHEN `call_status` = 'Not Received' THEN 1 ELSE 0 END) AS not_received,
                     SUM(CASE WHEN `call_status` = 'Interview Interested' THEN 1 ELSE 0 END) AS interested,
                     SUM(CASE WHEN `call_status` = 'Not Interested' THEN 1 ELSE 0 END) AS not_interested,
-                    SUM(CASE WHEN `call_status` = 'Wrong Number' THEN 1 ELSE 0 END) AS wrong_number
+                    SUM(CASE WHEN `call_status` = 'Wrong Number' THEN 1 ELSE 0 END) AS wrong_number,
+                    AVG(CASE WHEN `call_duration` > 0 THEN `call_duration` ELSE NULL END) AS avg_duration,
+                    MAX(`call_duration`) AS max_duration
              FROM `leads`
              WHERE `department_id` = ? AND `deleted_at` IS NULL"
         );
         $stmt->execute([$startUtc, $endUtc, $departmentId]);
         $row = $stmt->fetch() ?: [];
 
-        $callsTodayStmt = $this->pdo->prepare(
-            "SELECT COUNT(*) FROM `calls` WHERE `department_id` = ? AND `direction` = 'outbound' AND `started_at` BETWEEN ? AND ? AND `deleted_at` IS NULL"
+        $callsStmt = $this->pdo->prepare(
+            "SELECT SUM(CASE WHEN `started_at` BETWEEN ? AND ? THEN 1 ELSE 0 END) AS today_calls,
+                    SUM(CASE WHEN `started_at` BETWEEN ? AND ? THEN 1 ELSE 0 END) AS yesterday_calls
+             FROM `calls`
+             WHERE `department_id` = ? AND `direction` = 'outbound' AND `deleted_at` IS NULL
+               AND `started_at` BETWEEN ? AND ?"
         );
-        $callsTodayStmt->execute([$departmentId, $startUtc, $endUtc]);
+        $callsStmt->execute([$startUtc, $endUtc, $yestStartUtc, $yestEndUtc, $departmentId, $yestStartUtc, $endUtc]);
+        $callsRow = $callsStmt->fetch() ?: [];
 
         return [
             'total' => (int) ($row['total'] ?? 0),
             'added_today' => (int) ($row['added_today'] ?? 0),
-            'today_calls' => (int) $callsTodayStmt->fetchColumn(),
+            'today_calls' => (int) ($callsRow['today_calls'] ?? 0),
+            'yesterday_calls' => (int) ($callsRow['yesterday_calls'] ?? 0),
             'called' => (int) ($row['called'] ?? 0),
             'pending' => (int) ($row['pending'] ?? 0),
             'received' => (int) ($row['received'] ?? 0),
+            'failed' => (int) ($row['failed'] ?? 0),
             'not_received' => (int) ($row['not_received'] ?? 0),
             'interested' => (int) ($row['interested'] ?? 0),
             'not_interested' => (int) ($row['not_interested'] ?? 0),
             'wrong_number' => (int) ($row['wrong_number'] ?? 0),
+            'avg_duration' => (int) round((float) ($row['avg_duration'] ?? 0)),
+            'max_duration' => (int) ($row['max_duration'] ?? 0),
         ];
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    public function dailyCountsForMonth(int $departmentId, string $ym): array
+    {
+        if (!preg_match('/^\d{4}-\d{2}$/', $ym)) {
+            $ym = substr(Clock::istTodayDate(), 0, 7);
+        }
+        $firstDay = $ym . '-01';
+        $lastDay = (new \DateTimeImmutable($firstDay, new \DateTimeZone('Asia/Kolkata')))->format('Y-m-t');
+        [$startUtc, $endUtc] = Clock::istRangeUtc($firstDay, $lastDay);
+
+        $stmt = $this->pdo->prepare(
+            'SELECT `created_at` FROM `leads` WHERE `department_id` = ? AND `deleted_at` IS NULL AND `created_at` BETWEEN ? AND ?'
+        );
+        $stmt->execute([$departmentId, $startUtc, $endUtc]);
+        $counts = [];
+        foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $utcStr) {
+            $day = Clock::formatUtcToIst((string) $utcStr, 'Y-m-d');
+            if ($day !== '') {
+                $counts[$day] = ($counts[$day] ?? 0) + 1;
+            }
+        }
+        return $counts;
     }
 
     public function queueTwoDayFollowUps(int $departmentId, bool $requireConsent = false): int

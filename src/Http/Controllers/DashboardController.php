@@ -21,12 +21,16 @@ final class DashboardController
     {
         $timeframe = $req->query('timeframe', 'all');
         $data = $this->c->analyticsService->executiveMatrices($timeframe);
+        $recentCalls = $this->c->callRepo->recentWithLeads(null, 15);
+        $vozonAgents = $this->c->vozon->isConfigured() ? ($this->c->vozon->listAgents()['agents'] ?? []) : [];
         return Response::html($this->c->view->render('dashboard/index', [
             'pageTitle' => 'Executive Performance Matrices',
             'activeNav' => 'index',
             'user' => $this->c->auth->user(),
             'departments' => $this->c->deptRepo->allEnabledWithCounts(),
             'data' => $data,
+            'recentCalls' => $recentCalls,
+            'vozonAgents' => $vozonAgents,
             'dbDriver' => $this->c->db->driver(),
             'cspNonce' => $this->c->cspNonce,
         ]));

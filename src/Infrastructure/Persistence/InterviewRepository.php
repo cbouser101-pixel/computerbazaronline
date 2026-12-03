@@ -119,18 +119,53 @@ final class InterviewRepository
     /**
      * @return list<array<string, mixed>>
      */
-    public function listFiltered(string $stageFilter = '', int $limit = 200): array
+    public function listFiltered(string $stageFilter = '', int $limit = 200, string $sourceFilter = '', string $search = '', string $scheduledDate = ''): array
     {
-        $sql = 'SELECT i.*, l.name, l.phone_e164 AS phone, l.source, l.city
+        $sql = "SELECT i.*, l.name, l.phone_e164 AS phone, l.source, l.city, l.call_status, l.call_duration,
+                       l.ai_notes, l.interest_summary, l.transcript, l.recording_url, l.vozon_call_id, l.do_not_call,
+                       COALESCE(
+                           (SELECT c1.id FROM `calls` c1 WHERE c1.provider_call_id = l.vozon_call_id AND l.vozon_call_id != '' AND c1.deleted_at IS NULL AND c1.recording_url IS NOT NULL AND c1.recording_url != '' ORDER BY c1.id DESC LIMIT 1),
+                           (SELECT c2.id FROM `calls` c2 WHERE c2.lead_id = l.id AND c2.deleted_at IS NULL AND c2.recording_url IS NOT NULL AND c2.recording_url != '' ORDER BY c2.id DESC LIMIT 1),
+                           (SELECT c3.id FROM `calls` c3 WHERE c3.provider_call_id = l.vozon_call_id AND l.vozon_call_id != '' AND c3.deleted_at IS NULL ORDER BY c3.id DESC LIMIT 1),
+                           (SELECT c4.id FROM `calls` c4 WHERE c4.lead_id = l.id AND c4.deleted_at IS NULL ORDER BY c4.id DESC LIMIT 1)
+                       ) AS call_id,
+                       COALESCE(
+                           (SELECT c1r.recording_url FROM `calls` c1r WHERE c1r.provider_call_id = l.vozon_call_id AND l.vozon_call_id != '' AND c1r.deleted_at IS NULL AND c1r.recording_url IS NOT NULL AND c1r.recording_url != '' ORDER BY c1r.id DESC LIMIT 1),
+                           (SELECT c2r.recording_url FROM `calls` c2r WHERE c2r.lead_id = l.id AND c2r.deleted_at IS NULL AND c2r.recording_url IS NOT NULL AND c2r.recording_url != '' ORDER BY c2r.id DESC LIMIT 1)
+                       ) AS call_recording_url,
+                       COALESCE(
+                           (SELECT c1t.transcription FROM `calls` c1t WHERE c1t.provider_call_id = l.vozon_call_id AND l.vozon_call_id != '' AND c1t.deleted_at IS NULL AND c1t.transcription IS NOT NULL AND c1t.transcription != '' ORDER BY c1t.id DESC LIMIT 1),
+                           (SELECT c2t.transcription FROM `calls` c2t WHERE c2t.lead_id = l.id AND c2t.deleted_at IS NULL AND c2t.transcription IS NOT NULL AND c2t.transcription != '' ORDER BY c2t.id DESC LIMIT 1)
+                       ) AS call_transcription
                 FROM `interviews` i
-                INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL';
+                INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL";
+        $clauses = [];
         $params = [];
         if ($stageFilter === 'Today Total') {
-            $sql .= " WHERE (i.stage IN ('Today Total', 'Today Final Confirmed', 'Cancelled') OR i.scheduled_date = ?)";
+            $clauses[] = "(i.stage IN ('Today Total', 'Today Final Confirmed', 'Cancelled') OR i.scheduled_date = ?)";
             $params[] = Clock::istTodayDate();
         } elseif ($stageFilter !== '' && in_array($stageFilter, StageCatalog::INTERVIEW_STAGES, true)) {
-            $sql .= ' WHERE i.stage = ?';
+            $clauses[] = 'i.stage = ?';
             $params[] = $stageFilter;
+        }
+        $sourceFilter = trim($sourceFilter);
+        if ($sourceFilter !== '') {
+            $clauses[] = 'l.source = ?';
+            $params[] = \LeadOps\Domain\Lead\SourceCatalog::normalize($sourceFilter);
+        }
+        $scheduledDate = trim($scheduledDate);
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $scheduledDate)) {
+            $clauses[] = 'i.scheduled_date = ?';
+            $params[] = $scheduledDate;
+        }
+        $search = trim($search);
+        if ($search !== '') {
+            $term = '%' . $search . '%';
+            $clauses[] = '(l.name LIKE ? OR l.phone_e164 LIKE ? OR l.city LIKE ? OR i.interview_notes LIKE ?)';
+            array_push($params, $term, $term, $term, $term);
+        }
+        if ($clauses !== []) {
+            $sql .= ' WHERE ' . implode(' AND ', $clauses);
         }
         $sql .= ' ORDER BY i.id DESC LIMIT ?';
 
@@ -142,5 +177,33 @@ final class InterviewRepository
         $stmt->bindValue($idx, $limit, PDO::PARAM_INT);
         $stmt->execute();
         return $stmt->fetchAll();
+    }
+
+    /**
+     * @return array<string, int>
+     */
+    public function dailyCountsForMonth(string $ym): array
+    {
+        if (!preg_match('/^\d{4}-\d{2}$/', $ym)) {
+            $ym = substr(Clock::istTodayDate(), 0, 7);
+        }
+        $firstDay = $ym . '-01';
+        $lastDay = (new \DateTimeImmutable($firstDay, new \DateTimeZone('Asia/Kolkata')))->format('Y-m-t');
+        $stmt = $this->pdo->prepare(
+            "SELECT i.scheduled_date, COUNT(*) AS cnt
+             FROM `interviews` i
+             INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL
+             WHERE i.scheduled_date BETWEEN ? AND ?
+             GROUP BY i.scheduled_date"
+        );
+        $stmt->execute([$firstDay, $lastDay]);
+        $out = [];
+        foreach ($stmt->fetchAll() as $row) {
+            $d = (string) ($row['scheduled_date'] ?? '');
+            if ($d !== '') {
+                $out[$d] = (int) $row['cnt'];
+            }
+        }
+        return $out;
     }
 }

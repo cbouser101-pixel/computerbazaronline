@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 use LeadOps\Core\Clock;
+use LeadOps\Domain\Call\CallClassifier;
 use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Security\CsrfGuard;
 use LeadOps\Security\RbacPolicy;
@@ -10,167 +11,440 @@ use LeadOps\Security\Sanitizer;
 $e = static fn (?string $v): string => Sanitizer::e($v);
 $csrf = CsrfGuard::token();
 $deptName = (string) $dept['name'];
+$isHrCalling = $deptName === 'HR Calling';
 $canManageCampaigns = RbacPolicy::can($user, 'campaigns.manage');
-$canTransfer = RbacPolicy::can($user, 'leads.transfer');
+$canLaunch = RbacPolicy::can($user, 'campaigns.launch');
+$canImport = RbacPolicy::can($user, 'leads.import');
+$canCreate = RbacPolicy::can($user, 'leads.create');
+$canCall = RbacPolicy::can($user, 'leads.call');
 $canEdit = RbacPolicy::can($user, 'leads.edit');
+$canDelete = RbacPolicy::can($user, 'leads.delete');
+$canDeleteCall = RbacPolicy::can($user, 'calls.delete');
+
+$dateFrom = (string) ($dateFrom ?? '');
+$dateTo = (string) ($dateTo ?? '');
+$sort = (string) ($sort ?? 'latest_call');
+$calMonth = (string) ($calMonth ?? substr(Clock::istTodayDate(), 0, 7));
+$calendarDays = $calendarDays ?? [];
+$showCalendar = !empty($showCalendar);
+$vozonAgents = $vozonAgents ?? [];
+$recentCalls = $recentCalls ?? [];
+$callHistory = $callHistory ?? [];
+$showRecentCalls = !empty($showRecentCalls);
+
+$currentParams = array_filter([
+    'name' => $deptName,
+    'stage' => $stageFilter,
+    'source' => $sourceFilter,
+    'date_preset' => $datePreset,
+    'date_from' => $dateFrom,
+    'date_to' => $dateTo,
+    'sort' => $sort !== 'latest_call' ? $sort : '',
+    'q' => $search,
+    'view' => $showRecentCalls ? 'calls' : 'contacts',
+], static fn (string $v): bool => $v !== '');
+$currentUrl = '/department?' . http_build_query($currentParams);
+$stageFilterUrl = static function (string $targetStage) use ($currentParams, $deptName): string {
+    $params = $currentParams;
+    $params['name'] = $deptName;
+    unset($params['call_page']);
+    if ($targetStage === '') {
+        unset($params['stage']);
+    } else {
+        $params['stage'] = $targetStage;
+    }
+    return '/department?' . http_build_query($params);
+};
+$contactsUrl = '/department?' . http_build_query(array_merge($currentParams, ['view' => 'contacts']));
+$recentUrl = '/department?' . http_build_query(array_merge($currentParams, ['view' => 'calls']));
+$calToggleUrl = '/department?' . http_build_query(array_merge($currentParams, ['cal' => $showCalendar ? '0' : '1', 'cal_month' => $calMonth]));
+$defaultCampName = $deptName
+    . ($stageFilter !== '' ? ' · ' . $stageFilter : '')
+    . ' · ' . Clock::formatUtcToIst(Clock::utcNow(), 'd M H:i');
+
+$callableCount = (int) ($callableCount ?? 0);
+$totalLeads = max(0, (int) ($stats['total'] ?? 0));
+$calledCount = (int) ($stats['called'] ?? 0);
+$dialRate = $totalLeads > 0 ? (int) round(($calledCount / $totalLeads) * 100) : 0;
+
+$boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
+
+$stageDotClass = static function (string $st): string {
+    return match ($st) {
+        'Interview Interested', 'Today Final Confirmed', 'Delivered', 'Payment Received', 'Order Done', 'Final Customer', 'Satisfied', 'Resolved', 'Reconciled' => 'pill-dot-success',
+        'Call Failed', 'Wrong Number', 'Not Interested', 'Cancelled', 'Payment Failed', 'Order Cancelled', 'RTO', 'Escalated', 'Disputed', 'Not Satisfied' => 'pill-dot-danger',
+        'Not Received', 'Hold', 'Old Pending Interview', 'Next Follow-up Interview', 'Refund Pending', 'Waiting for Customer' => 'pill-dot-warning',
+        'Call Received', 'On the Way', 'Contacted', 'In Progress' => 'pill-dot-info',
+        default => 'pill-dot-muted',
+    };
+};
 ?>
-<div class="page-header">
+<div class="la-header">
     <div>
-        <h1><?= $e($deptName) ?> Workspace</h1>
-        <p>
-            Auto-calling: <strong><?= (int) $dept['auto_call_enabled'] === 1 ? 'Enabled' : 'Disabled' ?></strong> ·
-            Window: <strong><?= $e((string) $dept['calling_start']) ?>–<?= $e((string) $dept['calling_end']) ?> IST</strong> ·
-            Agent: <span class="mono"><?= $e((string) ($dept['vozon_agent_id'] ?: 'Unassigned')) ?></span>
-        </p>
+        <h1><?= $e($deptName) ?></h1>
     </div>
     <div class="header-actions">
-        <a class="btn btn-secondary" href="/contacts?department=<?= rawurlencode($deptName) ?>">Full Directory</a>
-        <a class="btn btn-secondary" href="/campaigns?department=<?= rawurlencode($deptName) ?>">Voice Campaigns</a>
-        <a class="btn btn-secondary" href="/calls?department=<?= rawurlencode($deptName) ?>">Call Ledger</a>
-        <?php if (RbacPolicy::can($user, 'departments.configure')): ?>
-            <a class="btn btn-primary" href="/department-settings">Agent Setup</a>
+        <button type="button" class="btn btn-secondary" data-open-dialog="deptCampaignDrawer">Campaigns (<?= count($campaigns) ?>)</button>
+        <form method="POST" action="/calls/sync" class="inline-form">
+            <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+            <input type="hidden" name="return_to" value="<?= $e($currentUrl) ?>">
+            <button type="submit" class="btn btn-secondary">Sync Vozon</button>
+        </form>
+        <?php if ($canImport): ?>
+            <button type="button" class="btn btn-secondary" data-open-dialog="deptCsvImportDialog">CSV Bulk Import</button>
+        <?php endif; ?>
+        <?php if ($canCreate): ?>
+            <button type="button" class="btn btn-secondary" data-open-dialog="deptAddLeadDialog">+ Add Lead</button>
+        <?php endif; ?>
+        <?php if ($isHrCalling): ?>
+            <a class="btn btn-secondary" href="/department?name=HR+Interview">HR Interview →</a>
         <?php endif; ?>
     </div>
 </div>
 
-<div class="kpi-grid">
-    <a class="kpi-card" href="/department?name=<?= rawurlencode($deptName) ?>">
-        <span class="kpi-label">All Contacts</span>
-        <div class="kpi-value"><?= (int) $stats['total'] ?></div>
-    </a>
-    <div class="kpi-card">
-        <span class="kpi-label">Added Today (IST)</span>
-        <div class="kpi-value"><?= (int) $stats['added_today'] ?></div>
-    </div>
-    <div class="kpi-card">
-        <span class="kpi-label">Calls Today (IST)</span>
-        <div class="kpi-value"><?= (int) $stats['today_calls'] ?></div>
-    </div>
-    <div class="kpi-card">
-        <span class="kpi-label">Pending Call</span>
-        <div class="kpi-value"><?= (int) $stats['pending'] ?></div>
-    </div>
-    <?php if ($deptName === 'HR Calling'): ?>
-        <a class="kpi-card" href="/department?name=HR+Calling&amp;stage=Interview+Interested">
-            <span class="kpi-label">Interview Interested</span>
-            <div class="kpi-value"><?= (int) $stats['interested'] ?></div>
-        </a>
-    <?php endif; ?>
-</div>
-
-<section class="software-card">
-    <div class="card-header-clean">
-        <h2 class="card-title-clean">Workflow Stages</h2>
-        <a href="/department?name=<?= rawurlencode($deptName) ?>" class="btn btn-secondary btn-sm">Clear Filter</a>
-    </div>
-    <div class="tabs">
-        <?php foreach ($allowedStages as $st): ?>
-            <a href="/department?name=<?= rawurlencode($deptName) ?>&amp;stage=<?= rawurlencode($st) ?>" class="tab-link <?= $stageFilter === $st ? 'active' : '' ?>">
-                <?= $e($st) ?> (<?= (int) ($stageCounts[$st] ?? 0) ?>)
+<!-- Lead Analyzer Toolbar Card (matching screenshot structure) -->
+<section class="la-toolbar-card">
+    <div class="la-toolbar-row">
+        <div class="la-pill-group" role="navigation" aria-label="Stage filters">
+            <a href="<?= $e($stageFilterUrl('')) ?>" class="la-pill <?= $stageFilter === '' ? 'active' : '' ?>">
+                All <span class="la-pill-cnt"><?= $totalLeads ?></span>
             </a>
-        <?php endforeach; ?>
+            <?php foreach ($allowedStages as $st):
+                $cnt = (int) ($stageCounts[$st] ?? 0);
+                $dotCls = $stageDotClass($st);
+                ?>
+                <a href="<?= $e($stageFilterUrl($st)) ?>" class="la-pill <?= $stageFilter === $st ? 'active' : '' ?>">
+                    <span class="dot <?= $dotCls ?>"></span>
+                    <span><?= $e($st) ?></span>
+                    <span class="la-pill-cnt"><?= $cnt ?></span>
+                </a>
+            <?php endforeach; ?>
+        </div>
+
+        <div class="la-toolbar-right">
+            <?php if ($canManageCampaigns): ?>
+                <form method="POST" action="/department/bind-agent" class="inline-form" id="bindDeptAgentForm">
+                    <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                    <input type="hidden" name="department" value="<?= $e($deptName) ?>">
+                    <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+                    <select name="vozon_agent_id" id="deptConnectedAgentSelect" class="form-control la-agent-select" aria-label="Connected Vozon agent for <?= $e($deptName) ?>">
+                        <option value="">Connect Vozon Agent...</option>
+                        <?php foreach ($vozonAgents as $va):
+                            $aid = (string) ($va['id'] ?? '');
+                            $aname = (string) ($va['name'] ?? $aid);
+                            $astatus = (string) ($va['status'] ?? '');
+                            ?>
+                            <option value="<?= $e($aid) ?>" <?= $boundAgentId === $aid ? 'selected' : '' ?>>
+                                <?= $e($aname . ($astatus !== '' ? ' (' . $astatus . ')' : '')) ?>
+                            </option>
+                        <?php endforeach; ?>
+                        <?php if ($boundAgentId !== '' && !array_filter($vozonAgents, static fn (array $a): bool => (string) ($a['id'] ?? '') === $boundAgentId)): ?>
+                            <option value="<?= $e($boundAgentId) ?>" selected><?= $e($boundAgentId) ?> (Configured)</option>
+                        <?php endif; ?>
+                    </select>
+                </form>
+            <?php endif; ?>
+            <?php if ($canLaunch): ?>
+                <button type="button" id="btnOpenCallBatch" class="btn la-btn-call" data-default-count="<?= $callableCount ?>">
+                    <span class="dot dot-warning"></span>
+                    Call (<span id="callBatchCountBadge"><?= $callableCount ?></span>)
+                </button>
+            <?php endif; ?>
+        </div>
     </div>
 
     <search>
-        <form method="GET" action="/department" class="filter-bar">
+        <form method="GET" action="/department" class="la-search-row">
             <input type="hidden" name="name" value="<?= $e($deptName) ?>">
-            <div class="field">
-                <label for="deptSearchQ">Search name or phone</label>
-                <input id="deptSearchQ" name="q" type="search" value="<?= $e($search) ?>" class="form-control" placeholder="Name, phone, email...">
+            <input type="hidden" name="view" value="<?= $showRecentCalls ? 'calls' : 'contacts' ?>">
+            <?php if ($datePreset !== ''): ?>
+                <input type="hidden" name="date_preset" value="<?= $e($datePreset) ?>">
+            <?php endif; ?>
+            <?php if ($stageFilter !== ''): ?>
+                <input type="hidden" name="stage" value="<?= $e($stageFilter) ?>">
+            <?php endif; ?>
+            <div class="la-search-input-wrap">
+                <input id="deptSearchQ" name="q" type="search" value="<?= $e($search) ?>" class="form-control" placeholder="Search phone, name, city...">
             </div>
-            <div class="field">
-                <label for="deptStageSel">Stage</label>
-                <select id="deptStageSel" name="stage" class="form-control">
-                    <option value="">All stages</option>
-                    <?php foreach ($allowedStages as $st): ?>
-                        <option value="<?= $e($st) ?>" <?= $stageFilter === $st ? 'selected' : '' ?>><?= $e($st) ?></option>
-                    <?php endforeach; ?>
-                </select>
+            <div class="la-date-pair">
+                <input id="deptDateFrom" name="date_from" type="date" value="<?= $e($dateFrom) ?>" class="form-control" aria-label="From date">
+                <span class="text-muted">to</span>
+                <input id="deptDateTo" name="date_to" type="date" value="<?= $e($dateTo) ?>" class="form-control" aria-label="To date">
             </div>
-            <button type="submit" class="btn btn-primary">Filter</button>
+            <select id="deptSourceSel" name="source" class="form-control" aria-label="Source Channel">
+                <option value="">All Sources</option>
+                <?php foreach ($sources as $src): ?>
+                    <option value="<?= $e($src) ?>" <?= $sourceFilter === $src ? 'selected' : '' ?>><?= $e($src) ?></option>
+                <?php endforeach; ?>
+            </select>
+            <select id="deptSortSel" name="sort" class="form-control" aria-label="Sort order">
+                <option value="latest_call" <?= $sort === 'latest_call' ? 'selected' : '' ?>>Sort: Latest activity</option>
+                <option value="id_desc" <?= $sort === 'id_desc' ? 'selected' : '' ?>>Sort: Newest lead</option>
+                <option value="duration_desc" <?= $sort === 'duration_desc' ? 'selected' : '' ?>>Sort: Longest call</option>
+                <option value="name_asc" <?= $sort === 'name_asc' ? 'selected' : '' ?>>Sort: Name A–Z</option>
+            </select>
+            <button type="submit" class="btn btn-primary btn-sm">Filter</button>
+            <a href="<?= $e($calToggleUrl) ?>" class="btn btn-secondary btn-sm"><?= $showCalendar ? 'Hide Calendar' : 'Calendar' ?></a>
+            <?php if ($stageFilter !== '' || $sourceFilter !== '' || $datePreset !== '' || $dateFrom !== '' || $dateTo !== '' || $search !== ''): ?>
+                <a href="/department?name=<?= rawurlencode($deptName) ?>" class="btn btn-secondary btn-sm">Reset</a>
+            <?php endif; ?>
         </form>
     </search>
 </section>
 
-<section class="software-card flush">
-    <div class="pagination">
-        <strong><?= count($leads) ?> contacts shown</strong>
-        <?php if ($canManageCampaigns): ?>
-            <button type="button" id="btnCreateCampaignFromSelected" class="btn btn-primary btn-sm">Create campaign from selected</button>
-        <?php endif; ?>
-    </div>
-    <form id="campaignPrefillForm" method="POST" action="/contacts/campaign-prefill" class="hidden">
-        <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
-        <input type="hidden" name="department" value="<?= $e($deptName) ?>">
-        <input type="hidden" name="selected_ids" id="campaignPrefillIds" value="[]">
-    </form>
+<!-- 6-Card Top-Accented KPI Strip -->
+<div class="la-kpi-strip">
+    <a class="la-kpi kpi-top-blue <?= $stageFilter === '' && $datePreset === '' && $dateFrom === '' ? 'kpi-active' : '' ?>" href="<?= $isHrCalling ? $e($recentUrl) : '/department?name=' . rawurlencode($deptName) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-primary"></span> <?= $isHrCalling ? 'TOTAL CALLS' : 'TOTAL LEADS' ?></div>
+        <div class="la-kpi-val"><?= $isHrCalling ? (int) ($totalCallsCount ?? 0) : $totalLeads ?></div>
+        <div class="la-kpi-meta"><?= $isHrCalling ? 'from connected Vozon agent' : ('+' . (int) ($stats['added_today'] ?? 0) . ' added today') ?></div>
+    </a>
+    <a class="la-kpi kpi-top-cyan <?= $datePreset === 'today' ? 'kpi-active' : '' ?>" href="/department?name=<?= rawurlencode($deptName) ?>&amp;date_preset=today">
+        <div class="la-kpi-lbl"><span class="dot dot-info"></span> CALLS TODAY / YEST</div>
+        <div class="la-kpi-val"><?= (int) ($stats['today_calls'] ?? 0) ?> <span class="kpi-subval">/ <?= (int) ($stats['yesterday_calls'] ?? 0) ?></span></div>
+        <div class="la-kpi-meta"><?= $dialRate ?>% dial coverage</div>
+    </a>
+    <a class="la-kpi kpi-top-amber <?= $stageFilter === 'Pending Call' ? 'kpi-active' : '' ?>" href="/department?name=<?= rawurlencode($deptName) ?>&amp;stage=Pending+Call">
+        <div class="la-kpi-lbl"><span class="dot dot-warning"></span> PENDING CALL</div>
+        <div class="la-kpi-val"><?= (int) ($stats['pending'] ?? 0) ?></div>
+        <div class="la-kpi-meta">awaiting dialing</div>
+    </a>
+    <a class="la-kpi kpi-top-blue <?= $stageFilter === 'Call Received' ? 'kpi-active' : '' ?>" href="/department?name=<?= rawurlencode($deptName) ?>&amp;stage=Call+Received">
+        <div class="la-kpi-lbl"><span class="dot dot-primary"></span> CALL RECEIVED</div>
+        <div class="la-kpi-val"><?= (int) ($stats['received'] ?? 0) ?></div>
+        <div class="la-kpi-meta"><?= (int) ($stats['not_received'] ?? 0) ?> not received</div>
+    </a>
+    <a class="la-kpi kpi-top-rose <?= $stageFilter === 'Call Failed' ? 'kpi-active' : '' ?>" href="/department?name=<?= rawurlencode($deptName) ?>&amp;stage=Call+Failed">
+        <div class="la-kpi-lbl"><span class="dot dot-danger"></span> CALL FAILED</div>
+        <div class="la-kpi-val"><?= (int) ($stats['failed'] ?? 0) ?></div>
+        <div class="la-kpi-meta">click to filter &amp; redial</div>
+    </a>
+    <a class="la-kpi kpi-top-emerald <?= $stageFilter === 'Interview Interested' ? 'kpi-active' : '' ?>" href="/department?name=<?= rawurlencode($deptName) ?>&amp;stage=<?= $isHrCalling ? 'Interview+Interested' : rawurlencode((string) ($allowedStages[0] ?? '')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-success"></span> <?= $isHrCalling ? 'INTERVIEW INTERESTED' : 'NOT INTERESTED' ?></div>
+        <div class="la-kpi-val"><?= $isHrCalling ? (int) ($stats['interested'] ?? 0) : (int) ($stats['not_interested'] ?? 0) ?></div>
+        <div class="la-kpi-meta"><?= $isHrCalling ? 'connected to HR Interview' : ('wrong #: ' . (int) ($stats['wrong_number'] ?? 0)) ?></div>
+    </a>
+</div>
 
+<?php if ($showCalendar):
+    $calBaseParams = $currentParams;
+    $calDateParam = 'date_from';
+    $selectedDate = $dateFrom;
+    $calTitle = $deptName . ' Activity Calendar';
+    require __DIR__ . '/_calendar.php';
+endif; ?>
+
+<!-- Analyzed Leads & All Calls Table (Single Page) -->
+<section class="software-card flush" data-live-sync-section>
+    <div class="pagination">
+        <div class="inline-form">
+            <?php if ($isHrCalling): ?>
+                <strong>HR Calling · All Calls</strong>
+                <label class="inline-form text-muted"><input type="checkbox" id="selectVisibleContacts" aria-label="Select all visible calls"> Select all callable</label>
+                <span class="text-muted"><?= (int) ($totalCallsCount ?? count($recentCalls)) ?> calls</span>
+            <?php else: ?>
+                <a href="<?= $e($recentUrl) ?>" class="btn btn-sm <?= $showRecentCalls ? 'btn-primary' : 'btn-secondary' ?>">All Calls (<?= (int) ($totalCallsCount ?? count($recentCalls)) ?>)</a>
+                <a href="<?= $e($contactsUrl) ?>" class="btn btn-sm <?= !$showRecentCalls ? 'btn-primary' : 'btn-secondary' ?>">Contacts (<?= (int) $totalMatching ?>)</a>
+            <?php endif; ?>
+        </div>
+        <span class="text-muted"><span id="liveSyncStatusBadge">Background sync active</span></span>
+    </div>
+
+    <?php if ($showRecentCalls): ?>
+        <?php require __DIR__ . '/_recent_inline.php'; ?>
+    <?php else: ?>
     <div tabindex="0" role="region" aria-labelledby="deptContactsCaption" class="table-wrapper responsive-stack">
-        <table class="software-table">
-            <caption id="deptContactsCaption" class="visually-hidden"><?= $e($deptName) ?> workflow contacts</caption>
+        <table class="la-table">
+            <caption id="deptContactsCaption" class="visually-hidden"><?= $e($deptName) ?> leads table</caption>
             <thead>
                 <tr>
                     <th><input type="checkbox" id="selectVisibleContacts" aria-label="Select all visible contacts"></th>
-                    <th>Name</th>
-                    <th>Phone</th>
-                    <th>Source</th>
-                    <th>Department Stage</th>
-                    <th>Call Outcome</th>
-                    <th>Added (IST)</th>
-                    <th>Transfer / WhatsApp</th>
+                    <th>Lead / Phone</th>
+                    <th>Stage &amp; Outcome</th>
+                    <th>Duration</th>
+                    <th>Summary &amp; Audio</th>
+                    <?php if ($isHrCalling): ?>
+                        <th>HR Interview</th>
+                    <?php endif; ?>
+                    <th>Last Activity (IST)</th>
+                    <th>Actions</th>
                 </tr>
             </thead>
             <tbody>
                 <?php if ($leads === []): ?>
-                    <tr><td colspan="8">No contacts match this department filter.</td></tr>
+                    <tr><td colspan="<?= $isHrCalling ? 8 : 7 ?>">No leads match this filter in <?= $e($deptName) ?>.</td></tr>
                 <?php else: ?>
                     <?php foreach ($leads as $lead):
                         $lid = (int) $lead['id'];
+                        $st = (string) $lead['call_status'];
+                        $dotCls = $stageDotClass($st);
+                        $durSec = (int) ($lead['call_duration'] ?? 0);
+                        $durPct = min(100, (int) round(($durSec / 180) * 100));
+                        $durDash = number_format(($durPct / 100) * 69.1, 1, '.', '') . ' 69.1';
                         $waDigits = PhoneNormalizer::whatsappDigits((string) $lead['phone_e164']);
+                        $effectiveTranscript = trim((string) ($lead['transcript'] ?: ($lead['call_transcription'] ?? '')));
+                        $transcriptTurns = CallClassifier::parseTurnsFromRaw($effectiveTranscript);
+                        $hasRecording = !empty($lead['call_id']) && (!empty($lead['call_recording_url']) || !empty($lead['recording_url']));
+                        $historyItems = [];
+                        $leadCalls = $callHistory[$lid] ?? [];
+                        foreach (array_slice($leadCalls, 0, 15) as $historyCall) {
+                            $historyAnalysis = json_decode((string) ($historyCall['analysis_json'] ?? ''), true);
+                            $historyAnalysis = is_array($historyAnalysis) ? $historyAnalysis : [];
+                            $historyTranscript = trim((string) ($historyCall['transcription'] ?? ''));
+                            $historyStructured = $historyAnalysis['structuredOutput'] ?? [];
+                            $historyStructured = is_array($historyStructured) ? $historyStructured : [];
+                            $historySummary = trim((string) ($historyStructured['summary'] ?? $historyStructured['call_summary'] ?? $historyAnalysis['summary'] ?? ''));
+                            if ($historySummary === '' && (string) ($lead['vozon_call_id'] ?? '') === (string) $historyCall['provider_call_id']) {
+                                $historySummary = trim((string) ($lead['interest_summary'] ?: $lead['ai_notes']));
+                            }
+                            if ($historySummary === '') {
+                                $historySummary = 'Call status: ' . (string) $historyCall['status'];
+                            }
+                            $historyItems[] = [
+                                'call_id' => (int) $historyCall['id'],
+                                'call_status' => (string) $historyCall['status'],
+                                'call_duration' => (int) ($historyCall['duration_sec'] ?? 0),
+                                'call_started' => Clock::formatUtcToIst((string) $historyCall['started_at'], 'M d, H:i'),
+                                'agent_name' => (string) ($historyCall['agent_name'] ?? ''),
+                                'interest_summary' => $historySummary,
+                                'transcript' => $historyTranscript,
+                                'transcript_turns' => CallClassifier::parseTurnsFromRaw($historyTranscript),
+                                'has_recording' => !empty($historyCall['recording_url']),
+                            ];
+                        }
+                        $primaryCall = $historyItems[0] ?? null;
+                        $leadPayload = Sanitizer::jsonForScript([
+                            'id' => $lid,
+                            'name' => $lead['name'],
+                            'phone_e164' => $lead['phone_e164'],
+                            'city' => $lead['city'],
+                            'source' => $lead['source'],
+                            'interest_summary' => $primaryCall['interest_summary'] ?? $lead['interest_summary'],
+                            'ai_notes' => $lead['ai_notes'],
+                            'transcript' => $primaryCall['transcript'] ?? $effectiveTranscript,
+                            'transcript_turns' => $primaryCall['transcript_turns'] ?? $transcriptTurns,
+                            'has_recording' => $primaryCall ? $primaryCall['has_recording'] : $hasRecording,
+                            'call_id' => $primaryCall ? $primaryCall['call_id'] : ($lead['call_id'] ? (int) $lead['call_id'] : null),
+                            'call_status' => $primaryCall['call_status'] ?? $st,
+                            'call_duration' => $primaryCall['call_duration'] ?? $durSec,
+                            'call_started' => $primaryCall['call_started'] ?? Clock::formatUtcToIst((string) (!empty($lead['latest_call_at']) ? $lead['latest_call_at'] : $lead['created_at']), 'M d, H:i'),
+                            'agent_name' => $primaryCall['agent_name'] ?? '',
+                            'call_history' => $historyItems,
+                        ]);
+                        $linkedIv = $interviewMap[$lid] ?? null;
+                        $activityTs = (string) (!empty($lead['latest_call_at']) ? $lead['latest_call_at'] : $lead['created_at']);
                         ?>
                         <tr>
                             <td data-label="Select">
-                                <input type="checkbox" class="contact-select-check" value="<?= $lid ?>" aria-label="Select <?= $e((string) $lead['name']) ?>">
+                                <input
+                                    type="checkbox"
+                                    class="contact-select-check"
+                                    value="<?= $lid ?>"
+                                    data-phone="<?= $e((string) $lead['phone_e164']) ?>"
+                                    data-name="<?= $e((string) $lead['name']) ?>"
+                                    data-dnc="<?= (int) $lead['do_not_call'] === 1 ? '1' : '0' ?>"
+                                    aria-label="Select <?= $e((string) $lead['name']) ?>"
+                                >
                             </td>
-                            <td data-label="Name"><strong><?= $e((string) $lead['name']) ?></strong></td>
-                            <td data-label="Phone" class="mono"><?= $e((string) $lead['phone_e164']) ?></td>
-                            <td data-label="Source"><span class="badge badge-info"><?= $e((string) $lead['source']) ?></span></td>
+                            <td data-label="Lead / Phone">
+                                <strong class="mono"><?= $e((string) $lead['phone_e164']) ?></strong>
+                                <div class="text-muted">
+                                    <?= $e((string) $lead['name']) ?>
+                                    <?= !empty($lead['city']) ? ' · ' . $e((string) $lead['city']) : '' ?>
+                                    · <span class="badge badge-info"><?= $e((string) $lead['source']) ?></span>
+                                </div>
+                                <?php if ((int) $lead['do_not_call'] === 1): ?>
+                                    <span class="badge badge-danger">Do Not Call</span>
+                                <?php endif; ?>
+                            </td>
                             <td data-label="Stage">
-                                <?php if ($canEdit): ?>
+                                <div class="mb-12">
+                                    <span class="stage-pill <?= $dotCls ?>"><i class="dot"></i> <?= $e($st) ?></span>
+                                </div>
+                                <?php if ($canEdit && (string) ($lead['department_name'] ?? $deptName) === $deptName): ?>
                                     <form method="POST" action="/department/stage" class="inline-form">
                                         <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
                                         <input type="hidden" name="department" value="<?= $e($deptName) ?>">
                                         <input type="hidden" name="lead_id" value="<?= $lid ?>">
-                                        <select name="department_stage" class="form-control" aria-label="Stage for <?= $e((string) $lead['name']) ?>">
-                                            <?php foreach ($allowedStages as $st): ?>
-                                                <option value="<?= $e($st) ?>" <?= $lead['department_stage'] === $st ? 'selected' : '' ?>><?= $e($st) ?></option>
+                                        <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+                                        <select name="department_stage" class="form-control la-stage-select" aria-label="Stage for <?= $e((string) $lead['name']) ?>">
+                                            <?php foreach ($allowedStages as $stageOpt): ?>
+                                                <option value="<?= $e($stageOpt) ?>" <?= $lead['department_stage'] === $stageOpt ? 'selected' : '' ?>><?= $e($stageOpt) ?></option>
                                             <?php endforeach; ?>
                                         </select>
                                         <button type="submit" class="btn btn-secondary btn-sm">Save</button>
                                     </form>
-                                <?php else: ?>
-                                    <span class="badge badge-neutral"><?= $e((string) $lead['department_stage']) ?></span>
                                 <?php endif; ?>
                             </td>
-                            <td data-label="Call Outcome"><?= $e((string) $lead['call_status']) ?></td>
-                            <td data-label="Added"><?= $e(Clock::formatUtcToIst((string) $lead['created_at'])) ?></td>
+                            <td data-label="Duration">
+                                <div class="la-ring-wrap">
+                                    <svg viewBox="0 0 28 28" class="la-ring-svg" aria-hidden="true">
+                                        <circle cx="14" cy="14" r="11" class="la-ring-track" />
+                                        <circle cx="14" cy="14" r="11" class="la-ring-val" stroke-dasharray="<?= $durDash ?>" />
+                                    </svg>
+                                    <span class="mono"><strong><?= $durSec ?>s</strong></span>
+                                </div>
+                            </td>
+                            <td data-label="Summary &amp; Audio">
+                                <div class="la-summary-clamp"><?= $e((string) ($lead['interest_summary'] ?: ($lead['ai_notes'] ?: 'Pending call'))) ?></div>
+                                <?php if ($leadCalls !== [] || $transcriptTurns !== [] || $hasRecording): ?>
+                                    <button type="button" class="btn btn-secondary btn-sm mt-12" data-view-transcript data-lead-json="<?= $e($leadPayload) ?>">
+                                        <?php if ($leadCalls !== []): ?>
+                                            Call history (<?= count($leadCalls) ?>)
+                                        <?php elseif ($hasRecording): ?>
+                                            ▶ Audio &amp; Transcript
+                                        <?php else: ?>
+                                            Transcript
+                                        <?php endif; ?>
+                                    </button>
+                                <?php endif; ?>
+                            </td>
+                            <?php if ($isHrCalling): ?>
+                                <td data-label="HR Interview">
+                                    <?php if ($linkedIv !== null): ?>
+                                        <a href="/department?name=HR+Interview&amp;stage=<?= rawurlencode((string) $linkedIv['stage']) ?>" class="stage-pill pill-dot-success">
+                                            <i class="dot"></i> <?= $e((string) $linkedIv['stage']) ?>
+                                        </a>
+                                    <?php elseif ($canEdit): ?>
+                                        <form method="POST" action="/department/send-to-interview" class="inline-form">
+                                            <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                                            <input type="hidden" name="lead_id" value="<?= $lid ?>">
+                                            <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+                                            <button type="submit" class="btn btn-secondary btn-sm">Send →</button>
+                                        </form>
+                                    <?php else: ?>
+                                        <span class="text-muted">—</span>
+                                    <?php endif; ?>
+                                </td>
+                            <?php endif; ?>
+                            <td data-label="Activity" class="text-muted"><?= $e(Clock::formatUtcToIst($activityTs, 'M d, H:i')) ?></td>
                             <td data-label="Actions">
-                                <?php if ($canTransfer): ?>
-                                    <form method="POST" action="/department/move" class="inline-form mb-12">
-                                        <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
-                                        <input type="hidden" name="department" value="<?= $e($deptName) ?>">
-                                        <input type="hidden" name="lead_id" value="<?= $lid ?>">
-                                        <select name="target_department" class="form-control" aria-label="Move <?= $e((string) $lead['name']) ?> to department">
-                                            <?php foreach ($allDepartments as $targetDept): ?>
-                                                <option value="<?= $e((string) $targetDept['name']) ?>" <?= $targetDept['name'] === $deptName ? 'selected' : '' ?>><?= $e((string) $targetDept['name']) ?></option>
-                                            <?php endforeach; ?>
-                                        </select>
-                                        <button type="submit" class="btn btn-secondary btn-sm">Move</button>
-                                    </form>
-                                <?php endif; ?>
-                                <?php if ($waDigits !== ''): ?>
-                                    <a href="https://wa.me/<?= $e($waDigits) ?>" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">WhatsApp</a>
-                                <?php endif; ?>
+                                <div class="la-actions-cell">
+                                    <?php if ($canCall && (int) $lead['do_not_call'] === 0): ?>
+                                        <button type="button" class="btn btn-primary btn-sm" data-trigger-call data-lead-id="<?= $lid ?>" data-call-department="<?= $e($deptName) ?>" data-lead-name="<?= $e((string) $lead['name']) ?>" data-lead-phone="<?= $e((string) $lead['phone_e164']) ?>" title="Dial single AI call">Dial</button>
+                                    <?php endif; ?>
+                                    <?php if ($waDigits !== ''): ?>
+                                        <a href="https://wa.me/<?= $e($waDigits) ?>" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" title="Open WhatsApp">WA</a>
+                                    <?php endif; ?>
+                                    <?php if ($canEdit): ?>
+                                        <form method="POST" action="/contacts/dnc" class="inline-form">
+                                            <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                                            <input type="hidden" name="lead_id" value="<?= $lid ?>">
+                                            <input type="hidden" name="department" value="<?= $e($deptName) ?>">
+                                            <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+                                            <button type="submit" class="btn btn-secondary btn-sm"><?= (int) $lead['do_not_call'] === 1 ? 'Allow' : 'DNC' ?></button>
+                                        </form>
+                                    <?php endif; ?>
+                                    <?php if ($canDelete): ?>
+                                        <form method="POST" action="/contacts/delete" class="inline-form" data-confirm="Archive contact #<?= $lid ?>?">
+                                            <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                                            <input type="hidden" name="lead_id" value="<?= $lid ?>">
+                                            <input type="hidden" name="department" value="<?= $e($deptName) ?>">
+                                            <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+                                            <button type="submit" class="btn btn-danger btn-sm">Del</button>
+                                        </form>
+                                    <?php endif; ?>
+                                </div>
                             </td>
                         </tr>
                     <?php endforeach; ?>
@@ -178,4 +452,279 @@ $canEdit = RbacPolicy::can($user, 'leads.edit');
             </tbody>
         </table>
     </div>
+    <?php endif; ?>
 </section>
+
+<!-- Campaigns stay available from a compact left drawer. -->
+<dialog id="deptCampaignDrawer" class="app-dialog campaign-drawer" closedby="any" aria-labelledby="deptCampaignDrawerTitle">
+    <div class="dialog-header">
+        <h2 id="deptCampaignDrawerTitle" class="dialog-title"><?= $e($deptName) ?> Campaigns</h2>
+        <button type="button" class="btn btn-secondary btn-sm" data-close-dialog>Close</button>
+    </div>
+    <div class="dialog-body">
+        <?php if ($canLaunch): ?>
+            <?php if ($showRecentCalls && !$isHrCalling): ?>
+                <a href="<?= $e($contactsUrl) ?>" class="btn btn-primary btn-sm">+ Select contacts to call</a>
+            <?php else: ?>
+                <button type="button" class="btn btn-primary btn-sm" data-trigger-call-batch>+ New Bulk Call Batch</button>
+            <?php endif; ?>
+        <?php endif; ?>
+    <div tabindex="0" role="region" aria-labelledby="deptCampsCaption" class="table-wrapper responsive-stack mt-12">
+        <table class="la-table">
+            <caption id="deptCampsCaption" class="visually-hidden"><?= $e($deptName) ?> campaigns</caption>
+            <thead>
+                <tr>
+                    <th>Campaign Name</th>
+                    <th>Status</th>
+                    <th>Contacts</th>
+                    <th>Progress</th>
+                    <th>Config</th>
+                    <th>Agent</th>
+                    <th>Controls</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php if ($campaigns === []): ?>
+                    <tr><td colspan="7">No campaigns in <?= $e($deptName) ?> yet. Filter leads above and click <strong>Call</strong> to start.</td></tr>
+                <?php else: ?>
+                    <?php foreach ($campaigns as $camp):
+                        $cid = (int) $camp['id'];
+                        $cst = (string) $camp['status'];
+                        $cBadge = match ($cst) {
+                            'active' => 'pill-dot-success',
+                            'paused' => 'pill-dot-warning',
+                            'completed' => 'pill-dot-info',
+                            default => 'pill-dot-muted',
+                        };
+                        ?>
+                        <tr>
+                            <td data-label="Name"><strong><?= $e((string) $camp['name']) ?></strong></td>
+                            <td data-label="Status"><span class="stage-pill <?= $cBadge ?>"><i class="dot"></i> <?= $e(ucfirst($cst)) ?></span></td>
+                            <td data-label="Contacts"><?= (int) $camp['total_contacts'] ?></td>
+                            <td data-label="Progress" class="mono"><?= (int) $camp['contacted_count'] ?> dialed · <?= (int) $camp['pending_count'] ?> pending · <?= (int) $camp['failed_count'] ?> failed</td>
+                            <td data-label="Config" class="mono"><?= (int) $camp['concurrency'] ?>x · <?= (int) $camp['retry_attempts'] ?> retries (<?= (int) $camp['retry_delay_hours'] ?>h)</td>
+                            <td data-label="Agent" class="mono"><?= $e((string) ($camp['vozon_agent_name'] ?: ($camp['vozon_agent_id'] ?: 'Default'))) ?></td>
+                            <td data-label="Controls">
+                                <div class="inline-form">
+                                    <?php if ($canLaunch && in_array($cst, ['active', 'paused'], true)): ?>
+                                        <form method="POST" action="/campaigns/toggle" class="inline-form">
+                                            <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                                            <input type="hidden" name="department" value="<?= $e($deptName) ?>">
+                                            <input type="hidden" name="campaign_id" value="<?= $cid ?>">
+                                            <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+                                            <button type="submit" class="btn btn-secondary btn-sm"><?= $cst === 'active' ? 'Pause' : 'Resume' ?></button>
+                                        </form>
+                                    <?php endif; ?>
+                                    <?php if ($canManageCampaigns): ?>
+                                        <form method="POST" action="/campaigns/delete" class="inline-form" data-confirm="Delete campaign <?= $e((string) $camp['name']) ?>?">
+                                            <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                                            <input type="hidden" name="department" value="<?= $e($deptName) ?>">
+                                            <input type="hidden" name="campaign_id" value="<?= $cid ?>">
+                                            <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+                                            <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                                        </form>
+                                    <?php endif; ?>
+                                </div>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            </tbody>
+        </table>
+    </div>
+    </div>
+</dialog>
+
+<!-- Call Selected / Filtered Batch Dialog -->
+<dialog id="deptCallBatchDialog" class="app-dialog" closedby="any" aria-labelledby="deptCallBatchTitle">
+    <div class="dialog-header">
+        <div>
+            <h1 id="deptCallBatchTitle" class="dialog-title">Start Bulk AI Calling</h1>
+            <div class="text-muted"><?= $e($deptName) ?> · Window <?= $e((string) $dept['calling_start']) ?>–<?= $e((string) $dept['calling_end']) ?> IST</div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" data-close-dialog>Close</button>
+    </div>
+    <form method="POST" action="/department/call-batch" data-validate="true">
+        <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+        <input type="hidden" name="department" value="<?= $e($deptName) ?>">
+        <input type="hidden" name="selected_ids" id="callBatchSelectedIds" value="[]">
+        <input type="hidden" name="filter_stage" value="<?= $e($stageFilter) ?>">
+        <input type="hidden" name="filter_source" value="<?= $e($sourceFilter) ?>">
+        <input type="hidden" name="filter_date_preset" value="<?= $e($datePreset) ?>">
+        <input type="hidden" name="filter_q" value="<?= $e($search) ?>">
+        <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+        <div class="dialog-body">
+            <div class="software-card">
+                <strong id="callBatchSummary">All <?= $callableCount ?> filtered contact(s) auto-selected</strong>
+                <div id="callBatchNumbersPreview" class="text-muted mono mt-12"></div>
+            </div>
+            <div class="field">
+                <label for="cbName">Batch / Campaign Name *</label>
+                <input id="cbName" name="campaign_name" type="text" class="form-control" required maxlength="150" value="<?= $e($defaultCampName) ?>">
+            </div>
+            <div class="field">
+                <label for="cbAgentSelect">Vozon AI Voice Agent *</label>
+                <select id="cbAgentSelect" name="launch_agent_id" class="form-control department-agent-select" data-selected="<?= $e($boundAgentId) ?>">
+                    <option value="<?= $e($boundAgentId) ?>">Loading Vozon agents...</option>
+                </select>
+                <span class="text-muted">Only Live Vozon agents can place calls.</span>
+            </div>
+            <div class="grid-2">
+                <div class="field">
+                    <label for="cbConcurrency">Concurrency (parallel calls)</label>
+                    <input id="cbConcurrency" name="concurrency" type="number" min="1" max="10" value="3" class="form-control" required>
+                </div>
+                <div class="field">
+                    <label for="cbDailyLimit">Daily Call Limit</label>
+                    <input id="cbDailyLimit" name="daily_limit" type="number" min="1" max="5000" value="250" class="form-control" required>
+                </div>
+                <div class="field">
+                    <label for="cbRetries">Retry Attempts</label>
+                    <input id="cbRetries" name="retry_attempts" type="number" min="0" max="5" value="1" class="form-control" required>
+                </div>
+                <div class="field">
+                    <label for="cbRetryDelay">Retry After (Hours)</label>
+                    <input id="cbRetryDelay" name="retry_delay_hours" type="number" min="1" max="168" value="24" class="form-control" required>
+                </div>
+            </div>
+            <label class="inline-form">
+                <input type="checkbox" name="detect_voicemail" value="1">
+                <span>Enable voicemail detection</span>
+            </label>
+        </div>
+        <div class="dialog-footer">
+            <button type="button" class="btn btn-secondary" data-close-dialog>Cancel</button>
+            <button type="submit" class="btn btn-primary">Launch &amp; Call Now</button>
+        </div>
+    </form>
+</dialog>
+
+<!-- Integrated CSV Bulk Import & Auto-Call Dialog -->
+<dialog id="deptCsvImportDialog" class="app-dialog" closedby="any" aria-labelledby="deptCsvTitle">
+    <div class="dialog-header">
+        <div>
+            <h1 id="deptCsvTitle" class="dialog-title">CSV Bulk Import → <?= $e($deptName) ?></h1>
+            <div class="text-muted">Required columns: Name, Phone. Optional: Email, City, Source.</div>
+        </div>
+        <button type="button" class="btn btn-secondary btn-sm" data-close-dialog>Close</button>
+    </div>
+    <form method="POST" action="/department/csv-import" enctype="multipart/form-data" data-validate="true">
+        <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+        <input type="hidden" name="department" value="<?= $e($deptName) ?>">
+        <div class="dialog-body">
+            <div class="field">
+                <label for="deptCsvFile">Choose CSV / TXT File *</label>
+                <input id="deptCsvFile" name="csv_file" type="file" accept=".csv,.txt" class="form-control" required>
+            </div>
+            <div class="field">
+                <label for="deptCsvSource">Default Source Channel</label>
+                <select id="deptCsvSource" name="default_source" class="form-control">
+                    <?php foreach ($sources as $src): ?>
+                        <option value="<?= $e($src) ?>"><?= $e($src) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <label class="inline-form mb-12">
+                <input type="checkbox" name="start_calling" value="1" checked>
+                <span><strong>Start calling immediately after import</strong></span>
+            </label>
+            <div class="field">
+                <label for="csvAgentSelect">Vozon AI Agent</label>
+                <select id="csvAgentSelect" name="launch_agent_id" class="form-control department-agent-select" data-selected="<?= $e($boundAgentId) ?>">
+                    <option value="<?= $e($boundAgentId) ?>">Default Department Agent</option>
+                </select>
+            </div>
+            <div class="grid-2">
+                <div class="field">
+                    <label for="csvConcurrency">Concurrency</label>
+                    <input id="csvConcurrency" name="concurrency" type="number" min="1" max="10" value="3" class="form-control">
+                </div>
+                <div class="field">
+                    <label for="csvRetries">Retry Attempts</label>
+                    <input id="csvRetries" name="retry_attempts" type="number" min="0" max="5" value="1" class="form-control">
+                </div>
+            </div>
+            <div class="field">
+                <label for="csvRetryDelay">Retry After (Hours)</label>
+                <input id="csvRetryDelay" name="retry_delay_hours" type="number" min="1" max="168" value="24" class="form-control">
+            </div>
+        </div>
+        <div class="dialog-footer">
+            <a href="/upload?download_template=1" class="btn btn-secondary">Download CSV Template</a>
+            <button type="button" class="btn btn-secondary" data-close-dialog>Cancel</button>
+            <button type="submit" class="btn btn-primary">Import &amp; Start Calling</button>
+        </div>
+    </form>
+</dialog>
+
+<!-- Quick Add Lead Dialog (scoped to this department) -->
+<dialog id="deptAddLeadDialog" class="app-dialog" closedby="any" aria-labelledby="deptAddLeadTitle">
+    <div class="dialog-header">
+        <h1 id="deptAddLeadTitle" class="dialog-title">Add Lead to <?= $e($deptName) ?></h1>
+        <button type="button" class="btn btn-secondary btn-sm" data-close-dialog>Close</button>
+    </div>
+    <form method="POST" action="/contacts/add" data-validate="true">
+        <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+        <input type="hidden" name="department" value="<?= $e($deptName) ?>">
+        <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+        <div class="dialog-body">
+            <div class="field">
+                <label for="deptAddSource">Source Channel *</label>
+                <select id="deptAddSource" name="source" class="form-control" required>
+                    <?php foreach ($sources as $src): ?>
+                        <option value="<?= $e($src) ?>"><?= $e($src) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="field">
+                <label for="deptAddName">Full Name *</label>
+                <input id="deptAddName" name="name" type="text" class="form-control" required maxlength="120">
+            </div>
+            <div class="field">
+                <label for="deptAddPhone">Phone Number *</label>
+                <input id="deptAddPhone" name="phone" type="tel" class="form-control" required placeholder="+91 9820012345">
+            </div>
+            <div class="grid-2">
+                <div class="field">
+                    <label for="deptAddCity">City</label>
+                    <input id="deptAddCity" name="city" type="text" class="form-control" maxlength="80">
+                </div>
+                <div class="field">
+                    <label for="deptAddEmail">Email</label>
+                    <input id="deptAddEmail" name="email" type="email" class="form-control" maxlength="150">
+                </div>
+            </div>
+            <label class="inline-form">
+                <input type="checkbox" name="auto_call" value="1" checked>
+                <span>Queue automatic AI call</span>
+            </label>
+        </div>
+        <div class="dialog-footer">
+            <button type="button" class="btn btn-secondary" data-close-dialog>Cancel</button>
+            <button type="submit" class="btn btn-primary">Save Lead</button>
+        </div>
+    </form>
+</dialog>
+
+<?php require __DIR__ . '/_transcript_modal.php'; ?>
+
+<dialog id="aiCallDialog" class="app-dialog" aria-labelledby="aiCallName">
+    <div class="dialog-header">
+        <div>
+            <h1 id="aiCallName" class="dialog-title">Triggering Call</h1>
+            <div id="aiCallPhone" class="text-muted mono"></div>
+        </div>
+        <span id="aiCallTimer" class="badge badge-success mono">00:00</span>
+    </div>
+    <div class="dialog-body">
+        <p id="aiCallStatus"><strong>Connecting...</strong></p>
+        <p id="aiCallNotes" class="text-muted mt-12"></p>
+        <div id="aiCallLiveBox" class="mt-12 hidden">
+            <audio id="aiCallAudio" controls preload="metadata" class="audio-player mb-12 hidden" data-audio-player></audio>
+            <div id="aiCallTurns" class="transcript-thread"></div>
+        </div>
+    </div>
+    <div class="dialog-footer">
+        <button type="button" class="btn btn-primary" data-close-dialog autofocus>Close</button>
+    </div>
+</dialog>

@@ -5,6 +5,9 @@ use LeadOps\Security\Sanitizer;
 
 $e = static fn (?string $v): string => Sanitizer::e($v);
 $nonce = $cspNonce ?? '';
+$assetRoot = dirname(__DIR__, 3) . '/public/assets';
+$cssVersion = (string) (@filemtime($assetRoot . '/css/app.css') ?: '1');
+$jsVersion = (string) (@filemtime($assetRoot . '/js/app.js') ?: '1');
 ?>
 <!DOCTYPE html>
 <html lang="en">
@@ -12,7 +15,7 @@ $nonce = $cspNonce ?? '';
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Sign in - <?= $e($appName ?? 'LeadOps Enterprise') ?></title>
-    <link rel="stylesheet" href="/assets/css/app.css">
+    <link rel="stylesheet" href="/assets/css/app.css?v=<?= rawurlencode($cssVersion) ?>">
 </head>
 <body>
     <main class="login-shell">
@@ -85,6 +88,6 @@ $nonce = $cspNonce ?? '';
             </form>
         </section>
     </main>
-    <script defer nonce="<?= $e($nonce) ?>" src="/assets/js/app.js"></script>
+    <script defer nonce="<?= $e($nonce) ?>" src="/assets/js/app.js?v=<?= rawurlencode($jsVersion) ?>"></script>
 </body>
 </html>

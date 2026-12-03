@@ -47,7 +47,7 @@ final class CampaignService
      * @param array<string, mixed> $input
      * @return array{ok: bool, error?: string, campaign_id?: int}
      */
-    public function createCampaign(array $input, array $leadIds, int $actorUserId, string $actorName, string $ip): array
+    public function createCampaign(array $input, array $leadIds, int $actorUserId, string $actorName, string $ip, bool $linkedDepartmentCall = false): array
     {
         $deptId = (int) ($input['department_id'] ?? 0);
         $dept = $this->departments->findById($deptId);
@@ -62,7 +62,9 @@ final class CampaignService
             return ['ok' => false, 'error' => 'Campaign name, audience, and data source are mandatory.'];
         }
 
-        $verifiedLeads = $this->leads->findByIdsInDepartment($leadIds, $deptId);
+        $verifiedLeads = $linkedDepartmentCall
+            ? $this->leads->findByIdsForDepartmentCall($leadIds, $deptId, (string) $dept['name'])
+            : $this->leads->findByIdsInDepartment($leadIds, $deptId);
         if ($verifiedLeads === []) {
             return ['ok' => false, 'error' => 'Select at least one real contact belonging to this department.'];
         }

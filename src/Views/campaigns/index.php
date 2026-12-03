@@ -25,7 +25,7 @@ foreach ($allCampaigns as $c) {
 }
 
 $bootPayload = Sanitizer::jsonForScript([
-    'leadsBySource' => $leadsBySource,
+    'selectedDeptName' => $selectedDept ? (string) $selectedDept['name'] : '',
     'prefilledContacts' => $prefilledContacts,
     'autoOpenWizard' => $autoOpenWizard,
     'autoLaunchCampaign' => $autoLaunchCampaign,

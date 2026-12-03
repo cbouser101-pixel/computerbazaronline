@@ -53,15 +53,16 @@ final class CallDispatchService
     }
 
     /**
-     * @return array{sent: int, waiting: int, failed: int, reclaimed: int}
+     * @return array{sent: int, waiting: int, failed: int, reclaimed: int, last_error: string}
      */
     public function dispatchDueJobs(int $batchSize = 10, string $workerId = '', ?int $campaignId = null): array
     {
         $worker = $workerId !== '' ? $workerId : ('w-' . getmypid() . '-' . bin2hex(random_bytes(3)));
         $reclaimed = $this->jobs->reclaimExpiredLeases();
-        $result = ['sent' => 0, 'waiting' => 0, 'failed' => 0, 'reclaimed' => $reclaimed];
+        $result = ['sent' => 0, 'waiting' => 0, 'failed' => 0, 'reclaimed' => $reclaimed, 'last_error' => ''];
 
         if (!$this->vozon->isConfigured()) {
+            $result['last_error'] = 'Vozon API key is not configured.';
             return $result;
         }
 
@@ -74,6 +75,7 @@ final class CallDispatchService
         $agentsResp = $this->vozon->listAgents();
         if (!$agentsResp['success']) {
             $result['waiting'] = count($candidates);
+            $result['last_error'] = 'Could not verify Vozon agents: ' . $agentsResp['error'];
             return $result;
         }
         $liveAgents = [];
@@ -139,6 +141,7 @@ final class CallDispatchService
                 : (string) $job['dept_agent_id'];
             if ($agentId === '' || !isset($liveAgents[$agentId])) {
                 $result['waiting']++;
+                $result['last_error'] = 'The campaign agent is not Live in Vozon.';
                 continue;
             }
 
@@ -147,6 +150,7 @@ final class CallDispatchService
                 $this->jobs->markFailedOrRetry($jobId, 'failed', 'Invalid international E.164 phone number.');
                 $this->updateCampaignContact($campaignId, $leadId, 'failed', 'Invalid phone number');
                 $result['failed']++;
+                $result['last_error'] = 'Invalid international E.164 phone number.';
                 continue;
             }
 
@@ -184,6 +188,9 @@ final class CallDispatchService
             );
 
             if (!$callRes['success']) {
+                $result['last_error'] = $callRes['uncertain_timeout']
+                    ? 'Vozon timed out; verify its call history before retrying this contact.'
+                    : $callRes['error'];
                 if ($callRes['uncertain_timeout']) {
                     $this->jobs->markFailedOrRetry($jobId, 'uncertain', 'Provider timeout; verify Vozon history before retry.');
                     $this->updateCampaignContact($campaignId, $leadId, 'failed', 'Timeout - uncertain state');
@@ -255,7 +262,7 @@ final class CallDispatchService
      *
      * @return array<string, mixed>
      */
-    public function triggerManualCall(int $leadId, int $actorUserId, string $actorName, string $ip): array
+    public function triggerManualCall(int $leadId, int $actorUserId, string $actorName, string $ip, ?array $callingDepartment = null): array
     {
         $lead = $this->leads->findById($leadId);
         if ($lead === null) {
@@ -270,28 +277,27 @@ final class CallDispatchService
             return ['success' => false, 'http_code' => 422, 'error' => 'Contact does not have a valid E.164 phone number.'];
         }
 
-        $agentId = trim((string) ($lead['department_agent_id'] ?? ''));
+        $agentId = trim((string) ($callingDepartment['vozon_agent_id'] ?? $lead['department_agent_id'] ?? ''));
         if ($agentId === '') {
             $agentId = $this->defaultAgentId;
-        }
-        if ($agentId === '') {
-            return ['success' => false, 'http_code' => 422, 'error' => 'No Vozon agent is configured for this department.'];
         }
 
         $agentsResp = $this->vozon->listAgents();
         if (!$agentsResp['success']) {
             return ['success' => false, 'http_code' => $agentsResp['http_code'] ?: 503, 'error' => $agentsResp['error']];
         }
-        $deptName = (string) ($lead['department_name'] ?? '');
+        $deptName = (string) ($callingDepartment['name'] ?? $lead['department_name'] ?? '');
         $agentName = $agentId;
         $agentIsLive = false;
         $matchedConfigured = false;
-        foreach ($agentsResp['agents'] as $agent) {
-            if ((string) $agent['id'] === $agentId) {
-                $matchedConfigured = true;
-                $agentName = (string) $agent['name'];
-                $agentIsLive = VozonAgentStatus::isUsable((string) ($agent['status'] ?? ''));
-                break;
+        if ($agentId !== '') {
+            foreach ($agentsResp['agents'] as $agent) {
+                if ((string) $agent['id'] === $agentId) {
+                    $matchedConfigured = true;
+                    $agentName = (string) $agent['name'];
+                    $agentIsLive = VozonAgentStatus::isUsable((string) ($agent['status'] ?? ''));
+                    break;
+                }
             }
         }
         if (!$matchedConfigured) {
@@ -308,14 +314,20 @@ final class CallDispatchService
             }
         }
         if (!$agentIsLive) {
-            return ['success' => false, 'http_code' => 422, 'error' => 'Assigned Vozon agent is not Live in the connected account.'];
+            return [
+                'success' => false,
+                'http_code' => 422,
+                'error' => $agentId === ''
+                    ? 'No Vozon agent is configured for this department.'
+                    : 'Assigned Vozon agent is not Live in the connected account.',
+            ];
         }
 
         $idemKey = 'manual:lead:' . $leadId . ':' . gmdate('YmdHi') . ':' . bin2hex(random_bytes(3));
         $callRes = $this->vozon->triggerOutboundCall($agentId, $phone, [
             'leadId' => (string) $leadId,
             'name' => (string) $lead['name'],
-            'department' => (string) $lead['department_name'],
+            'department' => $deptName,
             'source' => (string) $lead['source'],
             'trigger' => 'manual_dashboard',
         ], $idemKey);
@@ -350,7 +362,7 @@ final class CallDispatchService
             $localCallId = $this->calls->upsertByProviderCallId([
                 'provider_call_id' => $callId,
                 'lead_id' => $leadId,
-                'department_id' => (int) $lead['department_id'],
+                'department_id' => (int) ($callingDepartment['id'] ?? $lead['department_id']),
                 'agent_id' => $agentId,
                 'agent_name' => $agentName,
                 'from_number' => (string) ($data['callerNumber'] ?? ''),
