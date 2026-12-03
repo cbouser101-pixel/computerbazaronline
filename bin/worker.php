@@ -29,10 +29,12 @@ $runTick = static function () use ($container): void {
     if ($container->vozon->isConfigured()) {
         $synced = $container->syncService->syncIncremental(false);
     }
+    $analyzed = $container->callAnalysisService->processPending(2);
     $container->logger->info('Worker tick completed', [
         'scheduled_started' => $scheduled,
         'dispatched' => $dispatched,
         'calls_synced' => $synced['calls_synced'] ?? 0,
+        'calls_analyzed' => $analyzed,
         'crm_callbacks_delivered' => $crmCallbacks,
     ]);
 };

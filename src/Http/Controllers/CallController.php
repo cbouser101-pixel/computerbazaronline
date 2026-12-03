@@ -304,6 +304,13 @@ final class CallController
                     $this->c->db->pdo()->prepare(
                         'UPDATE `calls` SET `recording_url` = COALESCE(NULLIF(?, \'\'), `recording_url`), `transcription` = COALESCE(NULLIF(?, \'\'), `transcription`), `updated_at` = ? WHERE `id` = ?'
                     )->execute([$freshSafe ?? '', $freshTranscript, Clock::utcNow(), $callId]);
+                    if ($freshTranscript !== '' && trim($freshTranscript) !== trim((string) ($call['transcription'] ?? ''))) {
+                        $this->c->db->pdo()->prepare(
+                            "UPDATE `calls` SET `ai_analysis_status` = 'pending', `ai_analysis_hash` = NULL,
+                             `ai_analysis_attempts` = 0, `ai_analysis_locked_until` = NULL, `ai_analysis_error` = NULL
+                             WHERE `id` = ?"
+                        )->execute([$callId]);
+                    }
                     if (!empty($call['lead_id'])) {
                         $this->c->db->pdo()->prepare(
                             'UPDATE `leads` SET `recording_url` = COALESCE(NULLIF(?, \'\'), `recording_url`), `transcript` = COALESCE(NULLIF(?, \'\'), `transcript`), `updated_at` = ? WHERE `id` = ?'

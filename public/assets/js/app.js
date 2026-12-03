@@ -414,6 +414,8 @@
         if (facts && factsText) {
             var parts = [lead.call_started, lead.call_status, lead.agent_name];
             if (lead.call_duration !== undefined) parts.push(String(lead.call_duration) + 's');
+            if (lead.interview_ready) parts.push('Interview ready: ' + lead.interview_ready);
+            if (lead.analysis_reason) parts.push('Reason: ' + lead.analysis_reason);
             factsText.textContent = parts.filter(Boolean).join(' · ');
             facts.classList.toggle('hidden', !factsText.textContent);
         }

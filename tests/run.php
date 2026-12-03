@@ -196,6 +196,43 @@ function makeTestContainer(string $root, ?FakeVozonClient $vozon = null): array
 
 $t = new TestRunner();
 
+$t->run('OpenAI transcript analysis stores a structured outcome and does not reprocess unchanged calls', function () use ($t, $root): void {
+    [$c] = makeTestContainer($root);
+    $callId = $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'analysis_test_call',
+        'agent_id' => 'agent_hr_live',
+        'status' => 'completed',
+        'transcription' => 'Candidate: I am interested and available for an interview tomorrow.',
+        'analysis_json' => '{}',
+        'started_at' => Clock::utcNow(),
+    ]);
+    $requestCount = 0;
+    $fakeResponse = static function (array $body) use (&$requestCount): array {
+        $requestCount++;
+        if (($body['store'] ?? true) !== false || ($body['text']['format']['type'] ?? '') !== 'json_schema') {
+            throw new RuntimeException('Structured, non-stored response required');
+        }
+        return [
+            'status' => 'completed',
+            'output' => [['content' => [['type' => 'output_text', 'text' => json_encode([
+                'summary' => 'Candidate is interested and available tomorrow.',
+                'interest' => 'interested',
+                'interview_ready' => 'yes',
+                'reason' => 'Candidate explicitly confirmed availability.',
+            ])]]]],
+        ];
+    };
+    $service = new \LeadOps\Services\OpenAiCallAnalysisService($c->db->pdo(), $c->logger, 'test-key', 'gpt-4.1-mini', $fakeResponse);
+    $t->assertSame(1, $service->processPending());
+    $call = $c->callRepo->findById($callId);
+    $analysis = json_decode((string) $call['analysis_json'], true);
+    $t->assertSame('done', $call['ai_analysis_status']);
+    $t->assertSame('Interview Interested', $analysis['openai']['outcome']);
+    $t->assertSame('yes', $analysis['openai']['interview_ready']);
+    $t->assertSame(0, $service->processPending());
+    $t->assertSame(1, $requestCount);
+});
+
 // --- UNIT TESTS ---
 $t->run('PhoneNormalizer normalizes Indian and international numbers and rejects invalid ones', function () use ($t): void {
     $t->assertSame('+919820012345', PhoneNormalizer::toE164('9820012345'));

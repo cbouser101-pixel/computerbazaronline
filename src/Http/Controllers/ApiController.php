@@ -134,6 +134,7 @@ final class ApiController
         $scheduled = $this->c->campaignService->processDueScheduledCampaigns();
         $dispatched = $this->c->dispatchService->dispatchDueJobs((int) $this->c->appConfig->get('worker.batch_size', 10));
         $crmCallbacks = $this->c->crmWebhookService->deliverDueEvents((int) $this->c->appConfig->get('worker.batch_size', 10));
+        $analyzed = $this->c->callAnalysisService->processPending(1);
         return Response::json([
             'success' => true,
             'scheduled_started' => $scheduled,
@@ -142,6 +143,7 @@ final class ApiController
             'failed' => $dispatched['failed'],
             'reclaimed' => $dispatched['reclaimed'],
             'crm_callbacks_delivered' => $crmCallbacks,
+            'calls_analyzed' => $analyzed,
         ]);
     }
 

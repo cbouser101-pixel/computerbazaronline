@@ -37,7 +37,7 @@ Calls are queued, then sent by the background worker inside the campaign's IST c
    ```bash
    if [ ! -f .env ]; then cp .env.example .env; fi
    ```
-   Fill in the real Plesk MySQL database name, username, and password; generate `APP_KEY`; set the public HTTPS `LEADOPS_BASE_URL`; and fill in Vozon credentials if using Vozon. Review the other settings in that same file. Do not commit `.env`.
+   Fill in the real Plesk MySQL database name, username, and password; generate `APP_KEY`; set the public HTTPS `LEADOPS_BASE_URL`; and fill in Vozon credentials if using Vozon. For transcript analysis, add `OPENAI_API_KEY` and optionally `OPENAI_MODEL=gpt-4.1-mini` to this server-side `.env`. The worker analyzes completed calls with transcripts in small batches; no key means analysis is disabled. Review the other settings in that same file. Do not commit `.env`.
 3. Run migrations from the application root after every release so numbered schema updates are applied. On a new installation, seed the starter departments and admin user once:
    ```bash
    php bin/migrate.php

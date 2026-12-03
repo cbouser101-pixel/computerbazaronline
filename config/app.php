@@ -53,6 +53,10 @@ return [
         'lease_seconds' => 120,
         'batch_size' => 10,
     ],
+    'openai' => [
+        'api_key' => \LeadOps\Core\Env::get('OPENAI_API_KEY', ''),
+        'model' => \LeadOps\Core\Env::get('OPENAI_MODEL', 'gpt-4.1-mini'),
+    ],
     'crm' => [
         'result_webhook_url' => \LeadOps\Core\Env::get('CRM_RESULT_WEBHOOK_URL', ''),
         'result_webhook_secret' => \LeadOps\Core\Env::get('CRM_RESULT_WEBHOOK_SECRET', ''),

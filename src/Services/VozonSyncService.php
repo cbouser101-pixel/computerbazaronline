@@ -480,6 +480,16 @@ final class VozonSyncService
             $classifierCall['transcript'] = (string) $existingCall['transcription'];
         }
         $mappedOutcome = CallClassifier::classify($classifierCall);
+        $effectiveTranscript = $transcript !== '' ? $transcript : (string) ($existingCall['transcription'] ?? '');
+        $transcriptChanged = $existingCall !== null && $transcript !== ''
+            && trim($transcript) !== trim((string) ($existingCall['transcription'] ?? ''));
+        $openAi = is_array($existingAnalysis['openai'] ?? null) ? $existingAnalysis['openai'] : null;
+        if ($openAi !== null && !$transcriptChanged
+            && ($openAi['transcript_hash'] ?? '') === hash('sha256', trim($effectiveTranscript))) {
+            $mappedOutcome = (string) ($openAi['outcome'] ?? $mappedOutcome);
+        } else {
+            $openAi = null;
+        }
 
         $sentimentRaw = $call['sentiment'] ?? ($existingAnalysis['sentiment'] ?? 'neutral');
         if (is_array($sentimentRaw)) {
@@ -488,7 +498,7 @@ final class VozonSyncService
         $sentiment = strtolower((string) $sentimentRaw);
         $comfort = $sentiment === 'positive' ? 'comfortable' : ($sentiment === 'negative' ? 'uncomfortable' : 'not_assessed');
 
-        $analysisJson = json_encode([
+        $analysisData = [
             'comfort' => $comfort,
             'sentiment' => $sentiment,
             'reason' => 'Evaluated from Vozon call outcome and transcript.',
@@ -499,7 +509,12 @@ final class VozonSyncService
             'structuredOutput' => $structured,
             'outcome' => $mappedOutcome,
             'metadata' => $metadata,
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        ];
+        if ($openAi !== null) {
+            $analysisData['openai'] = $openAi;
+            $analysisData['summary'] = (string) ($openAi['summary'] ?? '');
+        }
+        $analysisJson = json_encode($analysisData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
         $startedUtc = isset($call['startedAt'])
             ? Clock::parseProviderIsoToUtc((string) $call['startedAt'])
@@ -636,6 +651,12 @@ final class VozonSyncService
             'analysis_json' => $analysisJson,
             'started_at' => $startedUtc,
         ]);
+        if ($transcriptChanged) {
+            $this->db->pdo()->prepare(
+                "UPDATE `calls` SET `ai_analysis_status` = 'pending', `ai_analysis_hash` = NULL,
+                 `ai_analysis_attempts` = 0, `ai_analysis_locked_until` = NULL, `ai_analysis_error` = NULL WHERE `id` = ?"
+            )->execute([$localCallId]);
+        }
 
         if ($campaignId !== null && $leadId !== null) {
             $terminal = in_array(strtolower($status), ['completed', 'ended', 'user-ended', 'agent-ended', 'success'], true);

@@ -48,8 +48,15 @@ $callPageUrl = static function (int $page) use ($currentParams): string {
             };
             $analysis = json_decode((string) ($rc['analysis_json'] ?? ''), true);
             $analysis = is_array($analysis) ? $analysis : [];
+            $aiAnalysis = is_array($analysis['openai'] ?? null) ? $analysis['openai'] : [];
+            if (($aiAnalysis['transcript_hash'] ?? '') !== hash('sha256', trim((string) ($rc['transcription'] ?? '')))) {
+                if ($aiAnalysis !== []) {
+                    unset($analysis['outcome'], $analysis['summary']);
+                }
+                $aiAnalysis = [];
+            }
             $structured = is_array($analysis['structuredOutput'] ?? null) ? $analysis['structuredOutput'] : [];
-            $outcome = trim((string) ($analysis['outcome'] ?? ''));
+            $outcome = trim((string) ($aiAnalysis['outcome'] ?? $analysis['outcome'] ?? ''));
             if ($outcome === '') {
                 $outcome = CallClassifier::classify([
                     'status' => $status,
@@ -58,7 +65,7 @@ $callPageUrl = static function (int $page) use ($currentParams): string {
                     'transcript' => (string) ($rc['transcription'] ?? ''),
                 ]);
             }
-            $summary = trim((string) ($structured['summary'] ?? $structured['call_summary'] ?? $analysis['summary'] ?? ''));
+            $summary = trim((string) ($aiAnalysis['summary'] ?? $analysis['summary'] ?? $structured['summary'] ?? $structured['call_summary'] ?? ''));
             if ($summary === '') {
                 $summary = $outcome;
             }
@@ -79,6 +86,8 @@ $callPageUrl = static function (int $page) use ($currentParams): string {
                 'phone_e164' => $phoneShown,
                 'source' => (string) ($rc['lead_source'] ?? ''),
                 'interest_summary' => $summary,
+                'interview_ready' => (string) ($aiAnalysis['interview_ready'] ?? ''),
+                'analysis_reason' => (string) ($aiAnalysis['reason'] ?? ''),
                 'transcript' => (string) ($rc['transcription'] ?? ''),
                 'has_recording' => $hasRecording,
                 'call_id' => $callId,
@@ -123,6 +132,9 @@ $callPageUrl = static function (int $page) use ($currentParams): string {
                     <div class="call-log-status-pills">
                         <span class="stage-pill <?= $statusClass ?>"><i class="dot"></i> <?= Sanitizer::e(strtoupper($status)) ?></span>
                         <span class="call-interest"><?= Sanitizer::e($outcome) ?></span>
+                        <?php if (in_array($aiAnalysis['interview_ready'] ?? '', ['yes', 'no', 'unclear'], true)): ?>
+                            <span class="call-interest" title="AI assessment from transcript">Interview: <?= Sanitizer::e((string) $aiAnalysis['interview_ready']) ?></span>
+                        <?php endif; ?>
                     </div>
                 </div>
                 <div class="call-log-cell">

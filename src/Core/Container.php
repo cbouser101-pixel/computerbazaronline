@@ -24,6 +24,7 @@ use LeadOps\Services\CampaignService;
 use LeadOps\Services\CrmWebhookService;
 use LeadOps\Services\CsvImportService;
 use LeadOps\Services\LeadIngestionService;
+use LeadOps\Services\OpenAiCallAnalysisService;
 use LeadOps\Services\VozonSyncService;
 
 final class Container
@@ -60,6 +61,7 @@ final class Container
     public CampaignService $campaignService;
     public CsvImportService $csvImportService;
     public AnalyticsService $analyticsService;
+    public OpenAiCallAnalysisService $callAnalysisService;
 
     public string $cspNonce = '';
 
@@ -148,5 +150,11 @@ final class Container
         );
         $this->csvImportService = new CsvImportService($this->ingestionService, $this->deptRepo);
         $this->analyticsService = new AnalyticsService($pdo, $this->interviewRepo);
+        $this->callAnalysisService = new OpenAiCallAnalysisService(
+            $pdo,
+            $logger,
+            (string) $appConfig->get('openai.api_key', ''),
+            (string) $appConfig->get('openai.model', 'gpt-4.1-mini')
+        );
     }
 }
