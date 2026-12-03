@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 use LeadOps\Core\Clock;
 use LeadOps\Domain\Call\CallClassifier;
+use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Security\Sanitizer;
 
 /** @var list<array<string, mixed>> $recentCalls */
@@ -34,6 +35,11 @@ $callPageUrl = static function (int $page) use ($currentParams): string {
             $leadId = (int) ($rc['lead_id'] ?? 0);
             $leadName = trim((string) ($rc['lead_name'] ?? '')) ?: 'Name unavailable';
             $phoneShown = (string) (($rc['direction'] ?? 'outbound') === 'inbound' ? ($rc['from_number'] ?: $rc['to_number']) : ($rc['to_number'] ?: $rc['from_number']));
+            $leadPhone = (string) ($rc['lead_phone_e164'] ?? '');
+            $phoneMismatch = $leadId > 0 && PhoneNormalizer::toE164($phoneShown) !== PhoneNormalizer::toE164($leadPhone);
+            if ($phoneMismatch) {
+                $leadName = 'Name unavailable';
+            }
             $status = strtolower((string) ($rc['status'] ?? 'unknown'));
             $statusClass = match (true) {
                 in_array($status, ['completed', 'ended', 'user-ended', 'agent-ended', 'success'], true) => 'pill-dot-success',
@@ -62,7 +68,7 @@ $callPageUrl = static function (int $page) use ($currentParams): string {
             $providerCallId = (string) ($rc['provider_call_id'] ?? ('call-' . $callId));
             $duration = (int) ($rc['duration_sec'] ?? 0);
             $durationShown = $duration > 0 ? sprintf('%d:%02d', intdiv($duration, 60), $duration % 60) : 'N/A';
-            $leadCanBeCalled = $leadId > 0 && (int) ($rc['lead_do_not_call'] ?? 0) === 0
+            $leadCanBeCalled = $leadId > 0 && !$phoneMismatch && (int) ($rc['lead_do_not_call'] ?? 0) === 0
                 && ((int) ($rc['lead_department_id'] ?? 0) === (int) $dept['id']
                     || ($deptName === 'HR Calling'
                         && ((string) ($rc['lead_call_status'] ?? '') === 'Interview Interested' || !empty($rc['lead_has_interview']))));
@@ -110,6 +116,7 @@ $callPageUrl = static function (int $page) use ($currentParams): string {
                     <span class="call-log-label"><?= ($rc['direction'] ?? '') === 'inbound' ? 'Caller' : 'Called to' ?></span>
                     <strong class="call-log-value"><?= Sanitizer::e($leadName) ?></strong>
                     <span class="call-log-subvalue mono"><?= Sanitizer::e($phoneShown ?: 'Unknown number') ?></span>
+                    <?php if ($phoneMismatch): ?><span class="call-log-subvalue">Linked contact number differs; redial unavailable</span><?php endif; ?>
                 </div>
                 <div class="call-log-cell call-log-status">
                     <span class="call-log-label">Status / Outcome</span>

@@ -20,6 +20,115 @@ final class AnalyticsService
         $this->interviews = $interviews;
     }
 
+    /** Actual call attempts and lead cohorts, grouped by department and stored source. */
+    public function performanceReport(string $timeframe = 'all'): array
+    {
+        $timeframe = in_array($timeframe, ['today', 'yesterday', '7d', '30d', 'all'], true) ? $timeframe : 'all';
+        $range = null;
+        if ($timeframe === 'today') {
+            $range = Clock::istDayRangeUtc();
+        } elseif ($timeframe === 'yesterday') {
+            $day = (new \DateTimeImmutable('-1 day', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            $range = Clock::istDayRangeUtc($day);
+        } elseif ($timeframe === '7d' || $timeframe === '30d') {
+            $days = $timeframe === '7d' ? 6 : 29;
+            $from = (new \DateTimeImmutable('-' . $days . ' days', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            $range = Clock::istRangeUtc($from, Clock::istTodayDate());
+        }
+        $leadTime = $range !== null ? ' AND l.created_at BETWEEN ? AND ?' : '';
+        $callTime = $range !== null ? ' AND c.started_at BETWEEN ? AND ?' : '';
+        $params = $range ?? [];
+
+        $departments = [];
+        foreach ($this->pdo->query('SELECT id, name, group_key FROM `departments` WHERE enabled = 1 ORDER BY id')->fetchAll() as $department) {
+            $id = (int) $department['id'];
+            $departments[$id] = ['id' => $id, 'name' => (string) $department['name'],
+                'group' => (string) $department['group_key'], 'leads' => 0,
+                'pending' => 0, 'interested' => 0, 'not_interested' => 0, 'wrong_number' => 0,
+                'interviews' => 0, 'confirmed' => 0, 'interview_stages' => [], 'calls' => 0, 'completed' => 0,
+                'failed' => 0, 'no_answer' => 0, 'recorded' => 0, 'duration' => 0, 'sources' => []];
+        }
+        $sourceTemplate = ['leads' => 0, 'pending' => 0,
+            'interested' => 0, 'not_interested' => 0, 'wrong_number' => 0,
+            'calls' => 0, 'completed' => 0, 'failed' => 0, 'no_answer' => 0, 'recorded' => 0];
+        $leadSql = "SELECT l.department_id, COALESCE(NULLIF(TRIM(l.source), ''), 'Unspecified') AS source,
+                    COUNT(*) AS leads,
+                    SUM(CASE WHEN l.call_status = 'Pending Call' THEN 1 ELSE 0 END) AS pending,
+                    SUM(CASE WHEN l.call_status = 'Interview Interested' THEN 1 ELSE 0 END) AS interested,
+                    SUM(CASE WHEN l.call_status = 'Not Interested' THEN 1 ELSE 0 END) AS not_interested,
+                    SUM(CASE WHEN l.call_status = 'Wrong Number' THEN 1 ELSE 0 END) AS wrong_number
+                    FROM `leads` l WHERE l.deleted_at IS NULL $leadTime
+                    GROUP BY l.department_id, l.source";
+        $stmt = $this->pdo->prepare($leadSql);
+        $stmt->execute($params);
+        foreach ($stmt->fetchAll() as $row) {
+            $id = (int) $row['department_id'];
+            if (!isset($departments[$id])) { continue; }
+            $source = (string) $row['source'];
+            $departments[$id]['sources'][$source] ??= $sourceTemplate;
+            foreach (['leads', 'pending', 'interested', 'not_interested', 'wrong_number'] as $key) {
+                $departments[$id][$key] += (int) $row[$key];
+                $departments[$id]['sources'][$source][$key] += (int) $row[$key];
+            }
+        }
+
+        // Attribute only when the call's actual number matches its linked lead.
+        $contactNumber = "CASE WHEN c.direction = 'inbound' THEN c.from_number ELSE c.to_number END";
+        $callSql = "SELECT c.department_id, COALESCE(NULLIF(TRIM(l.source), ''), 'Unattributed') AS source,
+                    COUNT(*) AS calls,
+                    SUM(CASE WHEN LOWER(c.status) IN ('completed','ended','user-ended','agent-ended','success') THEN 1 ELSE 0 END) AS completed,
+                    SUM(CASE WHEN LOWER(c.status) IN ('failed','busy','cancelled','canceled','error') THEN 1 ELSE 0 END) AS failed,
+                    SUM(CASE WHEN LOWER(c.status) IN ('no-answer','not_answered','missed') THEN 1 ELSE 0 END) AS no_answer,
+                    SUM(CASE WHEN c.recording_url IS NOT NULL AND c.recording_url <> '' THEN 1 ELSE 0 END) AS recorded,
+                    SUM(c.duration_sec) AS duration
+                    FROM `calls` c LEFT JOIN `leads` l ON l.id = c.lead_id AND l.deleted_at IS NULL
+                    AND SUBSTR(l.phone_e164, -10) = SUBSTR($contactNumber, -10)
+                    WHERE c.deleted_at IS NULL $callTime
+                    GROUP BY c.department_id, COALESCE(NULLIF(TRIM(l.source), ''), 'Unattributed')";
+        $stmt = $this->pdo->prepare($callSql);
+        $stmt->execute($params);
+        $unassignedCalls = 0;
+        foreach ($stmt->fetchAll() as $row) {
+            $id = (int) $row['department_id'];
+            if (!isset($departments[$id])) { $unassignedCalls += (int) $row['calls']; continue; }
+            $source = (string) $row['source'];
+            $departments[$id]['sources'][$source] ??= $sourceTemplate;
+            foreach (['calls', 'completed', 'failed', 'no_answer', 'recorded'] as $key) {
+                $departments[$id][$key] += (int) $row[$key];
+                $departments[$id]['sources'][$source][$key] += (int) $row[$key];
+            }
+            $departments[$id]['duration'] += (int) $row['duration'];
+        }
+
+        // Interview records are a separate, actual pipeline; do not infer them from call status.
+        $interviewTime = $range !== null ? ' AND i.created_at BETWEEN ? AND ?' : '';
+        $stmt = $this->pdo->prepare("SELECT l.department_id, i.stage, COUNT(*) AS interviews
+                    FROM `interviews` i JOIN `leads` l ON l.id = i.lead_id
+                    WHERE l.deleted_at IS NULL $interviewTime GROUP BY l.department_id, i.stage");
+        $stmt->execute($params);
+        foreach ($stmt->fetchAll() as $row) {
+            $id = (int) $row['department_id'];
+            if (isset($departments[$id])) {
+                $stage = (string) $row['stage'];
+                $count = (int) $row['interviews'];
+                $departments[$id]['interviews'] += $count;
+                $departments[$id]['interview_stages'][$stage] = $count;
+                if ($stage === 'Today Final Confirmed') {
+                    $departments[$id]['confirmed'] += $count;
+                }
+            }
+        }
+        $totals = ['leads' => 0, 'calls' => $unassignedCalls,
+            'completed' => 0, 'failed' => 0, 'no_answer' => 0, 'recorded' => 0, 'interviews' => 0];
+        foreach ($departments as &$department) {
+            ksort($department['sources']);
+            foreach (array_keys($totals) as $key) { $totals[$key] += $department[$key]; }
+        }
+        unset($department);
+        return ['timeframe' => $timeframe, 'departments' => array_values($departments),
+            'totals' => $totals, 'unassigned_calls' => $unassignedCalls];
+    }
+
     /**
      * @return array{
      *   timeframe: string,

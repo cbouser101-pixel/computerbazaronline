@@ -18,6 +18,17 @@ final class LeadRepository
         $this->pdo = $pdo;
     }
 
+    /** @return list<string> */
+    public function sourcesForDepartment(int $departmentId): array
+    {
+        $stmt = $this->pdo->prepare(
+            "SELECT DISTINCT `source` FROM `leads` WHERE `department_id` = ? AND `deleted_at` IS NULL
+             AND `source` <> '' ORDER BY `source`"
+        );
+        $stmt->execute([$departmentId]);
+        return array_map('strval', $stmt->fetchAll(PDO::FETCH_COLUMN));
+    }
+
     /**
      * @return array<string, mixed>|null
      */

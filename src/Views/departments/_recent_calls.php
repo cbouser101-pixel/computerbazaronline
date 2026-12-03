@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 use LeadOps\Core\Clock;
 use LeadOps\Domain\Call\CallClassifier;
+use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Security\CsrfGuard;
 use LeadOps\Security\Sanitizer;
 
@@ -71,6 +72,11 @@ $hideSyncButton = !empty($hideSyncButton);
                             $leadName = 'Caller';
                         }
                         $phoneShown = (string) ($rc['direction'] === 'inbound' ? ($rc['from_number'] ?: $rc['to_number']) : ($rc['to_number'] ?: $rc['from_number']));
+                        $leadPhone = (string) ($rc['lead_phone_e164'] ?? '');
+                        $phoneMismatch = !empty($rc['lead_id']) && PhoneNormalizer::toE164($phoneShown) !== PhoneNormalizer::toE164($leadPhone);
+                        if ($phoneMismatch) {
+                            $leadName = 'Name unavailable';
+                        }
                         $modalPayload = Sanitizer::jsonForScript([
                             'id' => (int) ($rc['lead_id'] ?? 0),
                             'name' => $leadName,
@@ -88,6 +94,7 @@ $hideSyncButton = !empty($hideSyncButton);
                         <tr>
                             <td data-label="Lead / Number">
                                 <strong class="mono"><?= $e($phoneShown ?: 'Unknown') ?></strong>
+                                <?php if ($phoneMismatch): ?><div class="text-muted">Linked contact number differs</div><?php endif; ?>
                                 <div class="text-muted"><?= $e($leadName) ?> · <?= $e(ucfirst((string) ($rc['direction'] ?? 'outbound'))) ?></div>
                             </td>
                             <td data-label="Agent &amp; Dept">

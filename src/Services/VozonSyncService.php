@@ -522,6 +522,11 @@ final class VozonSyncService
                 ? (int) $metadata['leadId']
                 : (int) ($existingCall['lead_id'] ?? 0);
             $existingLead = $metaLeadId > 0 ? $this->leads->findById($metaLeadId) : null;
+            // A stale provider lead ID must never attach a call to another number.
+            if ($existingLead !== null
+                && PhoneNormalizer::toE164((string) $existingLead['phone_e164']) !== $phoneE164) {
+                $existingLead = null;
+            }
             if ($existingLead !== null && $deptId !== null && (int) $existingLead['department_id'] !== $deptId) {
                 // Only keep cross-dept match if HR Calling lead moved into HR Interview
                 $hrIntDept = $deptName === 'HR Calling' ? $this->departments->findByName('HR Interview') : null;
@@ -647,7 +652,14 @@ final class VozonSyncService
         if ($leadId !== null && in_array(strtolower($status), ['completed', 'ended', 'user-ended', 'agent-ended', 'failed', 'no-answer', 'busy'], true)) {
             $chkLog = $this->db->pdo()->prepare('SELECT `id` FROM `call_logs` WHERE `provider_call_id` = ? LIMIT 1');
             $chkLog->execute([$callId]);
-            if (!$chkLog->fetchColumn()) {
+            $existingLogId = $chkLog->fetchColumn();
+            if ($existingLogId) {
+                $this->db->pdo()->prepare(
+                    'UPDATE `call_logs` SET `lead_id` = ?, `call_id` = ?, `duration_sec` = ?, `status_assigned` = ?,
+                     `recording_url` = ?, `transcript` = ?, `called_at` = ? WHERE `id` = ?'
+                )->execute([$leadId, $localCallId, $duration, $mappedOutcome,
+                    $recording !== '' ? $recording : null, $transcript !== '' ? $transcript : null, $startedUtc, (int) $existingLogId]);
+            } else {
                 $this->db->pdo()->prepare(
                     'INSERT INTO `call_logs` (`lead_id`, `call_id`, `provider_call_id`, `duration_sec`, `status_assigned`, `recording_url`, `transcript`, `called_at`)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?)'

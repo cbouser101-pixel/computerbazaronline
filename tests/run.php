@@ -210,7 +210,8 @@ $t->run('SourceCatalog normalizes Work India Data spacing drift', function () us
     $t->assertSame('WorkIndia Data', SourceCatalog::normalize('Work India Data'));
     $t->assertSame('WorkIndia Data', SourceCatalog::normalize('WorkIndia Data'));
     $t->assertSame('Job FB Data', SourceCatalog::normalize('fb ads'));
-    $t->assertSame('Other Data', SourceCatalog::normalize('Referral'));
+    $t->assertSame('Referral', SourceCatalog::normalize('Referral'));
+    $t->assertSame('Job Hai', SourceCatalog::normalize('Job Hai / Portal'));
 });
 
 $t->run('CallClassifier handles structuredOutput, English/Hindi transcripts, and SIP 403', function () use ($t): void {
@@ -1031,6 +1032,36 @@ $t->run('Request strips subdirectory/public/index.php base paths, returns JSON 4
     $t->assertTrue(is_array($workerJson) && ($workerJson['success'] ?? false) === true);
 });
 
+$t->run('Performance counts actual calls by source and rejects stale lead IDs on Vozon sync', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    [$c] = makeTestContainer($root, $vozon);
+    $wrongLead = (int) $c->ingestionService->ingest([
+        'name' => 'Sumit', 'phone' => '9810011111', 'source' => 'WorkIndia Data', 'department' => 'HR Calling',
+    ], false)['lead_id'];
+    $realLead = (int) $c->ingestionService->ingest([
+        'name' => 'Actual Contact', 'phone' => '9810022222', 'source' => 'Referral', 'department' => 'HR Calling',
+    ], false)['lead_id'];
+    $vozon->listedCallsByAgent['agent_hr_live'] = [[
+        'id' => 'stale_lead_metadata_call', 'agentId' => 'agent_hr_live',
+        'callerNumber' => '+918071583001', 'calledNumber' => '+919810022222',
+        'direction' => 'outbound', 'status' => 'completed', 'durationSeconds' => 20,
+        'recordingUrl' => 'https://cdn.vozon.ai/stale.mp3',
+        'transcript' => [['role' => 'assistant', 'message' => 'Hello']],
+        'metadata' => ['leadId' => $wrongLead], 'startedAt' => gmdate('c'),
+    ]];
+    $t->assertTrue($c->syncService->syncIncremental(false)['success']);
+    $synced = $c->callRepo->findByProviderCallId('stale_lead_metadata_call');
+    $t->assertSame($realLead, (int) $synced['lead_id'], 'Call must link by actual dialed number');
+    $t->assertSame('Pending Call', $c->leadRepo->findById($wrongLead)['call_status'], 'Wrong lead must not receive call outcome');
+
+    $report = $c->analyticsService->performanceReport('all');
+    $hr = array_values(array_filter($report['departments'], static fn (array $d): bool => $d['name'] === 'HR Calling'))[0];
+    $t->assertSame(2, $hr['leads']);
+    $t->assertSame(1, $hr['calls']);
+    $t->assertSame(1, $hr['sources']['Referral']['calls']);
+    $t->assertSame(0, $hr['sources']['WorkIndia Data']['calls']);
+});
+
 $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call, call-batch, and unified HR Interview work end-to-end', function () use ($root, $t): void {
     $vozon = new FakeVozonClient();
     [$c] = makeTestContainer($root, $vozon);
@@ -1049,6 +1080,14 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
         'department' => 'HR Calling',
     ], false)['lead_id'];
     $c->db->pdo()->prepare("UPDATE `leads` SET `call_status` = 'Call Failed', `department_stage` = 'Call Failed' WHERE `id` = ?")->execute([$hrFailedId]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'hr_failed_candidate_call', 'lead_id' => $hrFailedId,
+        'department_id' => (int) $c->deptRepo->findByName('HR Calling')['id'],
+        'agent_id' => 'agent_hr_live', 'agent_name' => 'HR-CBO Live',
+        'from_number' => '+918071583001', 'to_number' => '+919810011001',
+        'direction' => 'outbound', 'status' => 'failed', 'duration_sec' => 0,
+        'started_at' => gmdate('Y-m-d H:i:s'),
+    ]);
 
     $hrInterestedId = (int) $c->ingestionService->ingest([
         'name' => 'HR Interested Candidate',
@@ -1068,13 +1107,14 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $kernel = new AppKernel($c);
     $csrf = CsrfGuard::token();
 
-    // 1. Performance Matrices renders charts, campaigns monitor, and simplified sidebar (no duplicate Operations nav)
+    // 1. Performance Matrices presents real call counts ahead of the trend chart.
     $dashRes = $kernel->handle(new Request('GET', '/', [], [], [], []));
     $t->assertSame(200, $dashRes->status());
     $dashBody = $dashRes->body();
-    $t->assertTrue(str_contains($dashBody, 'Call Outcome Distribution'), 'Should show Call Outcome Distribution chart');
-    $t->assertTrue(str_contains($dashBody, '7-Day Leads vs Outbound Calls'), 'Should show 7-day trend chart');
-    $t->assertTrue(str_contains($dashBody, 'Bulk Calling &amp; Active Campaigns Monitor'), 'Should show bulk calling monitor');
+    $t->assertTrue(str_contains($dashBody, 'Department performance'), 'Should show department matrix');
+    $t->assertTrue(str_contains($dashBody, 'Last 7 days'), 'Should show 7-day trend chart');
+    $t->assertTrue(strpos($dashBody, '<h2 class="card-title-clean">Department performance') < strpos($dashBody, '<h2 class="card-title-clean">Last 7 days'), 'Matrix should precede chart');
+    $t->assertTrue(str_contains($dashBody, 'Manual verification:</strong> Not tracked'), 'Untracked verification must be explicit');
     $t->assertTrue(!str_contains($dashBody, 'All Contacts Directory'), 'Removed duplicate All Contacts Directory nav');
     $t->assertTrue(!str_contains($dashBody, 'Departments Hub'), 'Removed duplicate Departments Hub nav');
     $t->assertTrue(!str_contains($dashBody, 'Full Analytics'), 'Removed duplicate Full Analytics nav');
@@ -1283,7 +1323,8 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $t->assertSame(200, $hrCalRes->status());
     $t->assertTrue(!str_contains($hrCalRes->body(), 'Pipeline &amp; Calling Analytics'), 'HR Calling should not duplicate Pipeline & Calling Analytics');
     $t->assertTrue(str_contains($hrCalRes->body(), 'HR Calling Activity Calendar'), 'Should render activity calendar when cal=1');
-    $t->assertTrue(str_contains($hrCalRes->body(), 'Call history'), 'Should show call history in the contact table');
+    $t->assertTrue(str_contains($hrCalRes->body(), 'aria-label="Call log"'), 'Should show unified call log');
+    $t->assertTrue(str_contains($hrCalRes->body(), 'hr_failed_candidate_call'), 'Synced calls should appear in unified call log');
     $t->assertTrue(!str_contains($hrCalRes->body(), 'HR Calling Recent Calls &amp; Recordings'), 'Should avoid a duplicate calls section');
 
     // 7. VozonClient prefers Settings DB key over stale env key

@@ -50,7 +50,7 @@ final class CallRepository
 
         if ($existing) {
             $stmt = $this->pdo->prepare(
-                'UPDATE `calls` SET `lead_id` = COALESCE(?, `lead_id`), `department_id` = COALESCE(?, `department_id`), `campaign_id` = COALESCE(?, `campaign_id`),
+                'UPDATE `calls` SET `lead_id` = ?, `department_id` = COALESCE(?, `department_id`), `campaign_id` = COALESCE(?, `campaign_id`),
                  `agent_id` = ?, `agent_name` = ?, `from_number` = ?, `to_number` = ?, `direction` = ?, `status` = ?, `duration_sec` = ?,
                  `recording_url` = COALESCE(?, `recording_url`), `transcription` = COALESCE(?, `transcription`), `analysis_json` = ?, `started_at` = ?, `updated_at` = ?
                  WHERE `id` = ?'
@@ -273,12 +273,13 @@ final class CallRepository
             default => 'c.started_at DESC, c.id DESC',
         };
         $sql = "SELECT c.*, d.name AS department_name,
-                       l.name AS lead_name, l.source AS lead_source, l.call_status AS lead_call_status, l.city AS lead_city,
+                       l.name AS lead_name, l.phone_e164 AS lead_phone_e164, l.source AS lead_source, l.call_status AS lead_call_status, l.city AS lead_city,
                        l.department_id AS lead_department_id, l.do_not_call AS lead_do_not_call,
                        EXISTS (SELECT 1 FROM `interviews` i WHERE i.lead_id = l.id) AS lead_has_interview
                 FROM `calls` c
                 LEFT JOIN `departments` d ON d.id = c.department_id
                 LEFT JOIN `leads` l ON l.id = c.lead_id AND l.deleted_at IS NULL
+                    AND SUBSTR(l.phone_e164, -10) = SUBSTR(CASE WHEN c.direction = 'inbound' THEN c.from_number ELSE c.to_number END, -10)
                 $whereSql
                 ORDER BY $orderBy LIMIT ? OFFSET ?";
 
@@ -357,7 +358,9 @@ final class CallRepository
             $params[] = $e;
         }
         $stmt = $this->pdo->prepare(
-            'SELECT COUNT(*) FROM `calls` c LEFT JOIN `leads` l ON l.id = c.lead_id AND l.deleted_at IS NULL WHERE ' . implode(' AND ', $clauses)
+            "SELECT COUNT(*) FROM `calls` c LEFT JOIN `leads` l ON l.id = c.lead_id AND l.deleted_at IS NULL
+             AND SUBSTR(l.phone_e164, -10) = SUBSTR(CASE WHEN c.direction = 'inbound' THEN c.from_number ELSE c.to_number END, -10)
+             WHERE " . implode(' AND ', $clauses)
         );
         $stmt->execute($params);
         return (int) $stmt->fetchColumn();

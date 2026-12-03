@@ -3,8 +3,8 @@ declare(strict_types=1);
 ?>
 <div class="page-header">
     <div>
-        <h1>Executive Performance Matrices</h1>
-        <p>End-to-end command center for HR Calling, HR Interview, Bulk AI Campaigns, and all departments.</p>
+        <h1>Performance Matrices</h1>
+        <p>Live department, source, call, and interview metrics.</p>
     </div>
     <div class="header-actions">
         <a href="/department?name=HR+Calling" class="btn btn-secondary">HR Calling</a>
@@ -12,4 +12,4 @@ declare(strict_types=1);
     </div>
 </div>
 
-<?php require __DIR__ . '/_matrices.php'; ?>
+<?php require __DIR__ . '/_performance_report.php'; ?>

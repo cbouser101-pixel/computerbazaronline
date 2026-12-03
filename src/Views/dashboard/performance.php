@@ -16,7 +16,7 @@ $e = static fn (?string $v): string => Sanitizer::e($v);
     </div>
 </div>
 
-<?php require __DIR__ . '/_matrices.php'; ?>
+<?php require __DIR__ . '/_performance_report.php'; ?>
 
 <section class="software-card">
     <div class="card-header-clean">
