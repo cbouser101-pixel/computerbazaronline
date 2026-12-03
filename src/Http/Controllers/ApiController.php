@@ -75,14 +75,23 @@ final class ApiController
         }
 
         $rawBody = $req->rawBody();
-        $sigHeader = $req->header('X-Vozon-Signature');
+        $sigHeader = $req->header('X-AI-Voice-Signature');
+        if ($sigHeader === '') {
+            $sigHeader = $req->header('X-Vozon-Signature');
+        }
         if ($sigHeader === '') {
             $sigHeader = $req->header('X-Webhook-Signature');
         }
         $secretHeader = $req->header('X-Webhook-Secret');
 
         $expectedHmac = hash_hmac('sha256', $rawBody, $secret);
-        $sigNormalized = str_starts_with($sigHeader, 'sha256=') ? substr($sigHeader, 7) : $sigHeader;
+        if (str_starts_with($sigHeader, 'sha256=')) {
+            $sigNormalized = substr($sigHeader, 7);
+        } elseif (str_starts_with($sigHeader, 'v1=')) {
+            $sigNormalized = substr($sigHeader, 3);
+        } else {
+            $sigNormalized = $sigHeader;
+        }
 
         $sigOk = ($sigNormalized !== '' && hash_equals($expectedHmac, strtolower($sigNormalized)))
             || ($secretHeader !== '' && hash_equals($secret, $secretHeader));
