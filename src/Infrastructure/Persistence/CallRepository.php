@@ -225,6 +225,10 @@ final class CallRepository
             $params[] = $stage;
             $params[] = $stage;
         }
+        $outcomeStage = trim((string) ($filters['outcome_stage'] ?? ''));
+        if ($outcomeStage !== '') {
+            $clauses[] = self::outcomeStageCondition($outcomeStage);
+        }
         $q = trim((string) ($filters['q'] ?? ($filters['search'] ?? '')));
         if ($q !== '') {
             $term = '%' . $q . '%';
@@ -321,6 +325,10 @@ final class CallRepository
             $params[] = $stage;
             $params[] = $stage;
         }
+        $outcomeStage = trim((string) ($filters['outcome_stage'] ?? ''));
+        if ($outcomeStage !== '') {
+            $clauses[] = self::outcomeStageCondition($outcomeStage);
+        }
         $q = trim((string) ($filters['q'] ?? ($filters['search'] ?? '')));
         if ($q !== '') {
             $term = '%' . $q . '%';
@@ -364,6 +372,88 @@ final class CallRepository
         );
         $stmt->execute($params);
         return (int) $stmt->fetchColumn();
+    }
+
+    /** Counts actual local call records for one connected agent, including repeat attempts. */
+    public function outcomeSummary(?int $departmentId, string $agentId = ''): array
+    {
+        [$todayStart, $todayEnd] = Clock::istDayRangeUtc();
+        $yesterday = (new \DateTimeImmutable('-1 day', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+        [$yesterdayStart, $yesterdayEnd] = Clock::istDayRangeUtc($yesterday);
+        $where = ['c.deleted_at IS NULL'];
+        $scopeParams = [];
+        if ($departmentId !== null && $departmentId > 0) {
+            $where[] = 'c.department_id = ?';
+            $scopeParams[] = $departmentId;
+        }
+        if ($agentId !== '') {
+            $where[] = 'c.agent_id = ?';
+            $scopeParams[] = $agentId;
+        }
+        $sql = "SELECT x.provider_status, x.outcome, COUNT(*) AS cnt,
+                    SUM(CASE WHEN x.started_at BETWEEN ? AND ? THEN 1 ELSE 0 END) AS today_calls,
+                    SUM(CASE WHEN x.started_at BETWEEN ? AND ? THEN 1 ELSE 0 END) AS yesterday_calls
+                FROM (SELECT LOWER(c.status) AS provider_status, c.started_at,
+                    COALESCE((SELECT cl.status_assigned FROM `call_logs` cl WHERE cl.call_id = c.id ORDER BY cl.id DESC LIMIT 1), '') AS outcome
+                    FROM `calls` c WHERE " . implode(' AND ', $where) . ") x
+                GROUP BY x.provider_status, x.outcome";
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute(array_merge([$todayStart, $todayEnd, $yesterdayStart, $yesterdayEnd], $scopeParams));
+        $summary = ['total' => 0, 'today_calls' => 0, 'yesterday_calls' => 0,
+            'Pending Call' => 0, 'Call Received' => 0, 'Call Failed' => 0,
+            'Not Received' => 0, 'Interview Interested' => 0, 'Not Interested' => 0, 'Wrong Number' => 0];
+        foreach ($stmt->fetchAll() as $row) {
+            $count = (int) $row['cnt'];
+            $status = (string) $row['provider_status'];
+            $outcome = (string) $row['outcome'];
+            $summary['total'] += $count;
+            $summary['today_calls'] += (int) $row['today_calls'];
+            $summary['yesterday_calls'] += (int) $row['yesterday_calls'];
+            if (self::isCompletedStatus($status)) {
+                $summary['Call Received'] += $count;
+            } elseif (self::isNotReceivedStatus($status) || $outcome === 'Not Received') {
+                $summary['Not Received'] += $count;
+            } elseif (self::isFailedStatus($status)) {
+                $summary['Call Failed'] += $count;
+            } else {
+                $summary['Pending Call'] += $count;
+            }
+            if (isset($summary[$outcome]) && in_array($outcome, ['Interview Interested', 'Not Interested', 'Wrong Number'], true)) {
+                $summary[$outcome] += $count;
+            }
+        }
+        return $summary;
+    }
+
+    private static function outcomeStageCondition(string $stage): string
+    {
+        $completed = "LOWER(c.status) IN ('completed','ended','user-ended','agent-ended','success')";
+        $noAnswer = "LOWER(c.status) IN ('no-answer','not_answered','missed')";
+        $failed = "LOWER(c.status) IN ('failed','busy','cancelled','canceled','error')";
+        $notReceivedOutcome = "EXISTS (SELECT 1 FROM `call_logs` cl WHERE cl.call_id = c.id AND cl.status_assigned = 'Not Received')";
+        return match ($stage) {
+            'Call Received' => $completed,
+            'Not Received' => "(NOT $completed AND ($noAnswer OR $notReceivedOutcome))",
+            'Call Failed' => "($failed AND NOT $notReceivedOutcome)",
+            'Pending Call' => "(NOT ($completed OR $noAnswer OR $failed OR $notReceivedOutcome))",
+            'Interview Interested', 'Not Interested', 'Wrong Number' => "EXISTS (SELECT 1 FROM `call_logs` cl WHERE cl.call_id = c.id AND cl.status_assigned = '" . $stage . "')",
+            default => '1 = 0',
+        };
+    }
+
+    private static function isCompletedStatus(string $status): bool
+    {
+        return in_array($status, ['completed', 'ended', 'user-ended', 'agent-ended', 'success'], true);
+    }
+
+    private static function isNotReceivedStatus(string $status): bool
+    {
+        return in_array($status, ['no-answer', 'not_answered', 'missed'], true);
+    }
+
+    private static function isFailedStatus(string $status): bool
+    {
+        return in_array($status, ['failed', 'busy', 'cancelled', 'canceled', 'error'], true);
     }
 
     public function countForDepartment(int $departmentId, string $agentId = ''): int

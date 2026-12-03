@@ -65,7 +65,10 @@ $defaultCampName = $deptName
 $callableCount = (int) ($callableCount ?? 0);
 $totalLeads = max(0, (int) ($stats['total'] ?? 0));
 $calledCount = (int) ($stats['called'] ?? 0);
-$dialRate = $totalLeads > 0 ? (int) round(($calledCount / $totalLeads) * 100) : 0;
+$allAgentCallsCount = max(0, (int) ($allAgentCallsCount ?? 0));
+$dialRate = $isHrCalling
+    ? ($allAgentCallsCount > 0 ? (int) round(((int) ($stats['received'] ?? 0) / $allAgentCallsCount) * 100) : 0)
+    : ($totalLeads > 0 ? (int) round(($calledCount / $totalLeads) * 100) : 0);
 
 $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
 
@@ -88,7 +91,8 @@ $stageDotClass = static function (string $st): string {
         <form method="POST" action="/calls/sync" class="inline-form">
             <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
             <input type="hidden" name="return_to" value="<?= $e($currentUrl) ?>">
-            <button type="submit" class="btn btn-secondary">Sync Vozon</button>
+            <?php if ($isHrCalling): ?><input type="hidden" name="full" value="1"><?php endif; ?>
+            <button type="submit" class="btn btn-secondary"><?= $isHrCalling ? 'Sync all Vozon calls' : 'Sync Vozon' ?></button>
         </form>
         <?php if ($canImport): ?>
             <button type="button" class="btn btn-secondary" data-open-dialog="deptCsvImportDialog">CSV Bulk Import</button>
@@ -106,8 +110,8 @@ $stageDotClass = static function (string $st): string {
 <section class="la-toolbar-card">
     <div class="la-toolbar-row">
         <div class="la-pill-group" role="navigation" aria-label="Stage filters">
-            <a href="<?= $e($stageFilterUrl('')) ?>" class="la-pill <?= $stageFilter === '' ? 'active' : '' ?>">
-                All <span class="la-pill-cnt"><?= $totalLeads ?></span>
+            <a href="<?= $isHrCalling ? '/department?name=HR+Calling' : $e($stageFilterUrl('')) ?>" class="la-pill <?= $stageFilter === '' ? 'active' : '' ?>">
+                All <span class="la-pill-cnt"><?= $isHrCalling ? $allAgentCallsCount : $totalLeads ?></span>
             </a>
             <?php foreach ($allowedStages as $st):
                 $cnt = (int) ($stageCounts[$st] ?? 0);
@@ -145,7 +149,7 @@ $stageDotClass = static function (string $st): string {
                 </form>
             <?php endif; ?>
             <?php if ($canLaunch): ?>
-                <button type="button" id="btnOpenCallBatch" class="btn la-btn-call" data-default-count="<?= $callableCount ?>">
+                <button type="button" id="btnOpenCallBatch" class="btn la-btn-call" data-default-count="<?= $callableCount ?>" <?= $isHrCalling ? 'data-require-selection="1"' : '' ?>>
                     <span class="dot dot-warning"></span>
                     Call (<span id="callBatchCountBadge"><?= $callableCount ?></span>)
                 </button>
@@ -194,15 +198,15 @@ $stageDotClass = static function (string $st): string {
 
 <!-- 6-Card Top-Accented KPI Strip -->
 <div class="la-kpi-strip">
-    <a class="la-kpi kpi-top-blue <?= $stageFilter === '' && $datePreset === '' && $dateFrom === '' ? 'kpi-active' : '' ?>" href="<?= $isHrCalling ? $e($recentUrl) : '/department?name=' . rawurlencode($deptName) ?>">
+    <a class="la-kpi kpi-top-blue <?= $stageFilter === '' && $datePreset === '' && $dateFrom === '' ? 'kpi-active' : '' ?>" href="/department?name=<?= rawurlencode($deptName) ?>">
         <div class="la-kpi-lbl"><span class="dot dot-primary"></span> <?= $isHrCalling ? 'TOTAL CALLS' : 'TOTAL LEADS' ?></div>
-        <div class="la-kpi-val"><?= $isHrCalling ? (int) ($totalCallsCount ?? 0) : $totalLeads ?></div>
-        <div class="la-kpi-meta"><?= $isHrCalling ? 'from connected Vozon agent' : ('+' . (int) ($stats['added_today'] ?? 0) . ' added today') ?></div>
+        <div class="la-kpi-val"><?= $isHrCalling ? $allAgentCallsCount : $totalLeads ?></div>
+        <div class="la-kpi-meta"><?= $isHrCalling ? 'synced calls from connected agent' : ('+' . (int) ($stats['added_today'] ?? 0) . ' added today') ?></div>
     </a>
     <a class="la-kpi kpi-top-cyan <?= $datePreset === 'today' ? 'kpi-active' : '' ?>" href="/department?name=<?= rawurlencode($deptName) ?>&amp;date_preset=today">
         <div class="la-kpi-lbl"><span class="dot dot-info"></span> CALLS TODAY / YEST</div>
         <div class="la-kpi-val"><?= (int) ($stats['today_calls'] ?? 0) ?> <span class="kpi-subval">/ <?= (int) ($stats['yesterday_calls'] ?? 0) ?></span></div>
-        <div class="la-kpi-meta"><?= $dialRate ?>% dial coverage</div>
+        <div class="la-kpi-meta"><?= $isHrCalling ? $dialRate . '% completed calls' : $dialRate . '% dial coverage' ?></div>
     </a>
     <a class="la-kpi kpi-top-amber <?= $stageFilter === 'Pending Call' ? 'kpi-active' : '' ?>" href="/department?name=<?= rawurlencode($deptName) ?>&amp;stage=Pending+Call">
         <div class="la-kpi-lbl"><span class="dot dot-warning"></span> PENDING CALL</div>
@@ -555,7 +559,7 @@ endif; ?>
         <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
         <div class="dialog-body">
             <div class="software-card">
-                <strong id="callBatchSummary">All <?= $callableCount ?> filtered contact(s) auto-selected</strong>
+                <strong id="callBatchSummary"><?= $isHrCalling ? 'Select call cards to dial' : 'All ' . $callableCount . ' filtered contact(s) auto-selected' ?></strong>
                 <div id="callBatchNumbersPreview" class="text-muted mono mt-12"></div>
             </div>
             <div class="field">

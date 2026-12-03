@@ -153,15 +153,32 @@ final class DepartmentController
         $callHistory = $showRecentCalls ? [] : $this->c->callRepo->historyForLeads($leadIds, $deptId);
         $interviewMap = $deptName === 'HR Calling' && !$showRecentCalls ? $this->c->leadRepo->interviewMapForLeads($leadIds) : [];
 
+        $activeCallAgentId = $deptName === 'HR Calling' ? trim((string) ($dept['vozon_agent_id'] ?? '')) : '';
+        // Admins may inspect the connected agent's entire history. Other roles remain department scoped.
+        $callScopeDeptId = $deptName === 'HR Calling' && $activeCallAgentId !== '' && RbacPolicy::isAdmin($user)
+            ? null : $deptId;
         $stats = $this->c->leadRepo->departmentStats($deptId);
         $stageCounts = $this->c->leadRepo->stageCounts($deptId);
+        $agentCallSummary = null;
         if ($deptName === 'HR Calling') {
-            $hrInterestedTotal = $this->c->leadRepo->countHrInterested($deptId, $hrInterviewDeptId);
-            $stats['interested'] = $hrInterestedTotal;
-            $stageCounts['Interview Interested'] = $hrInterestedTotal;
+            $agentCallSummary = $this->c->callRepo->outcomeSummary($callScopeDeptId, $activeCallAgentId);
+            foreach (StageCatalog::stagesFor($deptName) as $stageName) {
+                $stageCounts[$stageName] = (int) ($agentCallSummary[$stageName] ?? 0);
+            }
+            $stats['pending'] = $stageCounts['Pending Call'];
+            $stats['received'] = $stageCounts['Call Received'];
+            $stats['failed'] = $stageCounts['Call Failed'];
+            $stats['not_received'] = $stageCounts['Not Received'];
+            $stats['interested'] = $stageCounts['Interview Interested'];
+            $stats['not_interested'] = $stageCounts['Not Interested'];
+            $stats['wrong_number'] = $stageCounts['Wrong Number'];
+            $stats['today_calls'] = (int) $agentCallSummary['today_calls'];
+            $stats['yesterday_calls'] = (int) $agentCallSummary['yesterday_calls'];
         }
 
-        if ($showRecentCalls) {
+        if ($deptName === 'HR Calling') {
+            $callableCount = 0; // HR Calling dials only explicitly selected call cards.
+        } elseif ($showRecentCalls) {
             $callableCount = $this->c->leadRepo->countForFilter($filters, true);
         } else {
             $callableCount = 0;
@@ -173,11 +190,10 @@ final class DepartmentController
         }
 
         $campaigns = $this->c->campaignRepo->listAll($deptId, 'all', '');
-        $activeCallAgentId = $deptName === 'HR Calling' ? trim((string) ($dept['vozon_agent_id'] ?? '')) : '';
         $callLogFilters = $showRecentCalls ? [
             'q' => $q,
             'source' => $sourceFilter,
-            'stage' => $stageFilter,
+            $deptName === 'HR Calling' ? 'outcome_stage' : 'stage' => $stageFilter,
             'date_preset' => $datePreset,
             'date_from' => $dateFrom,
             'date_to' => $dateTo,
@@ -188,11 +204,11 @@ final class DepartmentController
         }
         $callPageSize = 50;
         $callPage = max(1, min(10000, (int) $req->query('call_page', '1')));
-        $totalCallsCount = $this->c->callRepo->countRecentWithLeads($deptId, $callLogFilters);
+        $totalCallsCount = $this->c->callRepo->countRecentWithLeads($callScopeDeptId, $callLogFilters);
         $callPageCount = max(1, (int) ceil($totalCallsCount / $callPageSize));
         $callPage = min($callPage, $callPageCount);
         $recentCalls = $this->c->callRepo->recentWithLeads(
-            $deptId,
+            $callScopeDeptId,
             $showRecentCalls ? $callPageSize : 100,
             $callLogFilters,
             $showRecentCalls ? (($callPage - 1) * $callPageSize) : 0
@@ -223,6 +239,7 @@ final class DepartmentController
             'interviewMap' => $interviewMap,
             'campaigns' => $campaigns,
             'totalCallsCount' => $totalCallsCount,
+            'allAgentCallsCount' => $agentCallSummary !== null ? (int) $agentCallSummary['total'] : $totalCallsCount,
             'callPage' => $callPage,
             'callPageCount' => $callPageCount,
             'callPageSize' => $callPageSize,
@@ -280,6 +297,11 @@ final class DepartmentController
         $deptId = (int) $dept['id'];
         $rawIds = json_decode($req->postString('selected_ids', '[]'), true);
         $leadIds = is_array($rawIds) ? array_values(array_filter(array_map('intval', $rawIds), static fn (int $x): bool => $x > 0)) : [];
+
+        if ($deptName === 'HR Calling' && $leadIds === []) {
+            $_SESSION['flash_err'] = 'Select one or more callable call cards before starting an HR Calling batch.';
+            return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode($deptName)));
+        }
 
         // If user did not manually tick checkboxes, select the matching non-DNC contacts.
         if ($leadIds === []) {

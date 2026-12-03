@@ -1088,6 +1088,14 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
         'direction' => 'outbound', 'status' => 'failed', 'duration_sec' => 0,
         'started_at' => gmdate('Y-m-d H:i:s'),
     ]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'hr_failed_candidate_retry', 'lead_id' => $hrFailedId,
+        'department_id' => (int) $c->deptRepo->findByName('HR Calling')['id'],
+        'agent_id' => 'agent_hr_live', 'agent_name' => 'HR-CBO Live',
+        'from_number' => '+918071583001', 'to_number' => '+919810011001',
+        'direction' => 'outbound', 'status' => 'failed', 'duration_sec' => 0,
+        'started_at' => gmdate('Y-m-d H:i:s'),
+    ]);
 
     $hrInterestedId = (int) $c->ingestionService->ingest([
         'name' => 'HR Interested Candidate',
@@ -1119,6 +1127,20 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $t->assertTrue(!str_contains($dashBody, 'Departments Hub'), 'Removed duplicate Departments Hub nav');
     $t->assertTrue(!str_contains($dashBody, 'Full Analytics'), 'Removed duplicate Full Analytics nav');
 
+    $hrAllRes = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
+    $t->assertSame(200, $hrAllRes->status());
+    $t->assertTrue(str_contains($hrAllRes->body(), 'All <span class="la-pill-cnt">2</span>'), 'All tab must count two actual attempts, not three leads');
+    $t->assertTrue(str_contains($hrAllRes->body(), 'Call (<span id="callBatchCountBadge">0</span>)'), 'Call button starts at zero until cards are selected');
+    $t->assertSame(2, $c->callRepo->countRecentWithLeads(null, ['agent_id' => 'agent_hr_live', 'outcome_stage' => 'Call Failed']));
+
+    $noSelection = $kernel->handle(new Request('POST', '/department/call-batch', [], [
+        '_csrf' => $csrf, 'department' => 'HR Calling', 'selected_ids' => '[]',
+        'launch_agent_id' => 'agent_hr_live',
+    ], [], []));
+    $t->assertSame(302, $noSelection->status());
+    $t->assertSame(0, $vozon->outboundCalls, 'Empty HR selection must never dial all leads');
+    unset($_SESSION['flash_err']);
+
     // 2. HR Calling filtered by Call Failed shows ONLY HR Failed Candidate, never Field Payment
     $hrFilterRes = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'stage' => 'Call Failed'], [], [], []));
     $t->assertSame(200, $hrFilterRes->status());
@@ -1126,12 +1148,12 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $t->assertTrue(str_contains($hrBody, 'HR Failed Candidate'), 'Should show matching Call Failed lead');
     $t->assertTrue(!str_contains($hrBody, 'Field Payment Customer'), 'Must isolate HR Calling from Field Payment');
 
-    // 3. Call button (/department/call-batch) auto-selects filtered leads and dials immediately
+    // 3. HR Calling dials selected cards only.
     $callsBefore = $vozon->outboundCalls;
     $batchRes = $kernel->handle(new Request('POST', '/department/call-batch', [], [
         '_csrf' => $csrf,
         'department' => 'HR Calling',
-        'selected_ids' => '[]',
+        'selected_ids' => json_encode([$hrFailedId]),
         'filter_stage' => 'Call Failed',
         'campaign_name' => 'Retry Failed HR Batch',
         'launch_agent_id' => 'agent_hr_live',
@@ -1140,7 +1162,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
         'retry_delay_hours' => '12',
     ], [], []));
     $t->assertSame(302, $batchRes->status());
-    $t->assertSame($callsBefore + 1, $vozon->outboundCalls, 'call-batch should dial filtered lead immediately');
+    $t->assertSame($callsBefore + 1, $vozon->outboundCalls, 'call-batch should dial selected lead immediately');
 
     // 4. Department CSV Bulk Import with start_calling=1 imports strictly into HR Calling and dials immediately
     $csvTmp = tempnam(sys_get_temp_dir(), 'dept_csv_') . '.csv';
