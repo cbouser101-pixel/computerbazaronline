@@ -629,8 +629,8 @@ endif; ?>
                 </select>
             </div>
             <label class="inline-form mb-12">
-                <input type="checkbox" name="start_calling" value="1" checked>
-                <span><strong>Start calling immediately after import</strong></span>
+                <input type="checkbox" name="start_calling" value="1">
+                <span><strong>Start calling after import (optional)</strong></span>
             </label>
             <div class="field">
                 <label for="csvAgentSelect">Vozon AI Agent</label>
@@ -656,7 +656,7 @@ endif; ?>
         <div class="dialog-footer">
             <a href="/upload?download_template=1" class="btn btn-secondary">Download CSV Template</a>
             <button type="button" class="btn btn-secondary" data-close-dialog>Cancel</button>
-            <button type="submit" class="btn btn-primary">Import &amp; Start Calling</button>
+            <button type="submit" class="btn btn-primary">Import Contacts</button>
         </div>
     </form>
 </dialog>

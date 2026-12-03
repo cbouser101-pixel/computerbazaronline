@@ -169,6 +169,14 @@ final class CsvImportService
         }
 
         fclose($handle);
+        if ($dataRowCount === 0) {
+            return ['success' => false, 'imported' => 0, 'deduplicated' => 0, 'skipped' => 0, 'queued_calls' => 0,
+                'errors' => [], 'error' => 'CSV has no non-empty contacts. Add rows below the Name and Phone header.'];
+        }
+        if ($imported === 0 && $deduplicated === 0) {
+            return ['success' => false, 'imported' => 0, 'deduplicated' => 0, 'skipped' => $skipped, 'queued_calls' => 0,
+                'errors' => $errors, 'error' => 'No valid contacts were imported. ' . ($errors[0] ?? 'Check the Name and Phone columns.')];
+        }
         $result = [
             'success' => true,
             'imported' => $imported,

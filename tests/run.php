@@ -783,6 +783,14 @@ $t->run('CsvImportService imports valid rows, normalizes phones/sources, and ski
     $t->assertSame(1, $res['queued_calls'], json_encode($res));
     $savedLead = $c->leadRepo->findByPhoneAndOptionalDepartment('+919876512345');
     $t->assertTrue($savedLead !== null && $savedLead['source'] === 'WorkIndia Data', json_encode($savedLead));
+
+    $blankCsv = tempnam(sys_get_temp_dir(), 'lo_blank_') . '.csv';
+    file_put_contents($blankCsv, "Name,phone_number,\n,,\n,,\n");
+    $blankResult = $c->csvImportService->importUploadedFile([
+        'name' => 'blank.csv', 'tmp_name' => $blankCsv, 'error' => UPLOAD_ERR_OK, 'size' => filesize($blankCsv),
+    ], 'Other Data', 'HR Calling', false, 5242880, $uid, 'imp', '127.0.0.1');
+    @unlink($blankCsv);
+    $t->assertTrue(!$blankResult['success'] && str_contains($blankResult['error'], 'no non-empty contacts'));
 });
 
 $t->run('CallClassifier, VozonSyncService detail enrichment & Call views render structured transcripts and recordings cleanly', function () use ($root, $t): void {
@@ -1225,6 +1233,32 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     @unlink($csvTmp);
     $t->assertSame(302, $csvRes->status());
     $t->assertSame($callsBefore + 2, $vozon->outboundCalls, 'Department CSV import with start_calling should dial immediately');
+
+    // The Excel-style file supplied by users has phone_number and blank trailing rows.
+    // An unchecked auto-call box must still import it without launching a campaign.
+    $importOnlyTmp = tempnam(sys_get_temp_dir(), 'dept_csv_') . '.csv';
+    file_put_contents($importOnlyTmp, "Name,phone_number,\nJohn CSV,919810099002,\n,,\n,,\n");
+    $callsBeforeImportOnly = $vozon->outboundCalls;
+    $importOnlyRes = $kernel->handle(new Request('POST', '/department/csv-import', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Calling',
+        'default_source' => 'Other Data',
+    ], [
+        'csv_file' => [
+            'name' => 'order_values_clean (1).csv',
+            'type' => 'application/csv',
+            'tmp_name' => $importOnlyTmp,
+            'error' => UPLOAD_ERR_OK,
+            'size' => filesize($importOnlyTmp),
+        ],
+    ], []));
+    @unlink($importOnlyTmp);
+    $t->assertSame(302, $importOnlyRes->status());
+    $t->assertSame($callsBeforeImportOnly, $vozon->outboundCalls, 'Unchecked auto-call must not dial');
+    $importDept = $c->deptRepo->findByName('HR Calling');
+    $importedLead = $c->leadRepo->findByPhoneAndOptionalDepartment('+919810099002', (int) $importDept['id']);
+    $t->assertTrue($importedLead !== null, 'CSV with phone_number header and blank rows must import');
+    $t->assertTrue(str_contains((string) ($_SESSION['flash_msg'] ?? ''), '1 new'), 'Import feedback must show one new contact');
 
     // 5. HR Calling -> Send to HR Interview connects both views
     $sendIvRes = $kernel->handle(new Request('POST', '/department/send-to-interview', [], [

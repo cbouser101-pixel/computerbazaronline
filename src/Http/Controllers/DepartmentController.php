@@ -455,7 +455,7 @@ final class DepartmentController
             return Response::redirect('/department?name=' . rawurlencode($deptName));
         }
 
-        $startCalling = $req->postString('start_calling', '1') === '1';
+        $startCalling = $req->postString('start_calling') === '1';
         $maxBytes = (int) $this->c->securityConfig->get('upload.max_bytes', 5 * 1024 * 1024);
 
         $import = $this->c->csvImportService->importUploadedFile(
@@ -519,7 +519,14 @@ final class DepartmentController
                     $_SESSION['flash_err'] = $summary . ' Auto-call not launched: ' . ($launched['error'] ?? 'configure Vozon agent.');
                     return Response::redirect('/department?name=' . rawurlencode($deptName));
                 }
+            } else {
+                $_SESSION['flash_err'] = $summary . ' Auto-call not launched: ' . ($created['error'] ?? 'Unable to create campaign.');
+                return Response::redirect('/department?name=' . rawurlencode($deptName));
             }
+        } elseif ($startCalling) {
+            $summary .= ' No callable contacts were found, so no calls were queued.';
+        } else {
+            $summary .= ' Contacts are available in the Contacts directory.';
         }
 
         $_SESSION['flash_msg'] = $summary;
