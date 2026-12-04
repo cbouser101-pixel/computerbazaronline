@@ -92,9 +92,15 @@ final class InterviewRepository
     public function summaryCounts(): array
     {
         $todayIst = Clock::istTodayDate();
+        [$todayStartUtc] = Clock::istDayRangeUtc();
         $stmt = $this->pdo->prepare(
             "SELECT COUNT(*) AS total_interview,
                     SUM(CASE WHEN l.call_status = 'Interview Interested' THEN 1 ELSE 0 END) AS interested_candidates,
+                    SUM(CASE WHEN l.call_status = 'Interview Interested' AND i.scheduled_date >= ?
+                        AND i.stage <> 'Cancelled' THEN 1 ELSE 0 END) AS upcoming_interested,
+                    SUM(CASE WHEN l.call_status = 'Interview Interested' AND l.created_at < ?
+                        AND (i.scheduled_date IS NULL OR i.scheduled_date < ?) AND i.stage NOT IN ('Cancelled', 'Today Final Confirmed')
+                        THEN 1 ELSE 0 END) AS old_interested_followup,
                     SUM(CASE WHEN i.stage = 'Pending Scheduling' THEN 1 ELSE 0 END) AS pending_scheduling,
                     SUM(CASE WHEN i.scheduled_date IS NOT NULL AND i.stage <> 'Cancelled' THEN 1 ELSE 0 END) AS scheduled,
                     SUM(CASE WHEN i.scheduled_date = ? AND i.stage <> 'Cancelled' THEN 1 ELSE 0 END) AS today_total,
@@ -105,12 +111,14 @@ final class InterviewRepository
              FROM `interviews` i
              INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL"
         );
-        $stmt->execute([$todayIst, $todayIst]);
+        $stmt->execute([$todayIst, $todayStartUtc, $todayIst, $todayIst, $todayIst]);
         $row = $stmt->fetch() ?: [];
 
         return [
             'Total Interview' => (int) ($row['total_interview'] ?? 0),
             'Interested Candidates' => (int) ($row['interested_candidates'] ?? 0),
+            'Upcoming Interested' => (int) ($row['upcoming_interested'] ?? 0),
+            'Old Interested Followup' => (int) ($row['old_interested_followup'] ?? 0),
             'Pending Scheduling' => (int) ($row['pending_scheduling'] ?? 0),
             'Scheduled' => (int) ($row['scheduled'] ?? 0),
             'Today Total' => (int) ($row['today_total'] ?? 0),

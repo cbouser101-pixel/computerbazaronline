@@ -64,18 +64,6 @@ $dateFilterUrl = static function (string $preset) use ($currentParams, $deptName
     }
     return '/department?' . http_build_query($params);
 };
-$reportCallUrl = static function (string $stage, string $preset) use ($currentParams, $deptName): string {
-    $params = $currentParams;
-    $params['name'] = $deptName;
-    unset($params['stage'], $params['date_from'], $params['date_to'], $params['date_preset'], $params['call_page']);
-    if ($stage !== '') {
-        $params['stage'] = $stage;
-    }
-    if ($preset !== '') {
-        $params['date_preset'] = $preset;
-    }
-    return '/department?' . http_build_query($params);
-};
 $contactsUrl = '/department?' . http_build_query(array_merge($currentParams, ['view' => 'contacts']));
 $recentUrl = '/department?' . http_build_query(array_merge($currentParams, ['view' => 'calls']));
 $calToggleUrl = '/department?' . http_build_query(array_merge($currentParams, ['cal' => $showCalendar ? '0' : '1', 'cal_month' => $calMonth]));
@@ -254,15 +242,19 @@ $stageDotClass = static function (string $st): string {
 $boardAll = $hrCallingBoard['all'] ?? [];
 $boardToday = $hrCallingBoard['today'] ?? [];
 $boardLeads = $hrCallingBoard['leads'] ?? [];
+$boardInterviews = $hrCallingBoard['interviews'] ?? [];
+$todayCalls = (int) ($boardToday['total'] ?? 0);
+$todayAnswered = (int) ($boardToday['Call Received'] ?? 0);
+$todayUnanswered = max(0, $todayCalls - $todayAnswered - (int) ($boardToday['Pending Call'] ?? 0));
 $boardMetrics = [
-    ['Today Total Data', (int) ($boardLeads['today_data'] ?? 0), 'New HR leads today · IST', 'blue'],
-    ['Today Total Call', ['total' => (int) ($boardAll['total'] ?? 0), 'today' => (int) ($boardToday['total'] ?? 0), 'stage' => ''], 'Saved call attempts', 'green'],
-    ['Call Received', ['total' => (int) ($boardAll['Call Received'] ?? 0), 'today' => (int) ($boardToday['Call Received'] ?? 0), 'stage' => 'Call Received'], 'Saved received calls', 'cyan'],
-    ['Today Call Not Received', (int) ($boardToday['Not Received'] ?? 0), 'Today · saved outcome', 'yellow'],
-    ['Interview Interested', (int) ($boardAll['Interview Interested'] ?? 0), 'All time · saved outcome', 'lime'],
-    ['Not Interested Call', (int) ($boardAll['Not Interested'] ?? 0), 'All time · saved outcome', 'indigo'],
-    ['Wrong Number', (int) ($boardAll['Wrong Number'] ?? 0), 'All time · saved outcome', 'red'],
-    ['Old Data Followup', (int) ($boardLeads['old_followup'] ?? 0), 'Older HR leads awaiting a call', 'magenta'],
+    ['Total HR Data', (int) ($boardLeads['total_data'] ?? 0), 'Live HR leads · ' . (int) ($boardLeads['today_data'] ?? 0) . ' newly added today', 'blue'],
+    ['Today Total Call', $todayCalls, 'Calls started today · IST', 'green'],
+    ['Call Received', ['left_label' => 'Calls made', 'left' => (int) ($boardAll['total'] ?? 0), 'right_label' => 'Picked up', 'right' => (int) ($boardAll['Call Received'] ?? 0)], 'Saved call attempts · all time', 'cyan'],
+    ['Today Call Not Received', ['left_label' => 'Today calls', 'left' => $todayCalls, 'right_label' => 'Not picked up', 'right' => $todayUnanswered], 'Finished calls not answered · IST', 'yellow'],
+    ['Interview Interested', (int) ($hrCallingBoard['interested_people'] ?? 0), (int) ($boardAll['Interview Interested'] ?? 0) . ' interested call results · ' . (int) ($boardInterviews['Upcoming Interested'] ?? 0) . ' upcoming interviews dated', 'lime'],
+    ['Not Interested Call', (int) ($boardAll['Not Interested'] ?? 0), 'Saved calls marked not interested', 'indigo'],
+    ['Wrong Number', (int) ($boardAll['Wrong Number'] ?? 0), 'Saved calls marked wrong number', 'red'],
+    ['Old Data Followup', (int) ($boardInterviews['Old Interested Followup'] ?? 0), 'Older interested candidates awaiting an interview', 'magenta'],
 ];
 ?>
 <section class="hr-report-grid" aria-label="HR Calling report">
@@ -271,13 +263,9 @@ $boardMetrics = [
             <div class="hr-report-label hr-report-<?= $color ?>"><?= $e($label) ?></div>
             <?php if (is_array($value)): ?>
                 <div class="hr-report-split">
-                    <a href="<?= $e($reportCallUrl($value['stage'], '')) ?>" aria-label="View all <?= $e($label) ?> records">
-                        <span>Total</span><strong><?= $value['total'] ?></strong>
-                    </a>
+                    <div><span><?= $e($value['left_label']) ?></span><strong><?= $value['left'] ?></strong></div>
                     <span class="hr-report-slash" aria-hidden="true">/</span>
-                    <a href="<?= $e($reportCallUrl($value['stage'], 'today')) ?>" aria-label="View today's <?= $e($label) ?> records">
-                        <span>Today</span><strong><?= $value['today'] ?></strong>
-                    </a>
+                    <div><span><?= $e($value['right_label']) ?></span><strong><?= $value['right'] ?></strong></div>
                 </div>
             <?php else: ?>
                 <div class="hr-report-value"><?= $e((string) $value) ?></div>

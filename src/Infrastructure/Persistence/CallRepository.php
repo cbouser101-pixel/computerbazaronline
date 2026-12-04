@@ -303,7 +303,7 @@ final class CallRepository
      * Count the same filtered call log rows returned by recentWithLeads().
      * @param array<string, mixed> $filters
      */
-    public function countRecentWithLeads(?int $departmentId = null, array $filters = []): int
+    public function countRecentWithLeads(?int $departmentId = null, array $filters = [], bool $uniqueLeads = false): int
     {
         $clauses = ['c.deleted_at IS NULL'];
         $params = [];
@@ -366,8 +366,9 @@ final class CallRepository
             $clauses[] = 'c.started_at <= ?';
             $params[] = $e;
         }
+        $countExpression = $uniqueLeads ? 'COUNT(DISTINCT c.lead_id)' : 'COUNT(*)';
         $stmt = $this->pdo->prepare(
-            "SELECT COUNT(*) FROM `calls` c LEFT JOIN `leads` l ON l.id = c.lead_id AND l.deleted_at IS NULL
+            "SELECT $countExpression FROM `calls` c LEFT JOIN `leads` l ON l.id = c.lead_id AND l.deleted_at IS NULL
              AND SUBSTR(l.phone_e164, -10) = SUBSTR(CASE WHEN c.direction = 'inbound' THEN c.from_number ELSE c.to_number END, -10)
              WHERE " . implode(' AND ', $clauses)
         );

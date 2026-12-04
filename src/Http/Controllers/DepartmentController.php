@@ -240,6 +240,12 @@ final class DepartmentController
                 'leads' => $this->c->leadRepo->hrCallingBoardCounts($sourceFilter, $q),
                 'all' => $allTimeSummary,
                 'today' => $todaySummary,
+                'interviews' => $this->c->interviewRepo->summaryCounts(),
+                'interested_people' => $this->c->callRepo->countRecentWithLeads(
+                    $callScopeDeptId,
+                    array_merge($allTimeFilters, ['outcome_stage' => 'Interview Interested']),
+                    true
+                ),
             ];
             $latestCallStartedAt = $this->c->callRepo->latestStartedAt($callScopeDeptId, $activeCallAgentId);
         }
