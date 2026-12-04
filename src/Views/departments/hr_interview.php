@@ -155,6 +155,23 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
     <?php endforeach; ?>
 </section>
 
+<section class="la-kpi-strip interview-schedule-kpis" aria-label="Interview schedule summary">
+    <?php foreach ([
+        ['value' => $counts['Total Interview'], 'label' => 'IN INTERVIEW PIPELINE', 'meta' => 'routed interview records', 'color' => 'blue'],
+        ['value' => $counts['Today Total'], 'label' => 'SCHEDULED TODAY', 'meta' => Clock::istTodayDate() . ' · IST', 'color' => 'cyan'],
+        ['value' => $counts['Pending Scheduling'], 'label' => 'NEEDS SCHEDULING', 'meta' => 'no interview slot saved', 'color' => 'amber'],
+        ['value' => $counts['Today Final Confirmed'], 'label' => 'CONFIRMED TODAY', 'meta' => 'confirmed interview stage', 'color' => 'emerald'],
+        ['value' => $counts['Next Followup'], 'label' => 'NEXT FOLLOW-UP', 'meta' => 'needs another contact', 'color' => 'cyan'],
+        ['value' => $counts['Cancelled'], 'label' => 'CANCELLED', 'meta' => 'cancelled interviews', 'color' => 'rose'],
+    ] as $metric): ?>
+        <div class="la-kpi kpi-top-<?= $metric['color'] ?>">
+            <div class="la-kpi-lbl"><?= $e($metric['label']) ?></div>
+            <div class="la-kpi-val"><?= (int) $metric['value'] ?></div>
+            <div class="la-kpi-meta"><?= $e($metric['meta']) ?></div>
+        </div>
+    <?php endforeach; ?>
+</section>
+
 <!-- Monthly Interview Schedule Calendar -->
 <?php
 $calBaseParams = $currentParams;

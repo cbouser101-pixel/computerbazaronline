@@ -261,7 +261,7 @@ $boardMetrics = [
         </div>
     <?php endforeach; ?>
 </section>
-<?php else: ?>
+<?php endif; ?>
 <div class="la-kpi-strip <?= $isHrCalling ? 'hr-calling-kpis' : '' ?>">
     <a class="la-kpi kpi-top-blue <?= $stageFilter === '' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('')) ?>">
         <div class="la-kpi-lbl"><span class="dot dot-primary"></span> <?= $isHrCalling ? ($datePreset !== '' || $dateFrom !== '' || $dateTo !== '' ? 'CALLS IN VIEW' : 'TOTAL CALLS') : 'TOTAL LEADS' ?></div>
@@ -315,7 +315,6 @@ $boardMetrics = [
     </a>
     <?php endif; ?>
 </div>
-<?php endif; ?>
 
 <?php if ($showCalendar):
     $calBaseParams = $currentParams;
