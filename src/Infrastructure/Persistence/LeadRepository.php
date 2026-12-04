@@ -767,21 +767,8 @@ final class LeadRepository
                 $departmentId,
             ]);
 
-            $chk = $this->pdo->prepare('SELECT `id` FROM `interviews` WHERE `lead_id` = ? LIMIT 1');
-            $chk->execute([$lid]);
-            if (!$chk->fetchColumn()) {
-                $ins = $this->pdo->prepare(
-                    "INSERT INTO `interviews` (`lead_id`, `stage`, `scheduled_date`, `scheduled_time`, `interview_notes`, `created_at`, `updated_at`)
-                     VALUES (?, 'Next Followup', ?, '11:00:00', ?, ?, ?)"
-                );
-                $ins->execute([
-                    $lid,
-                    $twoDaysIst,
-                    '2-Day Re-engagement Follow-up queued for ' . $twoDaysIst . '.',
-                    $now,
-                    $now,
-                ]);
-            }
+            // A re-engagement call is not an interview appointment. The follow-up
+            // date lives on the lead and must never create a calendar slot.
             $count++;
         }
         return $count;

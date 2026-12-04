@@ -170,6 +170,44 @@ final class CallController
         return Response::redirect('/calls' . ($qs !== [] ? '?' . http_build_query($qs) : ''));
     }
 
+    public function saveOutcome(Request $req): Response
+    {
+        $callId = (int) $req->postString('call_id', '0');
+        $outcome = $req->postString('outcome');
+        $call = $callId > 0 ? $this->c->callRepo->findById($callId) : null;
+        $user = $this->c->auth->user();
+        if ($call === null || $user === null || !RbacPolicy::canAccessDepartment($user, (int) ($call['department_id'] ?? 0))) {
+            $_SESSION['flash_err'] = 'Call status could not be saved.';
+            return Response::redirect('/department?name=HR+Calling');
+        }
+        $saved = $this->c->callRepo->saveManualOutcome($callId, $outcome);
+        if ($saved === null) {
+            $_SESSION['flash_err'] = 'Choose a valid call outcome.';
+            return Response::redirect('/department?name=HR+Calling');
+        }
+        $leadId = (int) ($saved['lead_id'] ?? 0);
+        $lead = $leadId > 0 ? $this->c->leadRepo->findById($leadId) : null;
+        $isLatestCall = $lead !== null
+            && ((string) ($lead['vozon_call_id'] ?? '') === '' || (string) ($lead['vozon_call_id'] ?? '') === (string) $saved['provider_call_id']);
+        if ($isLatestCall) {
+            $department = $this->c->deptRepo->findById((int) ($saved['department_id'] ?? 0));
+            if ($department !== null && StageCatalog::isValidStageFor((string) $department['name'], $outcome)) {
+                $this->c->leadRepo->updateStage($leadId, (int) $department['id'], (string) $department['name'], $outcome);
+                if ($outcome === 'Interview Interested' && (string) $department['name'] === 'HR Calling') {
+                    $this->c->interviewRepo->ensureForLead($leadId, 'Pending Scheduling', 'Marked Interview Interested from HR Calling call outcome.');
+                    $hr = $this->c->deptRepo->findByName('HR Interview');
+                    if ($hr !== null) {
+                        $this->c->leadRepo->moveDepartment($leadId, (int) $department['id'], (int) $hr['id'], 'Interview Pending');
+                    }
+                }
+            }
+        }
+        $this->c->auditRepo->log((int) $user['id'], (string) $user['username'], 'call_outcome_manually_marked', 'call', (string) $callId, ['outcome' => $outcome], $req->ip());
+        $_SESSION['flash_msg'] = 'Call outcome saved as ' . $outcome . '.';
+        $redirect = trim($req->postString('redirect_to'));
+        return Response::redirect($redirect !== '' && str_starts_with($redirect, '/') && !str_starts_with($redirect, '//') ? $redirect : '/department?name=HR+Calling');
+    }
+
     public function triggerManual(Request $req): Response
     {
         $user = $this->c->auth->user();
@@ -211,6 +249,13 @@ final class CallController
         $res = ($full || !$hasCalls)
             ? $this->c->syncService->syncIncremental($full, 25, 20)
             : ($quick ? $this->c->syncService->syncQuickRecent(50, 3, 5) : $this->c->syncService->syncQuickRecent(100, 15, 10));
+        if ($this->c->rootPath !== '') {
+            $errMsg = !empty($res['success']) ? '' : (string) ($res['error'] ?? 'Vozon sync failed.');
+            @file_put_contents(
+                $this->c->rootPath . '/storage/vozon_sync.stamp',
+                (string) json_encode(['ts' => time(), 'error' => $errMsg])
+            );
+        }
         if ($req->wantsJson()) {
             return Response::json($res, !empty($res['success']) ? 200 : 503);
         }

@@ -23,14 +23,14 @@ final class InterviewController
     public function index(Request $req): Response
     {
         $syncStatus = PHP_SAPI !== 'cli'
-            ? $this->c->syncService->syncIfDue(60, $this->c->rootPath . '/storage/vozon_sync.stamp')
+            ? $this->c->syncService->syncStampStatus(60, $this->c->rootPath . '/storage/vozon_sync.stamp')
             : null;
         $dept = $this->c->deptRepo->findByName('HR Interview');
         $deptId = $dept ? (int) $dept['id'] : 0;
         $stageFilter = $req->query('stage');
         $legacyTodayFilter = $stageFilter === 'Today Total';
         if ($legacyTodayFilter) {
-            $stageFilter = 'Scheduled';
+            $stageFilter = '';
         }
         if ($stageFilter !== '' && !in_array($stageFilter, StageCatalog::INTERVIEW_STAGES, true)) {
             $stageFilter = '';
@@ -49,21 +49,29 @@ final class InterviewController
         if ($stageFilter === 'Pending Scheduling') {
             $scheduledDate = '';
         }
-        $calMonth = trim($req->query('cal_month'));
-        if (!preg_match('/^\d{4}-\d{2}$/', $calMonth)) {
-            $calMonth = substr($scheduledDate !== '' ? $scheduledDate : \LeadOps\Core\Clock::istTodayDate(), 0, 7);
+        $interestDate = trim($req->query('interest_date'));
+        if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $interestDate)) {
+            $interestDate = '';
+        }
+        $callFilter = trim($req->query('call_filter'));
+        if (!in_array($callFilter, ['received', 'today_not_received'], true)) {
+            $callFilter = '';
+        }
+        if ($callFilter !== '') {
+            $stageFilter = '';
         }
         $search = $req->query('q');
 
-        $counts = $this->c->interviewRepo->summaryCounts();
-        $interviewBoard = $this->c->interviewRepo->filteredBoardCounts($stageFilter, $sourceFilter, $search, $scheduledDate);
-        $pendingInterviewBoard = $this->c->interviewRepo->filteredBoardCounts('Pending Scheduling', $sourceFilter, $search);
+        $interviewBoard = $this->c->interviewRepo->filteredBoardCounts('', $sourceFilter, $search, $scheduledDate, null, $interestDate);
+        $counts = $this->c->interviewRepo->summaryCounts($sourceFilter, $search, $scheduledDate, $interestDate, $interviewBoard);
+        $pendingInterviewCount = $scheduledDate === ''
+            ? (int) ($counts['Pending Scheduling'] ?? 0)
+            : $this->c->interviewRepo->filteredBoardCounts('Pending Scheduling', $sourceFilter, $search, '', null, $interestDate)['total'];
         $interviewCallFilters = ['lead_ids' => $interviewBoard['lead_ids']];
         $interviewCallAll = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters);
         $interviewCallToday = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters + ['date_preset' => 'today']);
-        $rows = $this->c->interviewRepo->listFiltered($stageFilter, 200, $sourceFilter, $search, $scheduledDate);
+        $rows = $this->c->interviewRepo->listFiltered($stageFilter, 500, $sourceFilter, $search, $scheduledDate, $interestDate, $callFilter);
         $campaigns = $deptId > 0 ? $this->c->campaignRepo->listAll($deptId, 'all', '') : [];
-        $calendarDays = $this->c->interviewRepo->dailyCountsForMonth($calMonth);
         $recentCalls = $deptId > 0 ? $this->c->callRepo->recentWithLeads($deptId, 15) : [];
 
         return Response::html($this->c->view->render('departments/hr_interview', [
@@ -73,13 +81,12 @@ final class InterviewController
             'stageFilter' => $stageFilter,
             'sourceFilter' => $sourceFilter,
             'scheduledDate' => $scheduledDate,
-            'calMonth' => $calMonth,
-            'calendarDays' => $calendarDays,
-            'showCalendar' => true,
+            'interestDate' => $interestDate,
+            'callFilter' => $callFilter,
             'search' => $search,
             'counts' => $counts,
             'interviewBoard' => $interviewBoard,
-            'pendingInterviewCount' => $pendingInterviewBoard['total'],
+            'pendingInterviewCount' => $pendingInterviewCount,
             'syncStatus' => $syncStatus,
             'interviewCallAll' => $interviewCallAll,
             'interviewCallToday' => $interviewCallToday,

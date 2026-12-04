@@ -13,7 +13,7 @@ final class VozonClient implements VozonClientInterface
     private int $timeoutSeconds;
     private SettingsRepository $settings;
     private Logger $logger;
-    private const AGENTS_CACHE_TTL_SECONDS = 60;
+    private const AGENTS_CACHE_TTL_SECONDS = 900;
 
     /** @var array{fetched_at: int, agents: list<array{id: string, name: string, status: string}>}|null */
     private ?array $agentsCache = null;
@@ -86,8 +86,22 @@ final class VozonClient implements VozonClientInterface
         return ['success' => true, 'agents' => $agents, 'error' => '', 'http_code' => 200];
     }
 
+    /** Non-blocking cache lookup for interactive page renders. */
+    public function cachedAgentsResult(): ?array
+    {
+        if ($this->agentsCache !== null) {
+            return ['success' => true, 'agents' => $this->agentsCache['agents'], 'error' => '', 'http_code' => 200];
+        }
+        $cached = $this->readSharedAgentsCache(true);
+        if ($cached !== null) {
+            $this->agentsCache = $cached;
+            return ['success' => true, 'agents' => $cached['agents'], 'error' => '', 'http_code' => 200];
+        }
+        return null;
+    }
+
     /** @return array{fetched_at: int, agents: list<array{id: string, name: string, status: string}>}|null */
-    private function readSharedAgentsCache(): ?array
+    private function readSharedAgentsCache(bool $allowStale = false): ?array
     {
         $path = $this->sharedAgentsCachePath();
         $raw = @file_get_contents($path);
@@ -99,7 +113,7 @@ final class VozonClient implements VozonClientInterface
             return null;
         }
         $fetchedAt = (int) ($cached['fetched_at'] ?? 0);
-        if ($fetchedAt <= 0 || time() - $fetchedAt >= self::AGENTS_CACHE_TTL_SECONDS) {
+        if ($fetchedAt <= 0 || (!$allowStale && (time() - $fetchedAt) >= self::AGENTS_CACHE_TTL_SECONDS)) {
             return null;
         }
         return ['fetched_at' => $fetchedAt, 'agents' => $cached['agents']];

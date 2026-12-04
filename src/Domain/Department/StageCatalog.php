@@ -68,7 +68,7 @@ final class StageCatalog
     /** @var array<string, list<string>> */
     public const STAGES_BY_DEPARTMENT = [
         'HR Calling' => ['Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Interview Interested', 'Not Interested', 'Wrong Number'],
-        'HR Interview' => ['Interview Pending', 'Today Final Confirmed', 'Cancelled', 'Old Pending Interview', 'Next Follow-up Interview'],
+        'HR Interview' => ['Interview Pending', 'Today Final Confirmed', 'Completed', 'No Show', 'Cancelled', 'Old Pending Interview', 'Next Follow-up Interview'],
         'Parcel' => ['On the Way', 'Hold', 'RTO', 'Delivered', 'Order Cancelled', 'Other Problem', 'All Done'],
         'Accounts' => ['Payment Pending', 'Payment Received', 'Payment Failed', 'Refund Pending', 'Reconciled'],
         'Sales' => ['Lead Pending', 'Contacted', 'Follow-up', 'Order Done', 'Final Customer', 'Not Interested', 'Wrong Number'],
@@ -82,6 +82,8 @@ final class StageCatalog
         'Pending Scheduling',
         'Scheduled',
         'Today Final Confirmed',
+        'Completed',
+        'No Show',
         'Cancelled',
         'Old Pending',
         'Next Followup',
@@ -142,6 +144,8 @@ final class StageCatalog
             'Old Pending Interview' => 'Old Pending',
             'Next Follow-up Interview' => 'Next Followup',
             'Today Final Confirmed' => 'Today Final Confirmed',
+            'Completed' => 'Completed',
+            'No Show' => 'No Show',
             'Cancelled' => 'Cancelled',
             default => 'Pending Scheduling',
         };
@@ -156,6 +160,8 @@ final class StageCatalog
             'Old Pending' => 'Old Pending Interview',
             'Next Followup' => 'Next Follow-up Interview',
             'Today Final Confirmed' => 'Today Final Confirmed',
+            'Completed' => 'Completed',
+            'No Show' => 'No Show',
             'Cancelled' => 'Cancelled',
             default => 'Interview Pending',
         };

@@ -16,33 +16,46 @@
         }
     }
 
-    // 1. Light-dismiss fallback for <dialog closedby="any"> when unsupported
-    if (typeof HTMLDialogElement !== 'undefined' && !('closedBy' in HTMLDialogElement.prototype)) {
-        var outside = function (e, dialog) {
-            var r = dialog.getBoundingClientRect();
-            return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
-        };
-        document.querySelectorAll('dialog[closedby="any"]').forEach(function (dialog) {
-            var pressedOutside = false;
-            dialog.addEventListener('pointerdown', function (e) {
-                pressedOutside = outside(e, dialog);
+    // 1. Light-dismiss fallback for <dialog closedby="any"> & audio cleanup on close
+    var canClosedBy = typeof HTMLDialogElement !== 'undefined' && ('closedBy' in HTMLDialogElement.prototype);
+    var outsideDialog = function (e, dialog) {
+        var r = dialog.getBoundingClientRect();
+        return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    var timerHandle = null;
+    var pollHandle = null;
+    function initDialogs(root) {
+        var scope = root || document;
+        if (!canClosedBy) {
+            scope.querySelectorAll('dialog[closedby="any"]').forEach(function (dialog) {
+                if (dialog.dataset.spaClosedBound) return;
+                dialog.dataset.spaClosedBound = '1';
+                var pressedOutside = false;
+                dialog.addEventListener('pointerdown', function (e) {
+                    pressedOutside = outsideDialog(e, dialog);
+                });
+                dialog.addEventListener('pointerup', function (e) {
+                    if (pressedOutside && outsideDialog(e, dialog)) dialog.close();
+                });
             });
-            dialog.addEventListener('pointerup', function (e) {
-                if (pressedOutside && outside(e, dialog)) dialog.close();
+        }
+        scope.querySelectorAll('dialog').forEach(function (dialog) {
+            if (dialog.dataset.spaCloseBound) return;
+            dialog.dataset.spaCloseBound = '1';
+            dialog.addEventListener('close', function () {
+                dialog.returnValue = '';
+                if (dialog.id === 'aiCallDialog') {
+                    clearInterval(timerHandle);
+                    clearInterval(pollHandle);
+                }
+                var audio = dialog.querySelector('audio');
+                if (audio) {
+                    audio.pause();
+                    audio.removeAttribute('src');
+                }
             });
         });
     }
-
-    document.querySelectorAll('dialog').forEach(function (dialog) {
-        dialog.addEventListener('close', function () {
-            dialog.returnValue = '';
-            var audio = dialog.querySelector('audio');
-            if (audio) {
-                audio.pause();
-                audio.removeAttribute('src');
-            }
-        });
-    });
 
     // Global declarative modal open/close triggers (CSP-safe: no inline onclick)
     document.addEventListener('click', function (e) {
@@ -118,41 +131,48 @@
     }
 
     // 3. Password unmask toggle & blur-validated forms
-    document.querySelectorAll('[data-toggle-password]').forEach(function (btn) {
-        btn.addEventListener('click', function () {
-            var inputId = btn.getAttribute('data-toggle-password');
-            var input = inputId ? document.getElementById(inputId) : null;
-            if (!input) return;
-            var hidden = input.type === 'password';
-            input.type = hidden ? 'text' : 'password';
-            btn.setAttribute('aria-pressed', hidden ? 'true' : 'false');
-            btn.textContent = hidden ? 'Hide' : 'Show';
+    function initFormsAndToggles(root) {
+        var scope = root || document;
+        scope.querySelectorAll('[data-toggle-password]').forEach(function (btn) {
+            if (btn.dataset.spaBound) return;
+            btn.dataset.spaBound = '1';
+            btn.addEventListener('click', function () {
+                var inputId = btn.getAttribute('data-toggle-password');
+                var input = inputId ? document.getElementById(inputId) : null;
+                if (!input) return;
+                var hidden = input.type === 'password';
+                input.type = hidden ? 'text' : 'password';
+                btn.setAttribute('aria-pressed', hidden ? 'true' : 'false');
+                btn.textContent = hidden ? 'Hide' : 'Show';
+            });
         });
-    });
 
-    document.querySelectorAll('form[data-validate="true"]').forEach(function (form) {
-        var fields = form.querySelectorAll('input, select, textarea');
-        fields.forEach(function (field) {
-            field.addEventListener('blur', function () {
-                if (!field.checkValidity()) {
-                    field.setAttribute('aria-invalid', 'true');
-                } else {
-                    field.removeAttribute('aria-invalid');
-                }
+        scope.querySelectorAll('form[data-validate="true"]').forEach(function (form) {
+            if (form.dataset.spaBound) return;
+            form.dataset.spaBound = '1';
+            var fields = form.querySelectorAll('input, select, textarea');
+            fields.forEach(function (field) {
+                field.addEventListener('blur', function () {
+                    if (!field.checkValidity()) {
+                        field.setAttribute('aria-invalid', 'true');
+                    } else {
+                        field.removeAttribute('aria-invalid');
+                    }
+                });
+                field.addEventListener('input', function () {
+                    if (field.checkValidity()) {
+                        field.removeAttribute('aria-invalid');
+                    }
+                });
             });
-            field.addEventListener('input', function () {
-                if (field.checkValidity()) {
-                    field.removeAttribute('aria-invalid');
+            form.addEventListener('submit', function () {
+                var submitBtn = form.querySelector('button[type="submit"]');
+                if (submitBtn && form.checkValidity()) {
+                    submitBtn.disabled = true;
                 }
             });
         });
-        form.addEventListener('submit', function () {
-            var submitBtn = form.querySelector('button[type="submit"]');
-            if (submitBtn && form.checkValidity()) {
-                submitBtn.disabled = true;
-            }
-        });
-    });
+    }
 
     // Confirmation dialogs for destructive forms
     var confirmDlg = document.getElementById('confirmActionDialog');
@@ -184,11 +204,6 @@
     }
 
     // 4. Master checkbox, "Create campaign from selected", & Department Call Batch Modal
-    var selectAllBox = document.getElementById('selectVisibleContacts');
-    var callBatchBtn = document.getElementById('btnOpenCallBatch');
-    var callBatchCountBadge = document.getElementById('callBatchCountBadge');
-    var callBatchDlg = document.getElementById('deptCallBatchDialog');
-
     function uniqueContactChecks(selector) {
         var seen = Object.create(null);
         return Array.prototype.slice.call(document.querySelectorAll(selector)).filter(function (cb) {
@@ -204,7 +219,9 @@
     }
 
     function updateCallBatchBadge() {
+        var callBatchCountBadge = document.getElementById('callBatchCountBadge');
         if (!callBatchCountBadge) return;
+        var callBatchBtn = document.getElementById('btnOpenCallBatch');
         var checked = uniqueContactChecks('.contact-select-check:checked');
         if (checked.length > 0) {
             callBatchCountBadge.textContent = String(checked.length);
@@ -213,22 +230,25 @@
         }
     }
 
-    if (selectAllBox) {
-        selectAllBox.addEventListener('change', function () {
+    document.addEventListener('change', function (e) {
+        if (!e.target) return;
+        if (e.target.id === 'selectVisibleContacts') {
+            var checked = e.target.checked;
             document.querySelectorAll('.contact-select-check').forEach(function (cb) {
-                cb.checked = selectAllBox.checked && isCallableContact(cb);
+                cb.checked = checked && isCallableContact(cb);
             });
             updateCallBatchBadge();
-        });
-    }
-    document.addEventListener('change', function (e) {
-        if (e.target && e.target.classList && e.target.classList.contains('contact-select-check')) {
+            return;
+        }
+        if (e.target.classList && e.target.classList.contains('contact-select-check')) {
             updateCallBatchBadge();
         }
     });
 
     function openDeptCallBatchDialog() {
+        var callBatchDlg = document.getElementById('deptCallBatchDialog');
         if (!callBatchDlg) return;
+        var callBatchBtn = document.getElementById('btnOpenCallBatch');
         var checkedBoxes = uniqueContactChecks('.contact-select-check:checked');
         var eligibleChecked = checkedBoxes.filter(isCallableContact);
         if (callBatchBtn && callBatchBtn.getAttribute('data-require-selection') === '1' && eligibleChecked.length === 0) {
@@ -285,18 +305,12 @@
         callBatchDlg.showModal();
     }
 
-    if (callBatchBtn) {
-        callBatchBtn.addEventListener('click', openDeptCallBatchDialog);
-    }
     document.addEventListener('click', function (e) {
-        if (e.target.closest('[data-trigger-call-batch]')) {
+        if (e.target.closest('#btnOpenCallBatch') || e.target.closest('[data-trigger-call-batch]')) {
             openDeptCallBatchDialog();
+            return;
         }
-    });
-
-    var createCampFromSelBtn = document.getElementById('btnCreateCampaignFromSelected');
-    if (createCampFromSelBtn) {
-        createCampFromSelBtn.addEventListener('click', function () {
+        if (e.target.closest('#btnCreateCampaignFromSelected')) {
             var ids = Array.prototype.slice.call(document.querySelectorAll('.contact-select-check:checked')).map(function (c) {
                 return Number(c.value);
             });
@@ -310,8 +324,8 @@
                 hiddenInput.value = JSON.stringify(ids);
                 form.submit();
             }
-        });
-    }
+        }
+    });
 
     function parseClientTranscriptTurns(raw, leadName) {
         var trimmed = (raw || '').replace(/\r/g, '').trim();
@@ -384,14 +398,20 @@
             }
         });
     }
-    document.querySelectorAll('audio[data-audio-player]').forEach(bindAudioErrorFeedback);
+    function initAudioPlayers(root) {
+        (root || document).querySelectorAll('audio[data-audio-player]').forEach(function (audio) {
+            if (audio.dataset.spaBound) return;
+            audio.dataset.spaBound = '1';
+            bindAudioErrorFeedback(audio);
+        });
+    }
 
     // 5. Contacts: Transcript modal & Manual AI Call modal
-    var transcriptDialog = document.getElementById('transcriptModal');
     var transcriptBaseLead = null;
     document.addEventListener('click', function (e) {
         var historyBtn = e.target.closest('[data-modal-call-history]');
         var btn = e.target.closest('[data-view-transcript]');
+        var transcriptDialog = document.getElementById('transcriptModal');
         if ((!btn && !historyBtn) || !transcriptDialog) return;
         var lead;
         if (historyBtn && transcriptBaseLead && Array.isArray(transcriptBaseLead.call_history)) {
@@ -501,17 +521,9 @@
         if (!transcriptDialog.open) transcriptDialog.showModal();
     });
 
-    var aiCallDialog = document.getElementById('aiCallDialog');
-    var timerHandle = null;
-    var pollHandle = null;
-    if (aiCallDialog) {
-        aiCallDialog.addEventListener('close', function () {
-            clearInterval(timerHandle);
-            clearInterval(pollHandle);
-        });
-    }
     document.addEventListener('click', function (e) {
         var btn = e.target.closest('[data-trigger-call]');
+        var aiCallDialog = document.getElementById('aiCallDialog');
         if (!btn || !aiCallDialog) return;
         var leadId = btn.getAttribute('data-lead-id');
         var leadName = btn.getAttribute('data-lead-name') || 'Candidate';
@@ -659,43 +671,64 @@
             });
     }
 
-    var deptAgentSelects = document.querySelectorAll('.department-agent-select');
-    if (deptAgentSelects.length) {
-        fetch('/api/v1/vozon/agents', { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
-            .then(function (r) { return r.json(); })
-            .then(function (data) {
-                deptAgentSelects.forEach(function (sel) {
-                    var selected = sel.getAttribute('data-selected') || '';
-                    sel.replaceChildren();
-                    var defOpt = document.createElement('option');
-                    defOpt.value = '';
-                    defOpt.textContent = 'Unassigned';
-                    sel.appendChild(defOpt);
-                    if (data.success && Array.isArray(data.agents)) {
-                        data.agents.forEach(function (a) {
-                            var opt = document.createElement('option');
-                            opt.value = a.id;
-                            opt.textContent = a.name + (a.status ? ' (' + a.status + ')' : '');
-                            if (selected === String(a.id)) opt.selected = true;
-                            sel.appendChild(opt);
-                        });
-                    }
+    var cachedAgentsResponse = null;
+    var cachedAgentsFetchedAt = 0;
+    function applyAgentOptions(selects, data) {
+        selects.forEach(function (sel) {
+            var selected = sel.getAttribute('data-selected') || '';
+            sel.replaceChildren();
+            var defOpt = document.createElement('option');
+            defOpt.value = '';
+            defOpt.textContent = 'Unassigned';
+            sel.appendChild(defOpt);
+            if (data && data.success && Array.isArray(data.agents)) {
+                data.agents.forEach(function (a) {
+                    var opt = document.createElement('option');
+                    opt.value = a.id;
+                    opt.textContent = a.name + (a.status ? ' (' + a.status + ')' : '');
+                    if (selected === String(a.id)) opt.selected = true;
+                    sel.appendChild(opt);
                 });
-            })
-            .catch(function () {});
-    }
-
-    var deptAgentSelect = document.getElementById('deptConnectedAgentSelect');
-    if (deptAgentSelect && deptAgentSelect.form) {
-        deptAgentSelect.addEventListener('change', function () {
-            deptAgentSelect.form.submit();
+            }
         });
     }
 
+    function initAgentSelects(root) {
+        var scope = root || document;
+        var deptAgentSelects = scope.querySelectorAll('.department-agent-select');
+        if (deptAgentSelects.length) {
+            if (cachedAgentsResponse && (Date.now() - cachedAgentsFetchedAt) < 300000) {
+                applyAgentOptions(deptAgentSelects, cachedAgentsResponse);
+            } else {
+                fetch('/api/v1/vozon/agents', { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+                    .then(function (r) { return r.json(); })
+                    .then(function (data) {
+                        if (data && data.success && Array.isArray(data.agents)) {
+                            cachedAgentsResponse = data;
+                            cachedAgentsFetchedAt = Date.now();
+                        }
+                        applyAgentOptions(deptAgentSelects, data);
+                    })
+                    .catch(function () {});
+            }
+        }
+
+        var deptAgentSelect = scope.querySelector('#deptConnectedAgentSelect');
+        if (deptAgentSelect && deptAgentSelect.form && !deptAgentSelect.dataset.spaBound) {
+            deptAgentSelect.dataset.spaBound = '1';
+            deptAgentSelect.addEventListener('change', function () {
+                submitGetFormFast(deptAgentSelect.form);
+            });
+        }
+    }
+
     // 7. Campaign Wizard & Modals
-    var campBoot = readJsonScript('campaignPageState');
-    var wizardDlg = document.getElementById('campaignWizardDialog');
-    if (campBoot && wizardDlg) {
+    function initCampaignDialogs(root) {
+        var scope = root || document;
+        var campBoot = readJsonScript('campaignPageState');
+        var wizardDlg = scope.querySelector('#campaignWizardDialog');
+        if (campBoot && wizardDlg && !wizardDlg.dataset.spaBound) {
+            wizardDlg.dataset.spaBound = '1';
         var step = 1;
         var wizardContacts = [];
         var s1 = document.getElementById('wizStep1');
@@ -847,40 +880,40 @@
         if (campBoot.autoOpenWizard && campBoot.prefilledContacts && campBoot.prefilledContacts.length) {
             openWizard(campBoot.prefilledContacts);
         }
-    }
-
-    var launchDlg = document.getElementById('launchCampaignDialog');
-    if (launchDlg) {
-        var openLaunch = function (camp) {
-            document.getElementById('launchCampId').value = camp.id;
-            document.getElementById('launchCampName').textContent = camp.name;
-            document.getElementById('launchCampContacts').textContent = (camp.total_contacts || 0) + ' Contacts';
-            document.getElementById('launchCampDepartment').textContent = camp.department_name || '';
-            populateAgentSelect(
-                document.getElementById('launchAgentSelect'),
-                document.getElementById('launchAgentError'),
-                camp.vozon_agent_id || '',
-                ''
-            );
-            launchDlg.showModal();
-        };
-        document.addEventListener('click', function (e) {
-            var btn = e.target.closest('[data-launch-campaign]');
-            if (!btn) return;
-            try { openLaunch(JSON.parse(btn.getAttribute('data-launch-campaign') || '{}')); } catch (err) {}
-        });
-        if (campBoot && campBoot.autoLaunchCampaign) {
-            openLaunch(campBoot.autoLaunchCampaign);
+        }
+        if (campBoot && campBoot.autoLaunchCampaign && document.getElementById('launchCampaignDialog')) {
+            openLaunchCampaignModal(campBoot.autoLaunchCampaign);
         }
     }
 
-    var editCampDlg = document.getElementById('editCampaignDialog');
-    if (editCampDlg) {
-        document.addEventListener('click', function (e) {
-            var btn = e.target.closest('[data-edit-campaign]');
-            if (!btn) return;
+    function openLaunchCampaignModal(camp) {
+        var launchDlg = document.getElementById('launchCampaignDialog');
+        if (!launchDlg || !camp) return;
+        document.getElementById('launchCampId').value = camp.id;
+        document.getElementById('launchCampName').textContent = camp.name;
+        document.getElementById('launchCampContacts').textContent = (camp.total_contacts || 0) + ' Contacts';
+        document.getElementById('launchCampDepartment').textContent = camp.department_name || '';
+        populateAgentSelect(
+            document.getElementById('launchAgentSelect'),
+            document.getElementById('launchAgentError'),
+            camp.vozon_agent_id || '',
+            ''
+        );
+        launchDlg.showModal();
+    }
+
+    document.addEventListener('click', function (e) {
+        var launchBtn = e.target.closest('[data-launch-campaign]');
+        if (launchBtn) {
+            try { openLaunchCampaignModal(JSON.parse(launchBtn.getAttribute('data-launch-campaign') || '{}')); } catch (err) {}
+            return;
+        }
+        var editBtn = e.target.closest('[data-edit-campaign]');
+        if (editBtn) {
+            var editCampDlg = document.getElementById('editCampaignDialog');
+            if (!editCampDlg) return;
             try {
-                var c = JSON.parse(btn.getAttribute('data-edit-campaign') || '{}');
+                var c = JSON.parse(editBtn.getAttribute('data-edit-campaign') || '{}');
                 document.getElementById('editCampId').value = c.id || '';
                 document.getElementById('editCampName').value = c.name || '';
                 document.getElementById('editCampAudience').value = c.target_audience || '';
@@ -888,44 +921,236 @@
                 document.getElementById('editCampConcurrency').value = c.concurrency || 3;
                 editCampDlg.showModal();
             } catch (err) {}
-        });
-    }
-
-    var schedCampDlg = document.getElementById('scheduleCampaignDialog');
-    if (schedCampDlg) {
-        document.addEventListener('click', function (e) {
-            var btn = e.target.closest('[data-schedule-campaign]');
-            if (!btn) return;
-            document.getElementById('schedCampId').value = btn.getAttribute('data-camp-id') || '';
-            document.getElementById('schedCampName').textContent = btn.getAttribute('data-camp-name') || '';
-            document.getElementById('schedCampDepartment').textContent = btn.getAttribute('data-camp-department') || '';
+            return;
+        }
+        var schedBtn = e.target.closest('[data-schedule-campaign]');
+        if (schedBtn) {
+            var schedCampDlg = document.getElementById('scheduleCampaignDialog');
+            if (!schedCampDlg) return;
+            document.getElementById('schedCampId').value = schedBtn.getAttribute('data-camp-id') || '';
+            document.getElementById('schedCampName').textContent = schedBtn.getAttribute('data-camp-name') || '';
+            document.getElementById('schedCampDepartment').textContent = schedBtn.getAttribute('data-camp-department') || '';
             populateAgentSelect(
                 document.getElementById('scheduleAgentSelect'),
                 document.getElementById('scheduleAgentError'),
-                btn.getAttribute('data-camp-agent') || '',
+                schedBtn.getAttribute('data-camp-agent') || '',
                 ''
             );
             schedCampDlg.showModal();
+        }
+    });
+
+    // 8. Interview Edit Dialog
+    document.addEventListener('change', function (e) {
+        var control = e.target.closest('[data-save-control]');
+        if (!control) return;
+        var form = control.closest('[data-save-on-change]');
+        if (!form) return;
+        var button = form.querySelector('[data-save-button]');
+        if (button) button.hidden = false;
+    });
+
+    document.addEventListener('input', function (e) {
+        var control = e.target.closest('[data-save-control]');
+        if (!control) return;
+        var form = control.closest('[data-save-on-change]');
+        var button = form && form.querySelector('[data-save-button]');
+        if (button) button.hidden = false;
+    });
+
+    function openInterviewEditModal(iv, focusSchedule) {
+        var ivEditDlg = document.getElementById('interviewEditDialog');
+        if (!ivEditDlg || !iv) return;
+        document.getElementById('ivEditId').value = iv.id || '';
+        document.getElementById('ivEditStage').value = iv.stage || 'Pending Scheduling';
+        document.getElementById('ivEditDate').value = iv.scheduled_date || '';
+        document.getElementById('ivEditTime').value = (iv.scheduled_time || '').slice(0, 5);
+        document.getElementById('ivEditNotes').value = iv.interview_notes || '';
+        ivEditDlg.showModal();
+        if (focusSchedule) {
+            var dateInput = document.getElementById('ivEditDate');
+            var timeInput = document.getElementById('ivEditTime');
+            var targetInput = (dateInput && dateInput.value && timeInput) ? timeInput : dateInput;
+            if (targetInput) targetInput.focus();
+        }
+    }
+    document.addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-edit-interview]');
+        if (!btn) return;
+        try {
+            openInterviewEditModal(JSON.parse(btn.getAttribute('data-edit-interview') || '{}'), false);
+        } catch (err) {}
+    });
+
+    // Slim Update Status popover dropdowns (HR Calling & HR Interview)
+    var supportsPopover = typeof HTMLElement !== 'undefined' && Object.hasOwn(HTMLElement.prototype, 'popover');
+    var supportsAnchorPos = typeof CSS !== 'undefined' && CSS.supports && CSS.supports('position-area: block-end');
+    var supportsFocusGroup = typeof HTMLElement !== 'undefined' && ('focusGroup' in HTMLElement.prototype);
+    var statusEnterOnOpen = new WeakSet();
+
+    function statusTriggerFor(popover) {
+        if (!popover || !popover.id) return null;
+        return document.querySelector('[popovertarget="' + CSS.escape(popover.id) + '"]');
+    }
+
+    function positionStatusPopover(popover, trigger) {
+        if (!popover || !trigger) return;
+        var rect = trigger.getBoundingClientRect();
+        var menuRect = popover.getBoundingClientRect();
+        var menuW = menuRect.width || 190;
+        var menuH = menuRect.height || 240;
+        var gap = 4;
+        var pad = 8;
+        var top = rect.bottom + gap;
+        if (top + menuH + pad > window.innerHeight && rect.top - menuH - gap >= pad) {
+            top = rect.top - menuH - gap;
+        }
+        var left = rect.right - menuW;
+        if (left < pad) left = rect.left;
+        if (left + menuW + pad > window.innerWidth) {
+            left = Math.max(pad, window.innerWidth - menuW - pad);
+        }
+        popover.style.left = Math.round(left) + 'px';
+        popover.style.top = Math.round(top) + 'px';
+    }
+
+    function hideStatusPopover(popover) {
+        if (!popover) return;
+        if (supportsPopover) {
+            if (popover.matches(':popover-open')) popover.hidePopover();
+        } else {
+            popover.classList.remove('is-open-fallback');
+            var trigger = statusTriggerFor(popover);
+            if (trigger) trigger.setAttribute('aria-expanded', 'false');
+        }
+    }
+
+    function initStatusPopovers(root) {
+        (root || document).querySelectorAll('.status-menu-popover').forEach(function (popover) {
+            if (popover.dataset.spaBound) return;
+            popover.dataset.spaBound = '1';
+            var list = popover.querySelector('.status-menu-list');
+            var trigger = statusTriggerFor(popover);
+            if (list && !supportsFocusGroup) {
+                list.setAttribute('role', 'menu');
+                list.querySelectorAll('.status-menu-item').forEach(function (item) {
+                    item.setAttribute('role', 'menuitem');
+                });
+                list.addEventListener('keydown', function (event) {
+                    if (['ArrowDown', 'ArrowUp', 'Home', 'End'].indexOf(event.key) === -1) return;
+                    var items = Array.prototype.slice.call(list.querySelectorAll('.status-menu-item')).filter(function (item) {
+                        return !item.disabled && item.getAttribute('aria-disabled') !== 'true';
+                    });
+                    if (!items.length) return;
+                    var current = items.indexOf(document.activeElement);
+                    var next = event.key === 'Home' ? 0
+                        : event.key === 'End' ? items.length - 1
+                            : (current < 0 ? 0 : (current + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length);
+                    event.preventDefault();
+                    event.stopImmediatePropagation();
+                    items[next].focus({ preventScroll: true });
+                }, true);
+            }
+
+            if (supportsPopover) {
+                popover.addEventListener('toggle', function (e) {
+                    var isOpen = e.newState === 'open';
+                    if (trigger) trigger.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+                    if (isOpen) {
+                        if (!supportsAnchorPos) positionStatusPopover(popover, trigger);
+                        if (statusEnterOnOpen.has(popover)) {
+                            statusEnterOnOpen.delete(popover);
+                            var first = popover.querySelector('.status-menu-item:not(:disabled)');
+                            if (first) first.focus({ preventScroll: true });
+                        }
+                    } else {
+                        statusEnterOnOpen.delete(popover);
+                    }
+                });
+            }
+
+            popover.addEventListener('keydown', function (e) {
+                if (e.key === 'Tab') {
+                    hideStatusPopover(popover);
+                } else if (e.key === 'Escape' && !supportsPopover) {
+                    e.preventDefault();
+                    hideStatusPopover(popover);
+                    if (trigger) trigger.focus();
+                }
+            });
+
+            popover.addEventListener('pointermove', function (e) {
+                var item = e.target.closest('.status-menu-item');
+                if (!item || document.activeElement === item) return;
+                item.focus({ preventScroll: true });
+            });
         });
     }
 
-    // 8. Interview Edit Dialog
-    var ivEditDlg = document.getElementById('interviewEditDialog');
-    if (ivEditDlg) {
-        document.addEventListener('click', function (e) {
-            var btn = e.target.closest('[data-edit-interview]');
-            if (!btn) return;
+    document.addEventListener('keydown', function (e) {
+        var trigger = e.target.closest('.status-menu-trigger');
+        if (!trigger) return;
+        var targetId = trigger.getAttribute('popovertarget');
+        var popover = targetId ? document.getElementById(targetId) : null;
+        if (!popover) return;
+        if (e.key === 'ArrowDown') {
+            e.preventDefault();
+            var isOpen = supportsPopover ? popover.matches(':popover-open') : popover.classList.contains('is-open-fallback');
+            if (!isOpen) {
+                statusEnterOnOpen.add(popover);
+                trigger.click();
+            } else {
+                var first = popover.querySelector('.status-menu-item:not(:disabled)');
+                if (first) first.focus({ preventScroll: true });
+            }
+        } else if (e.key === 'Enter' || e.key === ' ') {
+            statusEnterOnOpen.add(popover);
+        }
+    });
+
+    document.addEventListener('click', function (e) {
+        if (!supportsPopover) {
+            var trigger = e.target.closest('.status-menu-trigger');
+            if (trigger) {
+                var targetId = trigger.getAttribute('popovertarget');
+                var pop = targetId ? document.getElementById(targetId) : null;
+                if (pop) {
+                    var willOpen = !pop.classList.contains('is-open-fallback');
+                    document.querySelectorAll('.status-menu-popover.is-open-fallback').forEach(hideStatusPopover);
+                    if (willOpen) {
+                        pop.classList.add('is-open-fallback');
+                        trigger.setAttribute('aria-expanded', 'true');
+                        positionStatusPopover(pop, trigger);
+                        if (statusEnterOnOpen.has(pop)) {
+                            statusEnterOnOpen.delete(pop);
+                            var firstItem = pop.querySelector('.status-menu-item:not(:disabled)');
+                            if (firstItem) firstItem.focus({ preventScroll: true });
+                        }
+                    }
+                }
+                return;
+            }
+            if (!e.target.closest('.status-menu-popover')) {
+                document.querySelectorAll('.status-menu-popover.is-open-fallback').forEach(hideStatusPopover);
+            }
+        }
+
+        var schedItem = e.target.closest('.status-menu-item[data-requires-schedule="1"]');
+        if (schedItem) {
+            e.preventDefault();
+            var parentPop = schedItem.closest('.status-menu-popover');
+            hideStatusPopover(parentPop);
             try {
-                var iv = JSON.parse(btn.getAttribute('data-edit-interview') || '{}');
-                document.getElementById('ivEditId').value = iv.id || '';
-                document.getElementById('ivEditStage').value = iv.stage || 'Pending Scheduling';
-                document.getElementById('ivEditDate').value = iv.scheduled_date || '';
-                document.getElementById('ivEditTime').value = (iv.scheduled_time || '').slice(0, 5);
-                document.getElementById('ivEditNotes').value = iv.interview_notes || '';
-                ivEditDlg.showModal();
+                var ivData = JSON.parse(schedItem.getAttribute('data-interview-json') || '{}');
+                var chosenStage = schedItem.value || 'Scheduled';
+                ivData.stage = chosenStage;
+                if (!ivData.scheduled_date || chosenStage === 'Today Final Confirmed') {
+                    ivData.scheduled_date = schedItem.getAttribute('data-default-date') || ivData.scheduled_date || '';
+                }
+                openInterviewEditModal(ivData, true);
             } catch (err) {}
-        });
-    }
+        }
+    });
 
     // 9. Call Ledger Accordion + Non-Disruptive Live Refresh
     document.addEventListener('click', function (e) {
@@ -939,65 +1164,282 @@
         toggleBtn.setAttribute('aria-expanded', willOpen ? 'true' : 'false');
     });
 
-    var callRefreshBtn = document.getElementById('btnRefreshCalls');
-    if (callRefreshBtn) {
-        var refreshCalls = function () {
-            var url = window.location.pathname + window.location.search + (window.location.search ? '&' : '?') + 'ajax=1';
-            fetch(url, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
-                .then(function (r) { return r.json(); })
-                .then(function (data) {
-                    if (data && data.summary) {
-                        document.getElementById('metricTotal').textContent = data.summary.total;
-                        document.getElementById('metricDone').textContent = data.summary.done;
-                        document.getElementById('metricAvg').textContent = data.summary.avg_duration;
-                        document.getElementById('metricInbound').textContent = data.summary.inbound;
-                    }
-                    var statusEl = document.getElementById('callRefreshStatus');
-                    if (statusEl) statusEl.textContent = 'Synced at ' + new Date().toLocaleTimeString();
+    function initPageButtons(root) {
+        var scope = root || document;
+        var callRefreshBtn = scope.querySelector('#btnRefreshCalls');
+        if (callRefreshBtn && !callRefreshBtn.dataset.spaBound) {
+            callRefreshBtn.dataset.spaBound = '1';
+            callRefreshBtn.addEventListener('click', function () {
+                var url = window.location.pathname + window.location.search + (window.location.search ? '&' : '?') + 'ajax=1';
+                fetch(url, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+                    .then(function (r) { return r.json(); })
+                    .then(function (data) {
+                        if (data && data.summary) {
+                            document.getElementById('metricTotal').textContent = data.summary.total;
+                            document.getElementById('metricDone').textContent = data.summary.done;
+                            document.getElementById('metricAvg').textContent = data.summary.avg_duration;
+                            document.getElementById('metricInbound').textContent = data.summary.inbound;
+                        }
+                        var statusEl = document.getElementById('callRefreshStatus');
+                        if (statusEl) statusEl.textContent = 'Synced at ' + new Date().toLocaleTimeString();
+                    })
+                    .catch(function () {});
+            });
+        }
+
+        var testVozonBtn = scope.querySelector('#btnTestVozon');
+        if (testVozonBtn && !testVozonBtn.dataset.spaBound) {
+            testVozonBtn.dataset.spaBound = '1';
+            testVozonBtn.addEventListener('click', function () {
+                var out = document.getElementById('testVozonResult');
+                out.textContent = 'Testing connection...';
+                fetch('/settings/test-vozon', {
+                    method: 'POST',
+                    headers: { 'X-CSRF-Token': csrfToken(), 'Accept': 'application/json' },
+                    credentials: 'same-origin'
                 })
-                .catch(function () {});
-        };
-        callRefreshBtn.addEventListener('click', refreshCalls);
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                        out.textContent = d.success
+                            ? ('Connected! Found ' + d.agent_count + ' Vozon agent(s).')
+                            : ('Failed: ' + (d.error || 'Unknown error'));
+                    })
+                    .catch(function (err) { out.textContent = 'Error: ' + String(err); });
+            });
+        }
     }
 
-    // 10. Settings: Test Vozon API Connectivity
-    var interviewLiveRoot = document.getElementById('interviewLiveRoot');
-    if (interviewLiveRoot) {
-        var interviewPollBusy = false;
-        setInterval(function () {
-            if (interviewPollBusy || document.hidden || document.querySelector('dialog[open]')) return;
-            var focused = document.activeElement;
-            if (focused && focused.matches('input, textarea, select, audio')) return;
-            if (Array.from(document.querySelectorAll('audio')).some(function (audio) { return !audio.paused; })) return;
-            interviewPollBusy = true;
-            fetch('/interviews/live-status', { credentials: 'same-origin', cache: 'no-store', headers: { 'Accept': 'application/json' } })
-                .then(function (r) { if (!r.ok) throw new Error('Refresh failed'); return r.json(); })
-                .then(function (data) {
-                    if (data.version && data.version !== interviewLiveRoot.getAttribute('data-version')) window.location.reload();
-                })
-                .catch(function () {})
-                .finally(function () { interviewPollBusy = false; });
-        }, 15000);
-    }
-
-    // 11. Settings: Test Vozon API Connectivity
-    var testVozonBtn = document.getElementById('btnTestVozon');
-    if (testVozonBtn) {
-        testVozonBtn.addEventListener('click', function () {
-            var out = document.getElementById('testVozonResult');
-            out.textContent = 'Testing connection...';
-            fetch('/settings/test-vozon', {
-                method: 'POST',
-                headers: { 'X-CSRF-Token': csrfToken(), 'Accept': 'application/json' },
-                credentials: 'same-origin'
+    // 10. Non-Disruptive Interview Live Activity Watcher
+    var interviewPollBusy = false;
+    setInterval(function () {
+        var interviewLiveRoot = document.getElementById('interviewLiveRoot');
+        if (!interviewLiveRoot || interviewPollBusy || document.hidden || document.querySelector('dialog[open]')
+            || document.querySelector('.status-menu-popover:popover-open, .status-menu-popover.is-open-fallback')) return;
+        var focused = document.activeElement;
+        if (focused && focused.matches('input, textarea, select, audio')) return;
+        if (Array.from(document.querySelectorAll('audio')).some(function (audio) { return !audio.paused; })) return;
+        interviewPollBusy = true;
+        fetch('/interviews/live-status', { credentials: 'same-origin', cache: 'no-store', headers: { 'Accept': 'application/json' } })
+            .then(function (r) { if (!r.ok) throw new Error('Refresh failed'); return r.json(); })
+            .then(function (data) {
+                var currentRoot = document.getElementById('interviewLiveRoot');
+                if (currentRoot && data.version && data.version !== currentRoot.getAttribute('data-version')) {
+                    navigateFast(window.location.href, false);
+                }
             })
-                .then(function (r) { return r.json(); })
-                .then(function (d) {
-                    out.textContent = d.success
-                        ? ('Connected! Found ' + d.agent_count + ' Vozon agent(s).')
-                        : ('Failed: ' + (d.error || 'Unknown error'));
-                })
-                .catch(function (err) { out.textContent = 'Error: ' + String(err); });
+            .catch(function () {})
+            .finally(function () { interviewPollBusy = false; });
+    }, 15000);
+
+    // 11. Instant SPA Partial Navigation & Pointer-Down Prefetching for Filters and Tabs
+    var navController = null;
+    var prefetchCache = new Map();
+    var spaBar = null;
+
+    function getSpaBar() {
+        if (!spaBar) {
+            spaBar = document.createElement('div');
+            spaBar.className = 'spa-progress-bar';
+            spaBar.setAttribute('aria-hidden', 'true');
+            document.body.appendChild(spaBar);
+        }
+        return spaBar;
+    }
+
+    function isEligibleSpaUrl(urlStr) {
+        if (!urlStr) return false;
+        try {
+            var u = new URL(urlStr, window.location.href);
+            if (u.origin !== window.location.origin) return false;
+            if (u.pathname === '/logout' || u.pathname === '/login' || u.pathname === '/audio' || u.pathname.indexOf('/api/') === 0) return false;
+            if (u.searchParams.has('export') || u.searchParams.get('ajax') === '1') return false;
+            return true;
+        } catch (err) {
+            return false;
+        }
+    }
+
+    function fetchHtmlFast(urlStr) {
+        var cached = prefetchCache.get(urlStr);
+        if (cached && (Date.now() - cached.ts) < 2500) {
+            prefetchCache.delete(urlStr);
+            return cached.promise;
+        }
+        if (navController) navController.abort();
+        navController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        return fetch(urlStr, {
+            credentials: 'same-origin',
+            headers: { 'X-Requested-With': 'leadops-spa' },
+            signal: navController ? navController.signal : undefined
+        }).then(function (resp) {
+            if (!resp.ok || (resp.url && resp.url.indexOf('/login') !== -1 && urlStr.indexOf('/login') === -1)) {
+                return { redirectTo: resp.url || urlStr };
+            }
+            return resp.text().then(function (html) {
+                return { html: html, finalUrl: resp.url || urlStr };
+            });
         });
     }
+
+    function updateSidebarActive(targetUrlStr) {
+        try {
+            var targetUrl = new URL(targetUrlStr, window.location.href);
+            document.querySelectorAll('.sidebar-nav .nav-item').forEach(function (item) {
+                var itemHref = item.getAttribute('href') || '';
+                if (!itemHref) return;
+                var iu = new URL(itemHref, window.location.href);
+                var samePath = iu.pathname === targetUrl.pathname;
+                if (iu.pathname === '/department') {
+                    samePath = samePath && iu.searchParams.get('name') === targetUrl.searchParams.get('name');
+                }
+                item.classList.toggle('active', samePath);
+            });
+        } catch (err) {}
+    }
+
+    function navigateFast(urlStr, pushState, scrollTopOnNav) {
+        var mainEl = document.querySelector('main.content-area');
+        if (!mainEl || !isEligibleSpaUrl(urlStr)) {
+            window.location.assign(urlStr);
+            return;
+        }
+        var targetAbs = new URL(urlStr, window.location.href).toString();
+        mainEl.classList.add('is-navigating');
+        var bar = getSpaBar();
+        var barTimer = setTimeout(function () { bar.classList.add('is-active'); }, 60);
+
+        fetchHtmlFast(targetAbs)
+            .then(function (result) {
+                if (!result || result.redirectTo) {
+                    window.location.assign((result && result.redirectTo) || targetAbs);
+                    return;
+                }
+                var parser = new DOMParser();
+                var doc = parser.parseFromString(result.html, 'text/html');
+                var nextMain = doc.querySelector('main.content-area');
+                if (!nextMain) {
+                    window.location.assign(result.finalUrl || targetAbs);
+                    return;
+                }
+                document.querySelectorAll('.status-menu-popover.is-open-fallback').forEach(hideStatusPopover);
+                var currentDrawer = document.getElementById('mobileDrawer');
+                if (currentDrawer && currentDrawer.open) currentDrawer.close();
+
+                mainEl.innerHTML = nextMain.innerHTML;
+                mainEl.classList.remove('is-navigating');
+                if (doc.title) document.title = doc.title;
+
+                var nextMetaCsrf = doc.querySelector('meta[name="csrf-token"]');
+                var curMetaCsrf = document.querySelector('meta[name="csrf-token"]');
+                if (nextMetaCsrf && curMetaCsrf) {
+                    curMetaCsrf.setAttribute('content', nextMetaCsrf.getAttribute('content') || '');
+                }
+
+                var finalUrl = result.finalUrl || targetAbs;
+                if (pushState) {
+                    window.history.pushState({ spa: true }, '', finalUrl);
+                }
+                updateSidebarActive(finalUrl);
+                initContentArea(mainEl);
+                if (scrollTopOnNav) {
+                    window.scrollTo({ top: 0, behavior: 'instant' });
+                }
+            })
+            .catch(function (err) {
+                if (err && err.name === 'AbortError') return;
+                window.location.assign(targetAbs);
+            })
+            .finally(function () {
+                clearTimeout(barTimer);
+                bar.classList.remove('is-active');
+                var curMain = document.querySelector('main.content-area');
+                if (curMain) curMain.classList.remove('is-navigating');
+            });
+    }
+
+    function submitGetFormFast(form) {
+        var actionAttr = form.getAttribute('action') || window.location.pathname;
+        var targetUrl = new URL(actionAttr, window.location.href);
+        var fd = new FormData(form);
+        targetUrl.search = '';
+        fd.forEach(function (val, key) {
+            targetUrl.searchParams.append(key, String(val));
+        });
+        navigateFast(targetUrl.toString(), true, false);
+    }
+
+    document.addEventListener('pointerdown', function (e) {
+        if (e.button !== 0) return;
+        var link = e.target.closest('a[href]');
+        if (!link) return;
+        if (link.hasAttribute('download') || link.hasAttribute('data-no-spa') || link.target === '_blank') return;
+        if (!link.closest('.content-area, .sidebar-nav, .topbar')) return;
+        var href = link.getAttribute('href') || '';
+        if (!href || href.charAt(0) === '#') return;
+        if (!isEligibleSpaUrl(link.href)) return;
+        var abs = new URL(link.href, window.location.href).toString();
+        if (abs === window.location.href || prefetchCache.has(abs)) return;
+        if (prefetchCache.size >= 4) {
+            prefetchCache.clear();
+        }
+        var promise = fetch(abs, {
+            credentials: 'same-origin',
+            headers: { 'X-Requested-With': 'leadops-spa' }
+        }).then(function (resp) {
+            if (!resp.ok || (resp.url && resp.url.indexOf('/login') !== -1 && abs.indexOf('/login') === -1)) {
+                return { redirectTo: resp.url || abs };
+            }
+            return resp.text().then(function (html) {
+                return { html: html, finalUrl: resp.url || abs };
+            });
+        }).catch(function () {
+            prefetchCache.delete(abs);
+            return null;
+        });
+        prefetchCache.set(abs, { ts: Date.now(), promise: promise });
+    });
+
+    document.addEventListener('click', function (e) {
+        if (e.defaultPrevented || e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+        var link = e.target.closest('a[href]');
+        if (!link) return;
+        if (link.hasAttribute('download') || link.hasAttribute('data-no-spa') || link.target === '_blank') return;
+        if (!link.closest('.content-area, .sidebar-nav, .topbar')) return;
+        var href = link.getAttribute('href') || '';
+        if (!href || href.charAt(0) === '#') return;
+        if (!isEligibleSpaUrl(link.href)) return;
+        e.preventDefault();
+        var isSidebarOrTop = !!link.closest('.sidebar-nav, .topbar');
+        navigateFast(link.href, true, isSidebarOrTop);
+    });
+
+    document.addEventListener('submit', function (e) {
+        var form = e.target;
+        if (!(form instanceof HTMLFormElement)) return;
+        if (form.hasAttribute('data-no-spa')) return;
+        var method = (form.getAttribute('method') || 'get').toLowerCase();
+        if (method !== 'get' || !form.closest('.content-area')) return;
+        e.preventDefault();
+        submitGetFormFast(form);
+    });
+
+    window.addEventListener('popstate', function () {
+        if (document.querySelector('main.content-area')) {
+            navigateFast(window.location.href, false, false);
+        }
+    });
+
+    function initContentArea(root) {
+        var scope = root || document;
+        initDialogs(scope);
+        initFormsAndToggles(scope);
+        initAudioPlayers(scope);
+        initAgentSelects(scope);
+        initCampaignDialogs(scope);
+        initStatusPopovers(scope);
+        initPageButtons(scope);
+        updateCallBatchBadge();
+    }
+
+    initContentArea(document);
 })();

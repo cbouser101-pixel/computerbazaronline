@@ -296,6 +296,30 @@ $t->run('CallClassifier handles structuredOutput, English/Hindi transcripts, and
         'status' => 'completed', 'durationSeconds' => 30,
         'structuredOutput' => ['candidateInterest' => 'not interested'],
     ]));
+    $t->assertSame('Not Interested', CallClassifier::classify([
+        'status' => 'completed', 'durationSeconds' => 37,
+        'structuredOutput' => ['outcome' => 'not_interested'],
+    ]));
+    $t->assertSame('Wrong Number', CallClassifier::classify([
+        'status' => 'completed', 'durationSeconds' => 22,
+        'transcript' => "Assistant: नमस्ते।\nUser: रॉन्ग नंबर है मैम।",
+    ]));
+    $t->assertSame('Not Interested', CallClassifier::classify([
+        'status' => 'completed', 'durationSeconds' => 37,
+        'transcript' => "Assistant: नमस्ते।\nUser: मेरे को कोई जॉब में इंटरेस्ट ही नहीं है।",
+    ]));
+    $t->assertSame('Not Received', CallClassifier::classify([
+        'status' => 'completed', 'durationSeconds' => 11,
+        'transcript' => 'User: You are being forwarded to voicemail. The person you are trying to reach is not available.',
+    ]));
+    $t->assertSame('Not Received', CallClassifier::classify([
+        'status' => 'completed', 'durationSeconds' => 8,
+        'transcript' => 'Assistant: नमस्ते, Computer Bazar Online से।',
+    ]));
+    $t->assertSame('Interview Interested', CallClassifier::classify([
+        'status' => 'completed', 'durationSeconds' => 128,
+        'transcript' => "Assistant: नमस्ते।\nUser: मेरे को जॉब के लिए अप्लाई करना है।\nUser: हां जी, आ जाऊंगा।\nAssistant: मैंने आपकी इंटरव्यू रिक्वेस्ट नोट कर ली है।",
+    ]));
     $t->assertSame('Interview Interested', CallClassifier::classify([
         'status' => 'completed', 'durationSeconds' => 45,
         'transcript' => [['role' => 'user', 'text' => 'हाँ मैं तैयार हूँ इंटरव्यू के लिए']],
@@ -1309,14 +1333,15 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $kernel = new AppKernel($c);
     $csrf = CsrfGuard::token();
 
-    // 1. Performance Matrices presents real call counts ahead of the trend chart.
+    // 1. Performance Matrices renders the clean two-table source & interview matrix with real DB counts.
     $dashRes = $kernel->handle(new Request('GET', '/', [], [], [], []));
     $t->assertSame(200, $dashRes->status());
     $dashBody = $dashRes->body();
-    $t->assertTrue(str_contains($dashBody, 'Department performance'), 'Should show department matrix');
-    $t->assertTrue(str_contains($dashBody, 'Last 7 days'), 'Should show 7-day trend chart');
-    $t->assertTrue(strpos($dashBody, '<h2 class="card-title-clean">Department performance') < strpos($dashBody, '<h2 class="card-title-clean">Last 7 days'), 'Matrix should precede chart');
-    $t->assertTrue(str_contains($dashBody, 'Manual verification:</strong> Not tracked'), 'Untracked verification must be explicit');
+    $t->assertTrue(str_contains($dashBody, 'TODAY TOTAL DATA'), 'Should show source matrix columns');
+    $t->assertTrue(str_contains($dashBody, 'Job FB Data'), 'Should show Job FB Data row');
+    $t->assertTrue(str_contains($dashBody, 'Job Hai / Apna App / Naukri'), 'Should show merged job portals row');
+    $t->assertTrue(str_contains($dashBody, 'TOTAL INTERESTED INTERVIEW CANDIDATE'), 'Should show Interview matrix header');
+    $t->assertTrue(str_contains($dashBody, '>INTERVIEW</a>'), 'Should show Interview matrix row');
     $t->assertTrue(!str_contains($dashBody, 'All Contacts Directory'), 'Removed duplicate All Contacts Directory nav');
     $t->assertTrue(!str_contains($dashBody, 'Departments Hub'), 'Removed duplicate Departments Hub nav');
     $t->assertTrue(!str_contains($dashBody, 'Full Analytics'), 'Removed duplicate Full Analytics nav');
@@ -1422,7 +1447,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $ivPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview'], [], [], []));
     $t->assertSame(200, $ivPage->status());
     $t->assertTrue(str_contains($ivPage->body(), 'HR Interested Candidate'), 'Unified HR Interview workspace should show connected candidate');
-    $t->assertTrue(str_contains($ivPage->body(), 'Interview Schedule Calendar'), 'HR Interview should render monthly schedule calendar');
+    $t->assertTrue(!str_contains($ivPage->body(), 'Interview Schedule Calendar'), 'HR Interview must not render calendar');
 
     // HR Interview can call a candidate already moved there and a linked candidate still stored in HR Calling.
     $linkedId = (int) $c->ingestionService->ingest([
@@ -1553,7 +1578,50 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
 
     $ivRoute = $kernel->handle(new Request('GET', '/interviews', [], [], [], []));
     $t->assertSame(200, $ivRoute->status());
-    $t->assertTrue(str_contains($ivRoute->body(), 'HR Interview Lead Analysis &amp; Calendar'), '/interviews should render unified HR Interview view');
+    $t->assertTrue(str_contains($ivRoute->body(), 'HR Interview Pipeline'), '/interviews should render unified HR Interview view');
+    $t->assertTrue(str_contains($ivRoute->body(), 'hr-interview-report-grid'), 'HR Interview should render colored 10-card report section');
+    $t->assertTrue(str_contains($ivRoute->body(), 'interview-schedule-kpis'), 'HR Interview should render compact schedule KPI strip');
+    $t->assertTrue(str_contains($ivRoute->body(), 'class="status-menu-popover"'), 'HR Interview should render slim Update Status popover menu');
+    $t->assertTrue(!str_contains($ivRoute->body(), 'status-update-menu'), 'HR Interview should not render legacy details status menu');
+
+    // Manual Update Status transitions on HR Interview (including slotless No Show, Completed, Cancelled)
+    $linkedIvRow = $c->db->pdo()->query('SELECT * FROM `interviews` WHERE `lead_id` = ' . $linkedId)->fetch();
+    $t->assertTrue($linkedIvRow !== false, 'Linked interview record must exist');
+    $linkedIvId = (int) $linkedIvRow['id'];
+
+    $noShowRes = $kernel->handle(new Request('POST', '/interviews/update', [], [
+        '_csrf' => $csrf,
+        'interview_id' => (string) $linkedIvId,
+        'stage' => 'No Show',
+        'scheduled_date' => '',
+        'scheduled_time' => '',
+        'interview_notes' => 'Candidate did not attend',
+    ], [], []));
+    $t->assertSame(302, $noShowRes->status());
+    $t->assertSame(1, $c->interviewRepo->summaryCounts()['No Show'], 'Slotless No Show update must increment No Show section');
+    $noShowPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview', 'stage' => 'No Show'], [], [], []));
+    $t->assertTrue(str_contains($noShowPage->body(), 'Linked HR Candidate'), 'Candidate marked No Show must appear in No Show section');
+
+    $cancelRes = $kernel->handle(new Request('POST', '/interviews/update', [], [
+        '_csrf' => $csrf,
+        'interview_id' => (string) $linkedIvId,
+        'stage' => 'Cancelled',
+        'scheduled_date' => '',
+        'scheduled_time' => '',
+        'interview_notes' => 'Cancelled by candidate',
+    ], [], []));
+    $t->assertSame(302, $cancelRes->status());
+    $t->assertSame(1, $c->interviewRepo->summaryCounts()['Cancelled'], 'Manual Cancelled update must increment Cancelled section');
+    $cancelPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview', 'stage' => 'Cancelled'], [], [], []));
+    $t->assertTrue(str_contains($cancelPage->body(), 'Linked HR Candidate'), 'Candidate marked Cancelled must appear in Cancelled section');
+    $t->assertTrue(str_contains($cancelPage->body(), 'call_filter=received'), 'Call Received card must be clickable filter link');
+    $t->assertTrue(str_contains($cancelPage->body(), 'call_filter=today_not_received'), 'Today Call Not Received card must be clickable filter link');
+    $callRecvPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview', 'call_filter' => 'received'], [], [], []));
+    $t->assertSame(200, $callRecvPage->status());
+    $t->assertTrue(str_contains($callRecvPage->body(), 'HR Interview · 0 record(s)') || str_contains($callRecvPage->body(), 'record(s)'), 'call_filter=received should render cleanly');
+
+    // Scheduled without date/time must still be rejected
+    $t->assertSame(false, $c->interviewRepo->updateInterview($linkedIvId, 'Scheduled', null, null, 'Missing slot'));
 
     // 6. Department bind-agent & Lead Analyzer calendar with unified call history
     $bindRes = $kernel->handle(new Request('POST', '/department/bind-agent', [], [
@@ -1567,10 +1635,44 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $hrCalRes = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'cal' => '1'], [], [], []));
     $t->assertSame(200, $hrCalRes->status());
     $t->assertTrue(!str_contains($hrCalRes->body(), 'Pipeline &amp; Calling Analytics'), 'HR Calling should not duplicate Pipeline & Calling Analytics');
-    $t->assertTrue(str_contains($hrCalRes->body(), 'HR Calling Call Calendar'), 'Should render call calendar when cal=1');
+    $t->assertTrue(str_contains($hrCalRes->body(), 'hr-report-grid'), 'HR Calling should render colored report grid');
+    $t->assertTrue(!str_contains($hrCalRes->body(), 'HR Calling Call Calendar'), 'HR Calling must not render calendar even when cal=1');
     $t->assertTrue(str_contains($hrCalRes->body(), 'aria-label="Call log"'), 'Should show unified call log');
     $t->assertTrue(str_contains($hrCalRes->body(), 'hr_failed_candidate_call'), 'Synced calls should appear in unified call log');
+    $t->assertTrue(str_contains($hrCalRes->body(), 'class="status-menu-popover"'), 'HR Calling should render slim Update Status popover menu');
+    $t->assertTrue(!str_contains($hrCalRes->body(), 'status-update-menu'), 'HR Calling should not render legacy details status menu');
     $t->assertTrue(!str_contains($hrCalRes->body(), 'HR Calling Recent Calls &amp; Recordings'), 'Should avoid a duplicate calls section');
+
+    $failedCallRow = $c->callRepo->findByProviderCallId('hr_failed_candidate_call');
+    $t->assertTrue($failedCallRow !== null, 'Seeded HR Calling call must exist');
+    $outcomeRes = $kernel->handle(new Request('POST', '/calls/outcome', [], [
+        '_csrf' => $csrf,
+        'call_id' => (string) $failedCallRow['id'],
+        'outcome' => 'Not Received',
+        'redirect_to' => '/department?name=HR+Calling',
+    ], [], []));
+    $t->assertSame(302, $outcomeRes->status());
+    $updatedHrFilter = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'stage' => 'Not Received'], [], [], []));
+    $t->assertTrue(str_contains($updatedHrFilter->body(), 'hr_failed_candidate_call'), 'Call manually marked Not Received must appear in Not Received filter');
+
+    // Manual override on a completed call moves it out of Call Received and into Not Received
+    $c->db->pdo()->prepare("UPDATE `calls` SET `status` = 'completed' WHERE `id` = ?")->execute([(int) $failedCallRow['id']]);
+    $completedNotReceivedPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'stage' => 'Not Received'], [], [], []));
+    $t->assertTrue(str_contains($completedNotReceivedPage->body(), 'hr_failed_candidate_call'), 'Completed call manually marked Not Received must still match Not Received filter');
+    $completedReceivedPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'stage' => 'Call Received'], [], [], []));
+    $t->assertTrue(!str_contains($completedReceivedPage->body(), 'hr_failed_candidate_call'), 'Completed call manually marked Not Received must not appear under Call Received');
+
+    // Marking a call Interview Interested routes candidate to HR Interview even if vozon_call_id was unset
+    $c->db->pdo()->prepare("UPDATE `leads` SET `vozon_call_id` = '' WHERE `id` = ?")->execute([$hrFailedId]);
+    $interestOutcomeRes = $kernel->handle(new Request('POST', '/calls/outcome', [], [
+        '_csrf' => $csrf,
+        'call_id' => (string) $failedCallRow['id'],
+        'outcome' => 'Interview Interested',
+        'redirect_to' => '/department?name=HR+Calling',
+    ], [], []));
+    $t->assertSame(302, $interestOutcomeRes->status());
+    $routedFailedLead = $c->db->pdo()->query('SELECT * FROM `interviews` WHERE `lead_id` = ' . $hrFailedId)->fetch();
+    $t->assertTrue($routedFailedLead !== false, 'Call marked Interview Interested must route candidate to HR Interview');
 
     // 7. VozonClient prefers Settings DB key over stale env key
     $c->settingsRepo->set('vozon_api_key', 'db_fresh_key_123', true, $uid);

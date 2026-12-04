@@ -28,6 +28,11 @@ $runTick = static function () use ($container): void {
     $synced = ['calls_synced' => 0];
     if ($container->vozon->isConfigured()) {
         $synced = $container->syncService->syncIncremental(false);
+        $errMsg = !empty($synced['success']) ? '' : (string) ($synced['error'] ?? 'Vozon sync failed.');
+        @file_put_contents(
+            $container->rootPath . '/storage/vozon_sync.stamp',
+            (string) json_encode(['ts' => time(), 'error' => $errMsg])
+        );
     }
     $analyzed = $container->callAnalysisService->processPending(2);
     $container->logger->info('Worker tick completed', [

@@ -82,7 +82,7 @@ foreach ($trend as $day) {
         <table class="matrix-table performance-table"><thead><tr><th>Department</th><th>Total interview records</th><th>Today total</th><th>Final confirmed</th><th>Cancelled</th><th>Old pending</th><th>Next follow-up</th></tr></thead><tbody>
         <?php foreach ($report['departments'] as $dept): ?>
             <?php if ($dept['interviews'] === 0) { continue; } ?>
-            <tr><th class="row-label"><?= $escape($dept['name']) ?></th><td><?= (int) $dept['interviews'] ?></td><td><?= (int) ($dept['interview_stages']['Today Total'] ?? 0) ?></td><td><?= (int) ($dept['interview_stages']['Today Final Confirmed'] ?? 0) ?></td><td><?= (int) ($dept['interview_stages']['Cancelled'] ?? 0) ?></td><td><?= (int) ($dept['interview_stages']['Old Pending'] ?? 0) ?></td><td><?= (int) ($dept['interview_stages']['Next Followup'] ?? 0) ?></td></tr>
+            <tr><th class="row-label"><?= $escape($dept['name']) ?></th><td><?= (int) $dept['interviews'] ?></td><td><?= (int) $dept['interviews_today'] ?></td><td><?= (int) $dept['confirmed_today'] ?></td><td><?= (int) ($dept['interview_stages']['Cancelled'] ?? 0) ?></td><td><?= (int) ($dept['interview_stages']['Old Pending'] ?? 0) ?></td><td><?= (int) ($dept['interview_stages']['Next Followup'] ?? 0) ?></td></tr>
         <?php endforeach; ?>
         <?php if ($totals['interviews'] === 0): ?><tr><td colspan="7" class="text-muted">No interview records in this period.</td></tr><?php endif; ?>
         </tbody></table>

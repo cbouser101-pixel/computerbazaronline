@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 use LeadOps\Core\Clock;
 use LeadOps\Domain\Call\CallClassifier;
+use LeadOps\Domain\Department\StageCatalog;
 use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Security\Sanitizer;
 
@@ -163,6 +164,51 @@ $callPageUrl = static function (int $page) use ($currentParams): string {
                     <?php endif; ?>
                 </div>
                 <div class="call-log-actions">
+                    <?php if ($deptName === 'HR Calling' && $canEdit):
+                        $outcomeRedirect = $callPage > 1 ? $callPageUrl($callPage) : $recentUrl;
+                        ?>
+                        <div class="status-menu-wrap">
+                            <button
+                                type="button"
+                                id="call-status-trigger-<?= $callId ?>"
+                                class="btn btn-secondary btn-sm status-menu-trigger"
+                                popovertarget="call-status-menu-<?= $callId ?>"
+                                aria-haspopup="menu"
+                                aria-expanded="false"
+                            >
+                                Update Status <span class="status-caret" aria-hidden="true">&#9662;</span>
+                            </button>
+                            <div id="call-status-menu-<?= $callId ?>" popover="auto" class="status-menu-popover">
+                                <form method="POST" action="/calls/outcome" class="status-menu-form">
+                                    <input type="hidden" name="_csrf" value="<?= Sanitizer::e($csrf) ?>">
+                                    <input type="hidden" name="call_id" value="<?= $callId ?>">
+                                    <input type="hidden" name="redirect_to" value="<?= Sanitizer::e($outcomeRedirect) ?>">
+                                    <div class="status-menu-list" focusgroup="menu nomemory" aria-labelledby="call-status-trigger-<?= $callId ?>">
+                                        <?php foreach (StageCatalog::CALL_STATUSES as $outcomeOption):
+                                            $isCurrent = $outcome === $outcomeOption;
+                                            $optDot = match ($outcomeOption) {
+                                                'Interview Interested' => 'dot-success',
+                                                'Call Failed', 'Wrong Number', 'Not Interested' => 'dot-danger',
+                                                'Pending Call', 'Not Received' => 'dot-warning',
+                                                default => 'dot-info',
+                                            };
+                                            ?>
+                                            <button
+                                                type="submit"
+                                                name="outcome"
+                                                value="<?= Sanitizer::e($outcomeOption) ?>"
+                                                class="status-menu-item<?= $isCurrent ? ' is-current' : '' ?>"
+                                                <?= $isCurrent ? 'aria-current="true"' : '' ?>
+                                            >
+                                                <span class="dot <?= $optDot ?>" aria-hidden="true"></span>
+                                                <span class="status-menu-label"><?= Sanitizer::e($outcomeOption) ?></span>
+                                            </button>
+                                        <?php endforeach; ?>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    <?php endif; ?>
                     <?php if ($canDialLead): ?>
                         <button type="button" class="btn btn-primary btn-sm" data-trigger-call data-lead-id="<?= $leadId ?>" data-call-department="<?= Sanitizer::e($deptName) ?>" data-lead-name="<?= Sanitizer::e($leadName) ?>" data-lead-phone="<?= Sanitizer::e($phoneShown) ?>">Call</button>
                     <?php endif; ?>

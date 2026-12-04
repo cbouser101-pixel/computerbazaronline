@@ -147,6 +147,7 @@ final class AppKernel
         $r->get('/calls.php', [$callCtrl, 'index'], $auth('calls.view'));
         $r->post('/calls/sync', [$callCtrl, 'syncNow'], $auth('leads.call'));
         $r->post('/calls/delete', [$callCtrl, 'delete'], $auth('calls.delete'));
+        $r->post('/calls/outcome', [$callCtrl, 'saveOutcome'], $auth('leads.edit'));
         $r->post('/calls/trigger', [$callCtrl, 'triggerManual'], $auth('leads.call'));
         $r->get('/calls/poll/{id}', [$callCtrl, 'pollCall'], $auth('leads.call'));
         $r->get('/calls/{id}/audio', [$callCtrl, 'streamAudio'], $auth('calls.view'));

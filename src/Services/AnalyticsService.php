@@ -47,7 +47,7 @@ final class AnalyticsService
             $departments[$id] = ['id' => $id, 'name' => (string) $department['name'],
                 'group' => (string) $department['group_key'], 'leads' => 0,
                 'pending' => 0, 'interested' => 0, 'not_interested' => 0, 'wrong_number' => 0,
-                'interviews' => 0, 'confirmed' => 0, 'interview_stages' => [], 'calls' => 0, 'completed' => 0,
+                'interviews' => 0, 'interviews_today' => 0, 'confirmed' => 0, 'confirmed_today' => 0, 'interview_stages' => [], 'calls' => 0, 'completed' => 0,
                 'failed' => 0, 'no_answer' => 0, 'recorded' => 0, 'duration' => 0,
                 'pending_calls' => 0, 'interested_calls' => 0, 'not_interested_calls' => 0, 'wrong_number_calls' => 0,
                 'sources' => []];
@@ -126,17 +126,21 @@ final class AnalyticsService
 
         // Interview records are a separate, actual pipeline; do not infer them from call status.
         $interviewTime = $range !== null ? ' AND i.created_at BETWEEN ? AND ?' : '';
-        $stmt = $this->pdo->prepare("SELECT l.department_id, i.stage, COUNT(*) AS interviews
+        $stmt = $this->pdo->prepare("SELECT l.department_id, i.stage, COUNT(*) AS interviews,
+                    SUM(CASE WHEN i.scheduled_date = ? AND i.stage IN ('Scheduled', 'Today Final Confirmed') THEN 1 ELSE 0 END) AS interviews_today,
+                    SUM(CASE WHEN i.scheduled_date = ? AND i.stage = 'Today Final Confirmed' THEN 1 ELSE 0 END) AS confirmed_today
                     FROM `interviews` i JOIN `leads` l ON l.id = i.lead_id
                     JOIN `departments` d ON d.id = l.department_id AND d.name = 'HR Interview'
                     WHERE " . self::REPORTABLE_LEAD . " $interviewTime GROUP BY l.department_id, i.stage");
-        $stmt->execute($params);
+        $stmt->execute(array_merge([Clock::istTodayDate(), Clock::istTodayDate()], $params));
         foreach ($stmt->fetchAll() as $row) {
             $id = (int) $row['department_id'];
             if (isset($departments[$id])) {
                 $stage = (string) $row['stage'];
                 $count = (int) $row['interviews'];
                 $departments[$id]['interviews'] += $count;
+                $departments[$id]['interviews_today'] += (int) $row['interviews_today'];
+                $departments[$id]['confirmed_today'] += (int) $row['confirmed_today'];
                 $departments[$id]['interview_stages'][$stage] = $count;
                 if ($stage === 'Today Final Confirmed') {
                     $departments[$id]['confirmed'] += $count;
@@ -167,9 +171,55 @@ final class AnalyticsService
      *   business_overview: list<array<string, mixed>>
      * }
      */
+    private static function matrixBucketForSource(?string $raw): string
+    {
+        $norm = SourceCatalog::normalize($raw);
+        if ($norm === SourceCatalog::SOURCE_FB) {
+            return 'fb';
+        }
+        if ($norm === SourceCatalog::SOURCE_WORKINDIA) {
+            return 'workindia';
+        }
+        if (in_array($norm, [SourceCatalog::SOURCE_JOB_HAI, SourceCatalog::SOURCE_APNA, SourceCatalog::SOURCE_NAUKRI], true)) {
+            return 'portals';
+        }
+        return 'other';
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
     public function executiveMatrices(string $timeframe = 'all'): array
     {
         $timeframe = in_array($timeframe, ['today', 'yesterday', '7d', '30d', 'all'], true) ? $timeframe : 'all';
+
+        $bucketDefs = [
+            'fb' => ['label' => 'Job FB Data', 'source_query' => SourceCatalog::SOURCE_FB],
+            'workindia' => ['label' => 'WorkIndia Data', 'source_query' => SourceCatalog::SOURCE_WORKINDIA],
+            'other' => ['label' => 'Other Data', 'source_query' => SourceCatalog::SOURCE_OTHER],
+            'portals' => ['label' => 'Job Hai / Apna App / Naukri', 'source_query' => SourceCatalog::SOURCE_JOB_HAI],
+        ];
+        $emptyRow = [
+            'leads_total' => 0,
+            'leads_today' => 0,
+            'calls_total' => 0,
+            'calls_today' => 0,
+            'pending_call' => 0,
+            'call_failed' => 0,
+            'not_received' => 0,
+            'today_not_received' => 0,
+            'call_received' => 0,
+            'wrong_number' => 0,
+            'interview_interested' => 0,
+            'interested_people' => 0,
+            'not_interested' => 0,
+            'old_data_followup' => 0,
+        ];
+        $sourceSheet = [];
+        foreach ($bucketDefs as $key => $meta) {
+            $sourceSheet[$key] = ['key' => $key, 'label' => $meta['label'], 'source_query' => $meta['source_query']] + $emptyRow;
+        }
+        $sourceTotals = $emptyRow;
 
         $callMatrix = [];
         $totalsCall = [
@@ -210,45 +260,142 @@ final class AnalyticsService
             $params = [$s, $e];
         }
 
-        $sql = "SELECT l.source,
+        [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
+        $todayIst = Clock::istTodayDate();
+
+        $sql = "SELECT COALESCE(NULLIF(TRIM(l.source), ''), 'Other Data') AS source,
                        COUNT(*) AS total_data,
-                       SUM(CASE WHEN l.call_status != 'Pending Call' THEN 1 ELSE 0 END) AS total_calls,
-                       SUM(CASE WHEN l.call_status = 'Pending Call' THEN 1 ELSE 0 END) AS pending_call,
-                       SUM(CASE WHEN l.call_status = 'Call Failed' OR l.department_stage = 'Call Failed' THEN 1 ELSE 0 END) AS call_failed,
-                       SUM(CASE WHEN l.call_status = 'Not Received' THEN 1 ELSE 0 END) AS not_recv,
-                       SUM(CASE WHEN l.call_status = 'Call Received' THEN 1 ELSE 0 END) AS call_recv,
-                       SUM(CASE WHEN l.call_status = 'Wrong Number' THEN 1 ELSE 0 END) AS wrong_num,
-                       SUM(CASE WHEN l.call_status = 'Interview Interested' THEN 1 ELSE 0 END) AS int_interest,
-                       SUM(CASE WHEN l.call_status = 'Not Interested' THEN 1 ELSE 0 END) AS not_interest
+                       SUM(CASE WHEN l.created_at BETWEEN ? AND ? THEN 1 ELSE 0 END) AS today_data,
+                       SUM(CASE WHEN l.call_status = 'Pending Call' THEN 1 ELSE 0 END) AS pending_call
                 FROM `leads` l
-                WHERE " . self::REPORTABLE_LEAD . " $whereTime
-                GROUP BY l.source";
+                WHERE l.deleted_at IS NULL
+                  AND l.department_id IN (SELECT id FROM `departments` WHERE name IN ('HR Calling', 'HR Interview')) $whereTime
+                GROUP BY COALESCE(NULLIF(TRIM(l.source), ''), 'Other Data')";
         $stmt = $this->pdo->prepare($sql);
-        $stmt->execute($params);
+        $stmt->execute(array_merge([$todayStartUtc, $todayEndUtc], $params));
         foreach ($stmt->fetchAll() as $row) {
             $src = SourceCatalog::normalize((string) $row['source']);
+            $callMatrix[$src] ??= $totalsCall;
             $callMatrix[$src]['total_data'] += (int) $row['total_data'];
-            $callMatrix[$src]['total_calls'] += (int) $row['total_calls'];
             $callMatrix[$src]['pending_call'] += (int) $row['pending_call'];
-            $callMatrix[$src]['call_failed'] += (int) $row['call_failed'];
-            $callMatrix[$src]['not_received'] += (int) $row['not_recv'];
-            $callMatrix[$src]['call_received'] += (int) $row['call_recv'];
-            $callMatrix[$src]['wrong_number'] += (int) $row['wrong_num'];
-            $callMatrix[$src]['interview_interested'] += (int) $row['int_interest'];
-            $callMatrix[$src]['not_interested'] += (int) $row['not_interest'];
-
             $totalsCall['total_data'] += (int) $row['total_data'];
-            $totalsCall['total_calls'] += (int) $row['total_calls'];
             $totalsCall['pending_call'] += (int) $row['pending_call'];
-            $totalsCall['call_failed'] += (int) $row['call_failed'];
-            $totalsCall['not_received'] += (int) $row['not_recv'];
-            $totalsCall['call_received'] += (int) $row['call_recv'];
-            $totalsCall['wrong_number'] += (int) $row['wrong_num'];
-            $totalsCall['interview_interested'] += (int) $row['int_interest'];
-            $totalsCall['not_interested'] += (int) $row['not_interest'];
+
+            $bKey = self::matrixBucketForSource((string) $row['source']);
+            $sourceSheet[$bKey]['leads_total'] += (int) $row['total_data'];
+            $sourceSheet[$bKey]['leads_today'] += (int) $row['today_data'];
+            $sourceSheet[$bKey]['pending_call'] += (int) $row['pending_call'];
+            $sourceTotals['leads_total'] += (int) $row['total_data'];
+            $sourceTotals['leads_today'] += (int) $row['today_data'];
+            $sourceTotals['pending_call'] += (int) $row['pending_call'];
         }
 
-        $intCounts = $this->interviews->summaryCounts();
+        $callWhereTime = str_replace('l.created_at', 'c.started_at', $whereTime);
+        $received = CallRepository::outcomeStageCondition('Call Received');
+        $pending = CallRepository::outcomeStageCondition('Pending Call');
+        $failed = CallRepository::outcomeStageCondition('Call Failed');
+        $notReceived = CallRepository::outcomeStageCondition('Not Received');
+        $interested = CallRepository::outcomeStageCondition('Interview Interested');
+        $notInterested = CallRepository::outcomeStageCondition('Not Interested');
+        $wrongNumber = CallRepository::outcomeStageCondition('Wrong Number');
+        $contactNumber = "CASE WHEN c.direction = 'inbound' THEN c.from_number ELSE c.to_number END";
+        $callSql = "SELECT COALESCE(NULLIF(TRIM(l.source), ''), 'Other Data') AS source,
+                          COUNT(*) AS total_calls,
+                          SUM(CASE WHEN c.started_at BETWEEN ? AND ? THEN 1 ELSE 0 END) AS today_calls,
+                          SUM(CASE WHEN c.started_at BETWEEN ? AND ? AND NOT ($received) AND NOT ($pending) THEN 1 ELSE 0 END) AS today_not_received,
+                          SUM(CASE WHEN $received THEN 1 ELSE 0 END) AS call_received,
+                          SUM(CASE WHEN $failed THEN 1 ELSE 0 END) AS call_failed,
+                          SUM(CASE WHEN $notReceived THEN 1 ELSE 0 END) AS not_received,
+                          SUM(CASE WHEN $interested THEN 1 ELSE 0 END) AS interview_interested,
+                          COUNT(DISTINCT CASE WHEN $interested AND c.lead_id IS NOT NULL AND c.lead_id > 0 THEN c.lead_id ELSE NULL END) AS interested_people,
+                          SUM(CASE WHEN $notInterested THEN 1 ELSE 0 END) AS not_interested,
+                          SUM(CASE WHEN $wrongNumber THEN 1 ELSE 0 END) AS wrong_number
+                    FROM `calls` c
+                    LEFT JOIN `leads` l ON l.id = c.lead_id AND l.deleted_at IS NULL
+                      AND SUBSTR(l.phone_e164, -10) = SUBSTR($contactNumber, -10)
+                    WHERE c.deleted_at IS NULL AND c.department_id IN
+                      (SELECT id FROM departments WHERE name = 'HR Calling') $callWhereTime
+                    GROUP BY COALESCE(NULLIF(TRIM(l.source), ''), 'Other Data')";
+        $stmt = $this->pdo->prepare($callSql);
+        $stmt->execute(array_merge([$todayStartUtc, $todayEndUtc, $todayStartUtc, $todayEndUtc], $params));
+        foreach ($stmt->fetchAll() as $row) {
+            $src = SourceCatalog::normalize((string) $row['source']);
+            $callMatrix[$src] ??= $totalsCall;
+            foreach (['total_calls', 'call_received', 'call_failed', 'not_received', 'interview_interested', 'not_interested', 'wrong_number'] as $key) {
+                $callMatrix[$src][$key] += (int) $row[$key];
+                $totalsCall[$key] += (int) $row[$key];
+            }
+
+            $bKey = self::matrixBucketForSource((string) $row['source']);
+            $sourceSheet[$bKey]['calls_total'] += (int) $row['total_calls'];
+            $sourceSheet[$bKey]['calls_today'] += (int) $row['today_calls'];
+            $sourceSheet[$bKey]['today_not_received'] += (int) $row['today_not_received'];
+            $sourceSheet[$bKey]['call_received'] += (int) $row['call_received'];
+            $sourceSheet[$bKey]['call_failed'] += (int) $row['call_failed'];
+            $sourceSheet[$bKey]['not_received'] += (int) $row['not_received'];
+            $sourceSheet[$bKey]['interview_interested'] += (int) $row['interview_interested'];
+            $sourceSheet[$bKey]['interested_people'] += (int) $row['interested_people'];
+            $sourceSheet[$bKey]['not_interested'] += (int) $row['not_interested'];
+            $sourceSheet[$bKey]['wrong_number'] += (int) $row['wrong_number'];
+
+            $sourceTotals['calls_total'] += (int) $row['total_calls'];
+            $sourceTotals['calls_today'] += (int) $row['today_calls'];
+            $sourceTotals['today_not_received'] += (int) $row['today_not_received'];
+            $sourceTotals['call_received'] += (int) $row['call_received'];
+            $sourceTotals['call_failed'] += (int) $row['call_failed'];
+            $sourceTotals['not_received'] += (int) $row['not_received'];
+            $sourceTotals['interview_interested'] += (int) $row['interview_interested'];
+            $sourceTotals['interested_people'] += (int) $row['interested_people'];
+            $sourceTotals['not_interested'] += (int) $row['not_interested'];
+            $sourceTotals['wrong_number'] += (int) $row['wrong_number'];
+        }
+
+        // Compute Old Data Followup per source (same rule as HR Calling Old Data Followup card)
+        $latestInterestedAt = "COALESCE((SELECT MAX(ec.started_at) FROM `calls` ec INNER JOIN `call_logs` el ON el.call_id = ec.id
+            WHERE ec.lead_id = i.lead_id AND ec.deleted_at IS NULL
+              AND el.id = (SELECT MAX(el2.id) FROM `call_logs` el2 WHERE el2.call_id = ec.id)
+              AND el.status_assigned = 'Interview Interested'), l.created_at)";
+        $oldFollowupSql = "SELECT COALESCE(NULLIF(TRIM(l.source), ''), 'Other Data') AS source, COUNT(*) AS cnt
+            FROM `interviews` i
+            INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL
+            WHERE EXISTS (
+                SELECT 1 FROM `calls` ec INNER JOIN `call_logs` el ON el.call_id = ec.id
+                WHERE ec.lead_id = i.lead_id AND ec.deleted_at IS NULL
+                  AND el.id = (SELECT MAX(el2.id) FROM `call_logs` el2 WHERE el2.call_id = ec.id)
+                  AND el.status_assigned = 'Interview Interested'
+            )
+              AND $latestInterestedAt < ?
+              AND (i.scheduled_date IS NULL OR i.scheduled_date < ?)
+              AND i.stage NOT IN ('Cancelled', 'Today Final Confirmed', 'Completed')
+            GROUP BY COALESCE(NULLIF(TRIM(l.source), ''), 'Other Data')";
+        $oldStmt = $this->pdo->prepare($oldFollowupSql);
+        $oldStmt->execute([$todayStartUtc, $todayIst]);
+        foreach ($oldStmt->fetchAll() as $oldRow) {
+            $bKey = self::matrixBucketForSource((string) $oldRow['source']);
+            $cnt = (int) ($oldRow['cnt'] ?? 0);
+            $sourceSheet[$bKey]['old_data_followup'] += $cnt;
+            $sourceTotals['old_data_followup'] += $cnt;
+        }
+
+        $interviewBoard = $this->interviews->filteredBoardCounts();
+        $intCounts = $this->interviews->summaryCounts('', '', '', '', $interviewBoard);
+        $callRepo = new CallRepository($this->pdo);
+        $ivFilters = ['lead_ids' => $interviewBoard['lead_ids']];
+        $ivCallAll = $callRepo->scopedOutcomeSummary(null, $ivFilters);
+        $ivCallToday = $callRepo->scopedOutcomeSummary(null, $ivFilters + ['date_preset' => 'today']);
+        $interviewSheet = [
+            'interested_candidates' => (int) ($interviewBoard['interested'] ?? 0),
+            'call_received' => (int) ($ivCallAll['Call Received'] ?? 0),
+            'today_call_not_received' => max(0, (int) ($ivCallToday['total'] ?? 0) - (int) ($ivCallToday['Call Received'] ?? 0) - (int) ($ivCallToday['Pending Call'] ?? 0)),
+            'today_total' => (int) ($interviewBoard['scheduled'] ?? 0),
+            'today_confirmed' => (int) ($interviewBoard['confirmed'] ?? 0),
+            'cancelled' => (int) ($interviewBoard['cancelled'] ?? 0),
+            'old_pending' => (int) ($interviewBoard['old_pending'] ?? 0),
+            'next_followup' => (int) ($interviewBoard['next_followup'] ?? 0),
+            'completed' => (int) ($interviewBoard['completed'] ?? 0),
+            'no_show' => (int) ($interviewBoard['no_show'] ?? 0),
+        ];
+
         $interviewMatrix = [
             'total_interview' => $intCounts['Total Interview'],
             'today_total' => $intCounts['Today Total'],
@@ -404,6 +551,9 @@ final class AnalyticsService
             'timeframe' => $timeframe,
             'call_matrix' => $callMatrix,
             'totals_call' => $totalsCall,
+            'source_sheet' => array_values($sourceSheet),
+            'source_totals' => $sourceTotals,
+            'interview_sheet' => $interviewSheet,
             'interview_matrix' => $interviewMatrix,
             'department_overview' => $deptRows,
             'business_overview' => $businessOverview,

@@ -26,22 +26,25 @@ $tfLabel = match ($timeframe) {
     '30d' => 'Last 30 Days (IST)',
     default => 'All Time',
 };
-$answeredTotal = $totalsCall['call_received'] + $totalsCall['interview_interested'] + $totalsCall['not_interested'];
+$answeredTotal = (int) $totalsCall['call_received'];
 $ansConv = $answeredTotal > 0 ? round(($totalsCall['interview_interested'] / $answeredTotal) * 100, 1) : 0;
 $dialConv = $totalsCall['total_calls'] > 0 ? round(($totalsCall['interview_interested'] / $totalsCall['total_calls']) * 100, 1) : 0;
-$dialPct = $totalsCall['total_data'] > 0 ? (int) round(($totalsCall['total_calls'] / $totalsCall['total_data']) * 100) : 0;
+$attemptsPerHundred = $totalsCall['total_data'] > 0 ? (int) round(($totalsCall['total_calls'] / $totalsCall['total_data']) * 100) : 0;
 
 // Compute SVG donut chart segments for Call Outcomes
+$otherAnswered = max(0, (int) $totalsCall['call_received'] - (int) $totalsCall['interview_interested'] - (int) $totalsCall['not_interested']);
+$otherFailed = (int) $totalsCall['call_failed'];
+$otherCalls = max(0, (int) $totalsCall['total_calls'] - (int) $totalsCall['call_received'] - (int) $totalsCall['not_received'] - $otherFailed - (int) $totalsCall['wrong_number']);
 $outcomeSegments = [
     ['label' => 'Interview Interested', 'value' => (int) $totalsCall['interview_interested'], 'cls' => 'chart-fill-success', 'href' => '/department?name=HR+Calling&stage=Interview+Interested'],
-    ['label' => 'Call Received', 'value' => (int) $totalsCall['call_received'], 'cls' => 'chart-fill-primary', 'href' => '/department?name=HR+Calling&stage=Call+Received'],
+    ['label' => 'Other received', 'value' => $otherAnswered, 'cls' => 'chart-fill-primary', 'href' => '/department?name=HR+Calling&stage=Call+Received'],
     ['label' => 'Not Received', 'value' => (int) $totalsCall['not_received'], 'cls' => 'chart-fill-warning', 'href' => '/department?name=HR+Calling&stage=Not+Received'],
-    ['label' => 'Call Failed', 'value' => (int) $totalsCall['call_failed'], 'cls' => 'chart-fill-danger', 'href' => '/department?name=HR+Calling&stage=Call+Failed'],
+    ['label' => 'Other failed', 'value' => $otherFailed, 'cls' => 'chart-fill-danger', 'href' => '/department?name=HR+Calling&stage=Call+Failed'],
     ['label' => 'Not Interested', 'value' => (int) $totalsCall['not_interested'], 'cls' => 'chart-fill-slate', 'href' => '/department?name=HR+Calling&stage=Not+Interested'],
     ['label' => 'Wrong Number', 'value' => (int) $totalsCall['wrong_number'], 'cls' => 'chart-fill-muted', 'href' => '/department?name=HR+Calling&stage=Wrong+Number'],
-    ['label' => 'Pending Call', 'value' => (int) $totalsCall['pending_call'], 'cls' => 'chart-fill-info', 'href' => '/department?name=HR+Calling&stage=Pending+Call'],
+    ['label' => 'Other / in progress', 'value' => $otherCalls, 'cls' => 'chart-fill-info', 'href' => '/department?name=HR+Calling'],
 ];
-$outcomeTotal = max(1, (int) $totalsCall['total_data']);
+$outcomeTotal = max(1, (int) $totalsCall['total_calls']);
 $circumference = 2 * M_PI * 52; // r=52 -> ~326.73
 $offsetAccum = 0.0;
 
@@ -54,7 +57,7 @@ foreach ($dailyTrend as $dt) {
 // Max value for Source comparison bars
 $maxSourceVal = 1;
 foreach ($callMatrix as $row) {
-    $maxSourceVal = max($maxSourceVal, (int) $row['total_data']);
+    $maxSourceVal = max($maxSourceVal, (int) $row['total_data'], (int) $row['total_calls']);
 }
 
 // Interview funnel max
@@ -78,7 +81,7 @@ $ivFunnelSteps = [
     <a href="/department?name=HR+Calling" class="kpi-card kpi-accent-primary">
         <span class="kpi-label">Total Leads (<?= $e($tfLabel) ?>)</span>
         <div class="kpi-value"><?= (int) $totalsCall['total_data'] ?></div>
-        <div class="kpi-meta">Dial coverage: <?= $dialPct ?>% (<?= (int) $totalsCall['total_calls'] ?> called)</div>
+        <div class="kpi-meta"><?= $attemptsPerHundred ?> call attempts per 100 leads</div>
     </a>
     <a href="/department?name=HR+Calling&amp;date_preset=today" class="kpi-card kpi-accent-info">
         <span class="kpi-label">Calls Today / Yesterday</span>
@@ -117,12 +120,12 @@ $ivFunnelSteps = [
     <section class="software-card chart-card">
         <div class="card-header-clean">
             <h2 class="card-title-clean">Call Outcome Distribution</h2>
-            <span class="text-muted"><?= (int) $totalsCall['total_data'] ?> leads</span>
+            <span class="text-muted"><?= (int) $totalsCall['total_calls'] ?> saved calls</span>
         </div>
         <div class="donut-layout">
             <svg class="donut-svg" viewBox="0 0 140 140" role="img" aria-label="Call outcome distribution donut chart">
                 <circle class="donut-track" cx="70" cy="70" r="52" />
-                <?php if ((int) $totalsCall['total_data'] > 0): ?>
+                <?php if ((int) $totalsCall['total_calls'] > 0): ?>
                     <?php foreach ($outcomeSegments as $seg):
                         if ($seg['value'] <= 0) {
                             continue;
@@ -142,8 +145,8 @@ $ivFunnelSteps = [
                         />
                     <?php endforeach; ?>
                 <?php endif; ?>
-                <text x="70" y="66" text-anchor="middle" class="donut-center-val"><?= $dialPct ?>%</text>
-                <text x="70" y="83" text-anchor="middle" class="donut-center-lbl">Dialed</text>
+                <text x="70" y="66" text-anchor="middle" class="donut-center-val"><?= (int) $totalsCall['total_calls'] ?></text>
+                <text x="70" y="83" text-anchor="middle" class="donut-center-lbl">Calls</text>
             </svg>
             <ul class="chart-legend">
                 <?php foreach ($outcomeSegments as $seg): ?>

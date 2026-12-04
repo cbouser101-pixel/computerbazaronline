@@ -17,8 +17,8 @@ $canLaunch = RbacPolicy::can($user, 'campaigns.launch');
 $stageFilter = (string) ($stageFilter ?? '');
 $sourceFilter = (string) ($sourceFilter ?? '');
 $scheduledDate = (string) ($scheduledDate ?? '');
-$calMonth = (string) ($calMonth ?? substr(Clock::istTodayDate(), 0, 7));
-$calendarDays = $calendarDays ?? [];
+$interestDate = (string) ($interestDate ?? '');
+$callFilter = (string) ($callFilter ?? '');
 $recentCalls = $recentCalls ?? [];
 $search = (string) ($search ?? '');
 
@@ -27,6 +27,8 @@ $currentParams = array_filter([
     'stage' => $stageFilter,
     'source' => $sourceFilter,
     'scheduled_date' => $scheduledDate,
+    'interest_date' => $interestDate,
+    'call_filter' => $callFilter,
     'q' => $search,
 ], static fn (string $v): bool => $v !== '');
 $currentUrl = '/department?' . http_build_query($currentParams);
@@ -44,6 +46,7 @@ $filterUrl = static function (array $overrides = [], array $remove = []) use ($c
     }
     return '/department?' . http_build_query($params);
 };
+$todayIstDate = Clock::istTodayDate();
 $yesterdayIst = Clock::istNow()->modify('-1 day')->format('Y-m-d');
 
 $callableCount = 0;
@@ -59,9 +62,9 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
 ?>
 <div class="la-header">
     <div>
-        <div class="la-eyebrow">INTERVIEW SCHEDULING</div>
-        <h1>HR Interview Lead Analysis &amp; Calendar</h1>
-        <p class="la-subtitle">Schedule candidate interviews, track each interview status, and review upcoming appointments.</p>
+        <div class="la-eyebrow">INTERVIEW PIPELINE</div>
+        <h1>HR Interview Pipeline</h1>
+        <p class="la-subtitle">Track candidate interviews, update statuses directly, and manage scheduled appointments.</p>
     </div>
     <div class="header-actions">
         <a href="/department?name=HR+Calling" class="btn btn-secondary">← HR Calling</a>
@@ -79,11 +82,11 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
     <p class="hr-sync-warning" role="status">Call sync unavailable; interview counts show saved records.</p>
 <?php endif; ?>
 
-<!-- Toolbar Card with colored-dot Stage Pills & Date Filter -->
+<!-- Compact Toolbar Card: Stage Pills, Date Shortcuts & Search -->
 <section class="la-toolbar-card">
     <div class="la-toolbar-row">
         <div class="la-pill-group">
-            <a href="<?= $e($filterUrl([], ['stage'])) ?>" class="la-pill <?= $stageFilter === '' ? 'active' : '' ?>">
+            <a href="<?= $e($filterUrl([], ['stage', 'call_filter'])) ?>" class="la-pill <?= $stageFilter === '' && $callFilter === '' ? 'active' : '' ?>">
                 All <span class="la-pill-cnt"><?= (int) $counts['Total Interview'] ?></span>
             </a>
             <?php
@@ -91,12 +94,16 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
                 'Pending Scheduling' => ['cnt' => (int) $counts['Pending Scheduling'], 'dot' => 'dot-warning'],
                 'Scheduled' => ['cnt' => (int) $counts['Scheduled'], 'dot' => 'dot-info'],
                 'Today Final Confirmed' => ['cnt' => (int) $counts['Today Final Confirmed'], 'dot' => 'dot-success'],
+                'Completed' => ['cnt' => (int) $counts['Completed'], 'dot' => 'dot-success'],
+                'No Show' => ['cnt' => (int) $counts['No Show'], 'dot' => 'dot-danger'],
                 'Next Followup' => ['cnt' => (int) $counts['Next Followup'], 'dot' => 'dot-warning'],
                 'Old Pending' => ['cnt' => (int) $counts['Old Pending'], 'dot' => 'dot-warning'],
                 'Cancelled' => ['cnt' => (int) $counts['Cancelled'], 'dot' => 'dot-danger'],
             ];
-            foreach ($pillDefs as $stName => $meta): ?>
-                <a href="<?= $e($filterUrl(['stage' => $stName], $stName === 'Pending Scheduling' ? ['scheduled_date'] : [])) ?>" class="la-pill <?= $stageFilter === $stName ? 'active' : '' ?>">
+            foreach ($pillDefs as $stName => $meta):
+                $removeKeys = $stName === 'Scheduled' ? ['call_filter'] : ['scheduled_date', 'call_filter'];
+                ?>
+                <a href="<?= $e($filterUrl(['stage' => $stName], $removeKeys)) ?>" class="la-pill <?= $stageFilter === $stName ? 'active' : '' ?>">
                     <span class="dot <?= $meta['dot'] ?>"></span>
                     <span><?= $e($stName) ?></span>
                     <span class="la-pill-cnt"><?= $meta['cnt'] ?></span>
@@ -105,12 +112,19 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
         </div>
     </div>
 
-    <div class="la-toolbar-row" aria-label="Interview date shortcuts">
-        <div class="la-pill-group">
-            <span class="text-muted">Scheduled date:</span>
+    <div class="la-toolbar-split">
+        <div class="la-pill-group" aria-label="Interview date shortcuts">
+            <span class="text-muted">Scheduled:</span>
             <a href="<?= $e($filterUrl([], ['scheduled_date'])) ?>" class="la-pill <?= $scheduledDate === '' ? 'active' : '' ?>">All dates</a>
-            <a href="<?= $e($filterUrl(['scheduled_date' => Clock::istTodayDate()], $stageFilter === 'Pending Scheduling' ? ['stage'] : [])) ?>" class="la-pill <?= $scheduledDate === Clock::istTodayDate() ? 'active' : '' ?>">Interviews Today · <?= $e(Clock::istTodayDate()) ?></a>
-            <a href="<?= $e($filterUrl(['scheduled_date' => $yesterdayIst], $stageFilter === 'Pending Scheduling' ? ['stage'] : [])) ?>" class="la-pill <?= $scheduledDate === $yesterdayIst ? 'active' : '' ?>">Interviews Yesterday · <?= $e($yesterdayIst) ?></a>
+            <a href="<?= $e($filterUrl(['scheduled_date' => $todayIstDate], $stageFilter === 'Pending Scheduling' ? ['stage'] : [])) ?>" class="la-pill <?= $scheduledDate === $todayIstDate ? 'active' : '' ?>">Today · <?= $e($todayIstDate) ?></a>
+            <a href="<?= $e($filterUrl(['scheduled_date' => $yesterdayIst], $stageFilter === 'Pending Scheduling' ? ['stage'] : [])) ?>" class="la-pill <?= $scheduledDate === $yesterdayIst ? 'active' : '' ?>">Yesterday · <?= $e($yesterdayIst) ?></a>
+        </div>
+
+        <div class="la-pill-group" aria-label="Interested call date shortcuts">
+            <span class="text-muted">Interested call:</span>
+            <a href="<?= $e($filterUrl([], ['interest_date'])) ?>" class="la-pill <?= $interestDate === '' ? 'active' : '' ?>">All</a>
+            <a href="<?= $e($filterUrl(['interest_date' => $todayIstDate])) ?>" class="la-pill <?= $interestDate === $todayIstDate ? 'active' : '' ?>">Today</a>
+            <a href="<?= $e($filterUrl(['interest_date' => $yesterdayIst])) ?>" class="la-pill <?= $interestDate === $yesterdayIst ? 'active' : '' ?>">Yesterday</a>
         </div>
     </div>
 
@@ -120,7 +134,8 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
             <div class="la-search-input-wrap">
                 <input id="ivSearchQ" name="q" type="search" value="<?= $e($search) ?>" class="form-control" placeholder="Search candidate, phone, city, notes...">
             </div>
-            <input id="ivScheduledDate" name="scheduled_date" type="date" value="<?= $e($scheduledDate) ?>" class="form-control" aria-label="Interview scheduled date">
+            <input id="ivScheduledDate" name="scheduled_date" type="date" value="<?= $e($scheduledDate) ?>" class="form-control" aria-label="Interview scheduled date" title="Scheduled date">
+            <input name="interest_date" type="date" value="<?= $e($interestDate) ?>" class="form-control" aria-label="Interested call date" title="Interested call date">
             <select id="ivSourceSel" name="source" class="form-control" aria-label="Source">
                 <option value="">All Sources</option>
                 <?php foreach ($sources as $src): ?>
@@ -133,8 +148,8 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
                     <option value="<?= $e($st) ?>" <?= $stageFilter === $st ? 'selected' : '' ?>><?= $e($st) ?></option>
                 <?php endforeach; ?>
             </select>
-            <button type="submit" class="btn btn-primary">Filter</button>
-            <a href="/department?name=HR+Interview" class="btn btn-secondary">Reset</a>
+            <button type="submit" class="btn btn-primary btn-sm">Filter</button>
+            <a href="/department?name=HR+Interview" class="btn btn-secondary btn-sm">Reset</a>
         </form>
     </search>
 </section>
@@ -146,160 +161,236 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
     </div>
 <?php endif; ?>
 
-<?php $interviewMetrics = [
-    ['Total Interested Interview Candidates', (int) ($interviewBoard['interested'] ?? 0), 'Interested in selected view · ' . (int) ($counts['Interested Candidates'] ?? 0) . ' across all dates', 'rose'],
-    ['Call Received', (int) ($interviewCallAll['Call Received'] ?? 0), 'Received calls for selected candidates', 'cyan'],
-    ['Today Call Not Received', max(0, (int) ($interviewCallToday['total'] ?? 0) - (int) ($interviewCallToday['Call Received'] ?? 0) - (int) ($interviewCallToday['Pending Call'] ?? 0)), 'Finished calls today not answered · IST', 'yellow'],
-    [$scheduledDate !== '' ? 'Interviews on Selected Date' : 'Today Total Interview', (int) ($interviewBoard['scheduled'] ?? 0), ($scheduledDate !== '' ? $scheduledDate : Clock::istTodayDate()) . ' · scheduled interviews', 'indigo'],
-    [$scheduledDate !== '' ? 'Confirmed on Selected Date' : 'Today Final Confirmation Interview', (int) ($interviewBoard['confirmed'] ?? 0), 'Confirmed interviews in selected view', 'amber'],
-    ['Cancel Interview', (int) ($interviewBoard['cancelled'] ?? 0), 'Cancelled interviews in selected view', 'pink'],
-    ['Old Pending Interview', (int) ($interviewBoard['old_pending'] ?? 0), 'Old pending in selected view', 'yellow'],
-    ['Next Followup Interview', (int) ($interviewBoard['next_followup'] ?? 0), 'Follow-ups in selected view', 'cyan'],
-]; ?>
-<section class="hr-report-grid" aria-label="HR Interview report">
-    <?php foreach ($interviewMetrics as [$label, $value, $description, $color]): ?>
-        <div class="hr-report-metric">
+<?php
+$todayMissedCalls = max(0, (int) ($interviewCallToday['total'] ?? 0) - (int) ($interviewCallToday['Call Received'] ?? 0) - (int) ($interviewCallToday['Pending Call'] ?? 0));
+$interviewMetrics = [
+    ['Total Interested Interview Candidates', (int) ($interviewBoard['interested'] ?? 0), 'Interested candidates in selected view', 'rose', $filterUrl([], ['stage', 'call_filter', 'scheduled_date']), $stageFilter === '' && $callFilter === '' && $scheduledDate === ''],
+    ['Call Received', (int) ($interviewCallAll['Call Received'] ?? 0), 'Received calls for selected candidates', 'cyan', $filterUrl(['call_filter' => 'received'], ['stage']), $callFilter === 'received'],
+    ['Today Call Not Received', $todayMissedCalls, 'Finished calls today not answered · IST', 'yellow', $filterUrl(['call_filter' => 'today_not_received'], ['stage']), $callFilter === 'today_not_received'],
+    [$scheduledDate !== '' ? 'Interviews on Selected Date' : 'Today Total Interview', (int) ($interviewBoard['scheduled'] ?? 0), ($scheduledDate !== '' ? $scheduledDate : $todayIstDate) . ' · scheduled interviews', 'indigo', $filterUrl(['scheduled_date' => $scheduledDate !== '' ? $scheduledDate : $todayIstDate], ['stage', 'call_filter']), $stageFilter === '' && $callFilter === '' && $scheduledDate !== ''],
+    [$scheduledDate !== '' ? 'Confirmed on Selected Date' : 'Today Final Confirmation Interview', (int) ($interviewBoard['confirmed'] ?? 0), 'Confirmed interviews in selected view', 'amber', $filterUrl(['stage' => 'Today Final Confirmed'], ['scheduled_date', 'call_filter']), $stageFilter === 'Today Final Confirmed'],
+    ['Cancel Interview', (int) ($interviewBoard['cancelled'] ?? 0), 'Cancelled interviews in selected view', 'pink', $filterUrl(['stage' => 'Cancelled'], ['scheduled_date', 'call_filter']), $stageFilter === 'Cancelled'],
+    ['Old Pending Interview', (int) ($interviewBoard['old_pending'] ?? 0), 'Old pending in selected view', 'yellow', $filterUrl(['stage' => 'Old Pending'], ['scheduled_date', 'call_filter']), $stageFilter === 'Old Pending'],
+    ['Next Followup Interview', (int) ($interviewBoard['next_followup'] ?? 0), 'Follow-ups in selected view', 'cyan', $filterUrl(['stage' => 'Next Followup'], ['scheduled_date', 'call_filter']), $stageFilter === 'Next Followup'],
+    ['Completed Interview', (int) ($interviewBoard['completed'] ?? 0), 'Completed in selected view', 'lime', $filterUrl(['stage' => 'Completed'], ['scheduled_date', 'call_filter']), $stageFilter === 'Completed'],
+    ['No Show', (int) ($interviewBoard['no_show'] ?? 0), 'Did not attend in selected view', 'red', $filterUrl(['stage' => 'No Show'], ['scheduled_date', 'call_filter']), $stageFilter === 'No Show'],
+];
+?>
+<section class="hr-report-grid hr-interview-report-grid" aria-label="HR Interview report">
+    <?php foreach ($interviewMetrics as [$label, $value, $description, $color, $href, $isActive]): ?>
+        <a class="hr-report-metric <?= $isActive ? 'kpi-active' : '' ?>" href="<?= $e($href) ?>">
             <div class="hr-report-label hr-report-<?= $color ?>"><?= $e($label) ?></div>
             <div class="hr-report-value"><?= $value ?></div>
             <div class="hr-report-note"><?= $e($description) ?></div>
-        </div>
+        </a>
     <?php endforeach; ?>
 </section>
 
-<section class="la-kpi-strip interview-schedule-kpis" aria-label="Interview schedule summary">
+<section class="la-kpi-strip interview-schedule-kpis hr-compact-kpis" aria-label="Interview schedule summary">
     <?php foreach ([
-        ['value' => $counts['Total Interview'], 'label' => 'IN INTERVIEW PIPELINE', 'meta' => 'routed interview records', 'color' => 'blue'],
-        ['value' => $counts['Today Total'], 'label' => 'SCHEDULED TODAY', 'meta' => Clock::istTodayDate() . ' · IST', 'color' => 'cyan'],
-        ['value' => $counts['Pending Scheduling'], 'label' => 'NEEDS SCHEDULING', 'meta' => 'no interview slot saved', 'color' => 'amber'],
-        ['value' => $counts['Today Final Confirmed'], 'label' => 'CONFIRMED TODAY', 'meta' => 'confirmed interview stage', 'color' => 'emerald'],
-        ['value' => $counts['Next Followup'], 'label' => 'NEXT FOLLOW-UP', 'meta' => 'needs another contact', 'color' => 'cyan'],
-        ['value' => $counts['Cancelled'], 'label' => 'CANCELLED', 'meta' => 'cancelled interviews', 'color' => 'rose'],
+        ['value' => $counts['Total Interview'], 'label' => 'IN INTERVIEW PIPELINE', 'meta' => 'routed interview records', 'color' => 'blue', 'href' => $filterUrl([], ['stage', 'call_filter', 'scheduled_date']), 'active' => $stageFilter === '' && $callFilter === '' && $scheduledDate === ''],
+        ['value' => $counts['Today Total'], 'label' => 'SCHEDULED TODAY', 'meta' => $todayIstDate . ' · IST', 'color' => 'cyan', 'href' => $filterUrl(['stage' => 'Scheduled', 'scheduled_date' => $todayIstDate], ['call_filter']), 'active' => $stageFilter === 'Scheduled' && $scheduledDate === $todayIstDate],
+        ['value' => $counts['Pending Scheduling'], 'label' => 'NEEDS SCHEDULING', 'meta' => 'no interview slot saved', 'color' => 'amber', 'href' => $filterUrl(['stage' => 'Pending Scheduling'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Pending Scheduling'],
+        ['value' => $counts['Today Final Confirmed'], 'label' => 'CONFIRMED TODAY', 'meta' => 'confirmed interview stage', 'color' => 'emerald', 'href' => $filterUrl(['stage' => 'Today Final Confirmed'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Today Final Confirmed'],
+        ['value' => $counts['Next Followup'], 'label' => 'NEXT FOLLOW-UP', 'meta' => 'needs another contact', 'color' => 'cyan', 'href' => $filterUrl(['stage' => 'Next Followup'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Next Followup'],
+        ['value' => $counts['Cancelled'], 'label' => 'CANCELLED', 'meta' => 'cancelled interviews', 'color' => 'rose', 'href' => $filterUrl(['stage' => 'Cancelled'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Cancelled'],
     ] as $metric): ?>
-        <div class="la-kpi kpi-top-<?= $metric['color'] ?>">
+        <a class="la-kpi kpi-top-<?= $metric['color'] ?> <?= $metric['active'] ? 'kpi-active' : '' ?>" href="<?= $e($metric['href']) ?>">
             <div class="la-kpi-lbl"><?= $e($metric['label']) ?></div>
             <div class="la-kpi-val"><?= (int) $metric['value'] ?></div>
             <div class="la-kpi-meta"><?= $e($metric['meta']) ?></div>
-        </div>
+        </a>
     <?php endforeach; ?>
 </section>
 
-<!-- Monthly Interview Schedule Calendar -->
-<?php
-$calBaseParams = $currentParams;
-if ($stageFilter === 'Today Total' || $stageFilter === 'Pending Scheduling') { unset($calBaseParams['stage']); }
-$calDateParam = 'scheduled_date';
-$selectedDate = $scheduledDate;
-$calTitle = 'Interview Schedule Calendar';
-$calHint = 'Choose a date to see its interviews, then use Schedule / Edit on a candidate to set the time and status.';
-require __DIR__ . '/_calendar.php';
-?>
-
 <section class="software-card flush">
-        <div class="pagination">
-            <div>
-                <strong><?= count($interviews) ?> interview record(s)</strong>
-                <?php if ($scheduledDate !== ''): ?>
-                    <span class="la-chip la-chip-blue">Date: <?= $e($scheduledDate) ?></span>
-                <?php endif; ?>
-            </div>
-            <span class="text-muted">Tick rows or use <strong>Bulk Call</strong> above for follow-up calls</span>
+    <div class="pagination">
+        <div class="inline-form">
+            <strong>HR Interview · <?= count($interviews) ?> record(s)</strong>
+            <label class="inline-form text-muted"><input type="checkbox" id="selectVisibleContacts" aria-label="Select all visible candidates"> Select all callable</label>
+            <?php if ($scheduledDate !== ''): ?>
+                <span class="la-chip la-chip-blue">Date: <?= $e($scheduledDate) ?></span>
+            <?php endif; ?>
+            <?php if ($callFilter !== ''): ?>
+                <span class="la-chip la-chip-emerald"><?= $callFilter === 'received' ? 'Call Received' : 'Today Call Not Received' ?></span>
+            <?php endif; ?>
         </div>
-    <div tabindex="0" role="region" aria-labelledby="ivTableCaption" class="table-wrapper responsive-stack">
-        <table class="la-table">
-            <caption id="ivTableCaption" class="visually-hidden">HR Interview pipeline</caption>
-            <thead>
-                <tr>
-                    <th><input type="checkbox" id="selectVisibleContacts" aria-label="Select all visible candidates"></th>
-                    <th>Candidate</th>
-                    <th>Source</th>
-                    <th>Stage</th>
-                    <th>Scheduled</th>
-                    <th>HR Call Recording &amp; Transcript</th>
-                    <th>Notes</th>
-                    <th>Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                <?php if ($interviews === []): ?>
-                    <tr><td colspan="8">No candidates found in this stage or date.</td></tr>
-                <?php else: ?>
-                    <?php foreach ($interviews as $iv):
-                        $lid = (int) $iv['lead_id'];
-                        $displayStage = (string) $iv['stage'] === 'Today Total' ? 'Scheduled' : (string) $iv['stage'];
-                        $ivForEdit = $iv;
-                        $ivForEdit['stage'] = $displayStage;
-                        $ivJson = Sanitizer::jsonForScript($ivForEdit);
-                        $waDigits = PhoneNormalizer::whatsappDigits((string) $iv['phone']);
-                        $effectiveTranscript = trim((string) ($iv['transcript'] ?: ($iv['call_transcription'] ?? '')));
-                        $transcriptTurns = CallClassifier::parseTurnsFromRaw($effectiveTranscript);
-                        $hasRecording = !empty($iv['call_id']) && (!empty($iv['call_recording_url']) || !empty($iv['recording_url']));
-                        $leadPayload = Sanitizer::jsonForScript([
-                            'id' => $lid,
-                            'name' => $iv['name'],
-                            'phone_e164' => $iv['phone'],
-                            'city' => $iv['city'],
-                            'source' => $iv['source'],
-                            'interest_summary' => $iv['interest_summary'] ?? '',
-                            'ai_notes' => $iv['ai_notes'] ?? '',
-                            'transcript' => $effectiveTranscript,
-                            'transcript_turns' => $transcriptTurns,
-                            'has_recording' => $hasRecording,
-                            'call_id' => !empty($iv['call_id']) ? (int) $iv['call_id'] : null,
-                        ]);
-                        $dotCls = match ($displayStage) {
-                            'Today Final Confirmed' => 'pill-dot-success',
-                            'Cancelled' => 'pill-dot-danger',
-                            'Old Pending', 'Next Followup' => 'pill-dot-warning',
-                            default => 'pill-dot-info',
-                        };
-                        ?>
-                        <tr>
-                            <td data-label="Select">
-                                <input
-                                    type="checkbox"
-                                    class="contact-select-check"
-                                    value="<?= $lid ?>"
-                                    data-phone="<?= $e((string) $iv['phone']) ?>"
-                                    data-name="<?= $e((string) $iv['name']) ?>"
-                                    data-dnc="<?= (int) ($iv['do_not_call'] ?? 0) === 1 ? '1' : '0' ?>"
-                                    aria-label="Select <?= $e((string) $iv['name']) ?>"
+        <span class="text-muted">Tick cards or use <strong>Bulk Call</strong> above for follow-up calls</span>
+    </div>
+
+    <div class="call-card-grid" role="list" aria-label="HR Interview pipeline">
+        <?php if ($interviews === []): ?>
+            <div class="call-log-empty">No candidates found in this stage or date.</div>
+        <?php else: ?>
+            <?php foreach ($interviews as $iv):
+                $lid = (int) $iv['lead_id'];
+                $displayStage = (string) $iv['stage'] === 'Today Total' ? 'Scheduled' : (string) $iv['stage'];
+                $ivForEdit = $iv;
+                $ivForEdit['stage'] = $displayStage;
+                $ivJson = Sanitizer::jsonForScript($ivForEdit);
+                $waDigits = PhoneNormalizer::whatsappDigits((string) $iv['phone']);
+                $effectiveTranscript = trim((string) ($iv['transcript'] ?: ($iv['call_transcription'] ?? '')));
+                $transcriptTurns = CallClassifier::parseTurnsFromRaw($effectiveTranscript);
+                $hasRecording = !empty($iv['call_id']) && (!empty($iv['call_recording_url']) || !empty($iv['recording_url']));
+                $displayName = CallClassifier::validContactName((string) ($iv['name'] ?? ''));
+                if ($displayName === '') {
+                    $displayName = CallClassifier::transcriptContactName($effectiveTranscript);
+                }
+                if ($displayName === '') {
+                    $displayName = 'Name unavailable';
+                }
+                $leadPayload = Sanitizer::jsonForScript([
+                    'id' => $lid,
+                    'name' => $displayName,
+                    'phone_e164' => $iv['phone'],
+                    'city' => $iv['city'],
+                    'source' => $iv['source'],
+                    'interest_summary' => $iv['interest_summary'] ?? '',
+                    'ai_notes' => $iv['ai_notes'] ?? '',
+                    'transcript' => $effectiveTranscript,
+                    'transcript_turns' => $transcriptTurns,
+                    'has_recording' => $hasRecording,
+                    'call_id' => !empty($iv['call_id']) ? (int) $iv['call_id'] : null,
+                ]);
+                $dotCls = match ($displayStage) {
+                    'Today Final Confirmed', 'Completed' => 'pill-dot-success',
+                    'Cancelled', 'No Show' => 'pill-dot-danger',
+                    'Pending Scheduling', 'Old Pending', 'Next Followup' => 'pill-dot-warning',
+                    default => 'pill-dot-info',
+                };
+                $cardTone = match ($displayStage) {
+                    'Today Final Confirmed', 'Completed' => 'is-success',
+                    'Cancelled', 'No Show' => 'is-failed',
+                    'Pending Scheduling', 'Old Pending', 'Next Followup' => 'is-warning',
+                    default => '',
+                };
+                $ivId = (int) $iv['id'];
+                $ivDateVal = (string) ($iv['scheduled_date'] ?? '');
+                $ivTimeVal = substr((string) ($iv['scheduled_time'] ?? ''), 0, 5);
+                $scheduledDisplay = trim($ivDateVal . ' ' . $ivTimeVal);
+                $notesText = trim((string) ($iv['interview_notes'] ?? ''));
+                $isDnc = (int) ($iv['do_not_call'] ?? 0) === 1;
+                ?>
+                <article class="call-log-card iv-log-card <?= $cardTone ?>" role="listitem">
+                    <div class="call-log-cell call-log-call-id">
+                        <label class="call-log-select">
+                            <input
+                                type="checkbox"
+                                class="contact-select-check"
+                                value="<?= $lid ?>"
+                                data-phone="<?= $e((string) $iv['phone']) ?>"
+                                data-name="<?= $e($displayName) ?>"
+                                data-dnc="<?= $isDnc ? '1' : '0' ?>"
+                                <?= $isDnc ? 'disabled' : '' ?>
+                                aria-label="Select <?= $e($displayName) ?>"
+                            >
+                        </label>
+                        <div class="call-log-cell-copy">
+                            <span class="call-log-label">Candidate</span>
+                            <strong class="call-log-value mono"><?= $e((string) $iv['phone']) ?></strong>
+                            <span class="call-log-subvalue iv-subline" title="<?= $e($displayName . (!empty($iv['city']) ? ' · ' . (string) $iv['city'] : '')) ?>">
+                                <?= $e($displayName) ?><?= !empty($iv['city']) ? ' · ' . $e((string) $iv['city']) : '' ?>
+                            </span>
+                            <?php if ($isDnc): ?>
+                                <span class="badge badge-danger">Do Not Call</span>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+
+                    <div class="call-log-cell">
+                        <span class="call-log-label">Stage &amp; Source</span>
+                        <div class="call-log-status-pills">
+                            <span class="stage-pill <?= $dotCls ?>"><i class="dot"></i> <?= $e($displayStage) ?></span>
+                            <span class="badge badge-info"><?= $e((string) $iv['source']) ?></span>
+                        </div>
+                    </div>
+
+                    <div class="call-log-cell">
+                        <span class="call-log-label">Scheduled</span>
+                        <strong class="call-log-value mono"><?= $scheduledDisplay !== '' ? $e($scheduledDisplay) : 'Not scheduled' ?></strong>
+                    </div>
+
+                    <div class="call-log-cell">
+                        <span class="call-log-label">Call Audio</span>
+                        <?php if ($transcriptTurns !== [] || $hasRecording): ?>
+                            <button type="button" class="btn btn-secondary btn-sm iv-audio-btn" data-view-transcript data-lead-json="<?= $e($leadPayload) ?>">
+                                <?= $hasRecording ? '▶ Audio &amp; Transcript' : 'View Transcript' ?>
+                            </button>
+                        <?php else: ?>
+                            <span class="call-log-subvalue"><?= $e((string) ($iv['call_status'] ?? 'Routed')) ?></span>
+                        <?php endif; ?>
+                    </div>
+
+                    <div class="call-log-cell">
+                        <span class="call-log-label">Notes</span>
+                        <span class="iv-notes-clamp" title="<?= $e($notesText) ?>"><?= $notesText !== '' ? $e($notesText) : '—' ?></span>
+                    </div>
+
+                    <div class="call-log-actions">
+                        <?php if ($canEdit): ?>
+                            <div class="status-menu-wrap">
+                                <button
+                                    type="button"
+                                    id="iv-status-trigger-<?= $ivId ?>"
+                                    class="btn btn-secondary btn-sm status-menu-trigger"
+                                    popovertarget="iv-status-menu-<?= $ivId ?>"
+                                    aria-haspopup="menu"
+                                    aria-expanded="false"
                                 >
-                            </td>
-                            <td data-label="Candidate">
-                                <strong class="mono"><?= $e((string) $iv['phone']) ?></strong>
-                                <div class="text-muted"><?= $e((string) $iv['name']) ?><?= !empty($iv['city']) ? ' · ' . $e((string) $iv['city']) : '' ?></div>
-                            </td>
-                            <td data-label="Source"><span class="badge badge-info"><?= $e((string) $iv['source']) ?></span></td>
-                            <td data-label="Stage"><span class="stage-pill <?= $dotCls ?>"><i class="dot"></i> <?= $e($displayStage) ?></span></td>
-                            <td data-label="Scheduled" class="mono"><?= $e(trim(((string) $iv['scheduled_date']) . ' ' . substr((string) $iv['scheduled_time'], 0, 5))) ?></td>
-                            <td data-label="Recording">
-                                <?php if ($transcriptTurns !== [] || $hasRecording): ?>
-                                    <button type="button" class="btn btn-secondary btn-sm" data-view-transcript data-lead-json="<?= $e($leadPayload) ?>">
-                                        <?= $hasRecording ? '▶ Audio &amp; Transcript' : 'View Transcript' ?>
-                                    </button>
-                                <?php else: ?>
-                                    <span class="text-muted"><?= $e((string) ($iv['call_status'] ?? 'Routed')) ?></span>
-                                <?php endif; ?>
-                            </td>
-                            <td data-label="Notes"><?= $e((string) $iv['interview_notes']) ?></td>
-                            <td data-label="Actions">
-                                <div class="flex-gap">
-                                    <?php if ($canEdit): ?>
-                                        <button type="button" class="btn btn-secondary btn-sm" data-edit-interview="<?= $e($ivJson) ?>">Schedule / Edit</button>
-                                    <?php endif; ?>
-                                    <?php if ($canCall && (int) ($iv['do_not_call'] ?? 0) === 0): ?>
-                                        <button type="button" class="btn btn-primary btn-sm" data-trigger-call data-lead-id="<?= $lid ?>" data-call-department="HR Interview" data-lead-name="<?= $e((string) $iv['name']) ?>" data-lead-phone="<?= $e((string) $iv['phone']) ?>">Call</button>
-                                    <?php endif; ?>
-                                    <?php if ($waDigits !== ''): ?>
-                                        <a href="https://wa.me/<?= $e($waDigits) ?>" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">WhatsApp</a>
-                                    <?php endif; ?>
+                                    Update Status <span class="status-caret" aria-hidden="true">&#9662;</span>
+                                </button>
+                                <div id="iv-status-menu-<?= $ivId ?>" popover="auto" class="status-menu-popover">
+                                    <form method="POST" action="/interviews/update" class="status-menu-form">
+                                        <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                                        <input type="hidden" name="interview_id" value="<?= $ivId ?>">
+                                        <input type="hidden" name="scheduled_date" value="<?= $e($ivDateVal) ?>">
+                                        <input type="hidden" name="scheduled_time" value="<?= $e($ivTimeVal) ?>">
+                                        <input type="hidden" name="interview_notes" value="<?= $e((string) $iv['interview_notes']) ?>">
+                                        <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+                                        <div class="status-menu-list" focusgroup="menu nomemory" aria-labelledby="iv-status-trigger-<?= $ivId ?>">
+                                            <?php foreach ($stages as $statusOption):
+                                                $isCurrent = $displayStage === $statusOption;
+                                                $optDot = match ($statusOption) {
+                                                    'Today Final Confirmed', 'Completed' => 'dot-success',
+                                                    'Cancelled', 'No Show' => 'dot-danger',
+                                                    'Pending Scheduling', 'Old Pending', 'Next Followup' => 'dot-warning',
+                                                    default => 'dot-info',
+                                                };
+                                                $needsSchedule = ($statusOption === 'Scheduled' && ($ivDateVal === '' || $ivTimeVal === ''))
+                                                    || ($statusOption === 'Today Final Confirmed' && ($ivDateVal !== $todayIstDate || $ivTimeVal === ''));
+                                                ?>
+                                                <button
+                                                    type="submit"
+                                                    name="stage"
+                                                    value="<?= $e($statusOption) ?>"
+                                                    class="status-menu-item<?= $isCurrent ? ' is-current' : '' ?>"
+                                                    <?= $isCurrent ? 'aria-current="true"' : '' ?>
+                                                    <?php if ($needsSchedule): ?>
+                                                        data-requires-schedule="1"
+                                                        data-interview-json="<?= $e($ivJson) ?>"
+                                                        data-default-date="<?= $e($todayIstDate) ?>"
+                                                    <?php endif; ?>
+                                                >
+                                                    <span class="dot <?= $optDot ?>" aria-hidden="true"></span>
+                                                    <span class="status-menu-label"><?= $e($statusOption) ?></span>
+                                                </button>
+                                            <?php endforeach; ?>
+                                        </div>
+                                    </form>
                                 </div>
-                            </td>
-                        </tr>
-                    <?php endforeach; ?>
-                <?php endif; ?>
-            </tbody>
-        </table>
+                            </div>
+                            <button type="button" class="btn btn-secondary btn-sm" data-edit-interview="<?= $e($ivJson) ?>">Schedule</button>
+                        <?php endif; ?>
+                        <?php if ($canCall && !$isDnc): ?>
+                            <button type="button" class="btn btn-primary btn-sm" data-trigger-call data-lead-id="<?= $lid ?>" data-call-department="HR Interview" data-lead-name="<?= $e($displayName) ?>" data-lead-phone="<?= $e((string) $iv['phone']) ?>">Call</button>
+                        <?php endif; ?>
+                        <?php if ($waDigits !== ''): ?>
+                            <a href="https://wa.me/<?= $e($waDigits) ?>" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" title="Open WhatsApp">WA</a>
+                        <?php endif; ?>
+                    </div>
+                </article>
+            <?php endforeach; ?>
+        <?php endif; ?>
     </div>
 </section>
 
@@ -356,6 +447,7 @@ require __DIR__ . '/_calendar.php';
         <input type="hidden" name="filter_source" value="<?= $e($sourceFilter) ?>">
         <input type="hidden" name="filter_q" value="<?= $e($search) ?>">
         <input type="hidden" name="filter_scheduled_date" value="<?= $e($scheduledDate) ?>">
+        <input type="hidden" name="filter_interest_date" value="<?= $e($interestDate) ?>">
         <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
         <div class="dialog-body">
             <div class="software-card">

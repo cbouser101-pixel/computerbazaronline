@@ -8,6 +8,7 @@ use LeadOps\Core\Database;
 use LeadOps\Core\Logger;
 use LeadOps\Domain\Call\CallClassifier;
 use LeadOps\Domain\Department\StageCatalog;
+use LeadOps\Domain\Interview\ScheduleEvidence;
 use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Domain\Lead\SourceCatalog;
 use LeadOps\Infrastructure\Persistence\CallRepository;
@@ -93,6 +94,28 @@ final class VozonSyncService
 
         $this->ingestSingleProviderCall($call, $agentMap, $deptByAgent);
         return ['ok' => true, 'duplicate' => false, 'call_id' => $callId];
+    }
+
+    /**
+     * Reads background sync stamp without blocking HTTP requests on network calls.
+     *
+     * @return array{attempted: bool, success: bool, due: bool, ts: int, error: string}
+     */
+    public function syncStampStatus(int $cooldownSeconds = 60, string $stateFile = ''): array
+    {
+        if (!$this->vozon->isConfigured()) {
+            return ['attempted' => false, 'success' => false, 'due' => false, 'ts' => 0, 'error' => 'Vozon API key is not configured in backend (.env or ~/.leadops/vozon-api-key.txt).'];
+        }
+        $lockPath = $stateFile !== '' ? $stateFile : (sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'leadops_vozon_sync.stamp');
+        $rawState = is_file($lockPath) ? trim((string) @file_get_contents($lockPath)) : '';
+        $state = $rawState !== '' ? json_decode($rawState, true) : null;
+        $lastTs = is_array($state) ? (int) ($state['ts'] ?? 0) : (int) $rawState;
+        $lastErr = is_array($state) ? (string) ($state['error'] ?? '') : '';
+        if ($lastErr !== '' && ($lastTs <= 0 || $lastTs > time() || (time() - $lastTs) > 300)) {
+            $lastErr = '';
+        }
+        $due = $lastTs <= 0 || $lastTs > time() || (time() - $lastTs) >= max(5, $cooldownSeconds);
+        return ['attempted' => false, 'success' => $lastErr === '', 'due' => $due, 'ts' => $lastTs, 'error' => $lastErr];
     }
 
     /**
@@ -476,6 +499,7 @@ final class VozonSyncService
         $classifierCall['structuredOutput'] = $structured;
         $classifierCall['status'] = $status;
         $classifierCall['durationSeconds'] = $duration;
+        $classifierCall['recordingUrl'] = $recording;
         if ($transcript === '' && !empty($existingCall['transcription'])) {
             $classifierCall['transcript'] = (string) $existingCall['transcription'];
         }
@@ -685,6 +709,15 @@ final class VozonSyncService
                     'INSERT INTO `call_logs` (`lead_id`, `call_id`, `provider_call_id`, `duration_sec`, `status_assigned`, `recording_url`, `transcript`, `called_at`)
                      VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
                 )->execute([$leadId, $localCallId, $callId, $duration, $mappedOutcome, $recording !== '' ? $recording : null, $transcript !== '' ? $transcript : null, $startedUtc]);
+            }
+        }
+
+        if ($leadId !== null && $mappedOutcome === 'Interview Interested') {
+            $slot = ScheduleEvidence::fromProvider($structured);
+            if ($slot !== null) {
+                $this->interviews->scheduleFromEvidence(
+                    $leadId, $slot['date'], $slot['time'], 'Agreed interview slot from saved Vozon call ' . $callId . '.'
+                );
             }
         }
 

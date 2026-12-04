@@ -6,11 +6,13 @@ namespace LeadOps\Services;
 use LeadOps\Core\Clock;
 use LeadOps\Core\Database;
 use LeadOps\Domain\Department\StageCatalog;
+use LeadOps\Domain\Interview\ScheduleEvidence;
 use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Domain\Lead\SourceCatalog;
 use LeadOps\Infrastructure\Persistence\AuditRepository;
 use LeadOps\Infrastructure\Persistence\DepartmentRepository;
 use LeadOps\Infrastructure\Persistence\JobRepository;
+use LeadOps\Infrastructure\Persistence\InterviewRepository;
 use LeadOps\Infrastructure\Persistence\LeadRepository;
 use LeadOps\Security\Sanitizer;
 
@@ -105,6 +107,7 @@ final class LeadIngestionService
             $doNotCall,
             $externalId,
             $customFieldsJson,
+            $customFields,
             $apiKeyId,
             $enqueueAutoCall
         ): array {
@@ -134,6 +137,9 @@ final class LeadIngestionService
                     $this->leads->markDoNotCall($existingId);
                 }
                 $effectiveDoNotCall = $doNotCall || (int) ($existing['do_not_call'] ?? 0) === 1;
+                if ($resolvedDeptName === 'HR Interview') {
+                    $this->applyInterviewFields($existingId, $customFields);
+                }
                 return ['lead_id' => $existingId, 'deduplicated' => true, 'queued' => false, 'do_not_call' => $effectiveDoNotCall];
             }
 
@@ -154,6 +160,10 @@ final class LeadIngestionService
                 'external_id' => $externalId !== '' ? $externalId : null,
                 'custom_fields_json' => $customFieldsJson,
             ]);
+
+            if ($resolvedDeptName === 'HR Interview') {
+                $this->applyInterviewFields($leadId, $customFields);
+            }
 
             $queued = false;
             if ($enqueueAutoCall && !$doNotCall && (int) $dept['auto_call_enabled'] === 1) {
@@ -189,6 +199,20 @@ final class LeadIngestionService
             'external_id' => $externalId,
             'do_not_call' => $result['do_not_call'],
         ];
+    }
+
+    /** @param array<string, mixed> $customFields */
+    private function applyInterviewFields(int $leadId, array $customFields): void
+    {
+        $repo = new InterviewRepository($this->db->pdo());
+        $repo->ensureForLead($leadId);
+        $slot = ScheduleEvidence::validate(
+            (string) ($customFields['interview_date'] ?? ''),
+            (string) ($customFields['interview_time'] ?? '')
+        );
+        if ($slot !== null) {
+            $repo->scheduleFromEvidence($leadId, $slot['date'], $slot['time'], 'Interview slot supplied by HR Interview CRM API.');
+        }
     }
 
     /**

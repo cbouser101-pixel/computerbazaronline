@@ -21,7 +21,6 @@ final class DashboardController
     {
         $timeframe = $req->query('timeframe', 'all');
         $data = $this->c->analyticsService->executiveMatrices($timeframe);
-        $data['performance_report'] = $this->c->analyticsService->performanceReport($timeframe);
         return Response::html($this->c->view->render('dashboard/index', [
             'pageTitle' => 'Executive Performance Matrices',
             'activeNav' => 'index',

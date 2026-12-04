@@ -30,6 +30,7 @@ final class CallClassifier
             return 'Not Received';
         }
 
+        $hasPositiveStructured = false;
         foreach (['candidateInterest', 'interest', 'qualification', 'outcome', 'result'] as $key) {
             if (!isset($structured[$key])) {
                 continue;
@@ -37,23 +38,77 @@ final class CallClassifier
             $value = is_bool($structured[$key])
                 ? ($structured[$key] ? 'interested' : 'not interested')
                 : strtolower((string) $structured[$key]);
-            if (preg_match('/not interested|declined|rejected|not looking|do not contact/i', $value)) {
+            if (preg_match('/not[\s_-]*interested|declined|rejected|not[\s_-]*looking|do[\s_-]*not[\s_-]*contact|opted[\s_-]*out/i', $value)) {
                 return 'Not Interested';
             }
-            if (preg_match('/interested|qualified|accepted|interview/i', $value) && !preg_match('/not interested|unqualified/i', $value)) {
-                return 'Interview Interested';
+            if (preg_match('/wrong[\s_-]*number|invalid[\s_-]*number/i', $value)) {
+                return 'Wrong Number';
+            }
+            if (preg_match('/\b(interested|qualified|accepted|interview)\b/i', $value)
+                && !preg_match('/not[\s_-]*interested|unqualified/i', $value)
+            ) {
+                $hasPositiveStructured = true;
             }
         }
 
-        $candidateText = self::extractCandidateUtterances($call);
+        $turns = self::extractTranscriptTurns($call);
+        $userParts = [];
+        $allParts = [];
+        foreach ($turns as $turn) {
+            $allParts[] = $turn['text'];
+            if ($turn['role'] === 'user') {
+                $userParts[] = $turn['text'];
+            }
+        }
+        $candidateText = strtolower(implode(' ', $userParts));
+        $fullText = strtolower(implode(' ', $allParts));
+
+        if (in_array($status, ['completed', 'ended', 'user-ended', 'agent-ended', 'success'], true)) {
+            if ($duration === 0) {
+                return 'Call Failed';
+            }
+            if ($fullText !== '' && (
+                preg_match('/\b(voicemail|forwarded to voicemail|at the tone,?\s*please record)\b|वॉयस\s*मेल/iu', $fullText)
+                || (count($userParts) <= 2 && preg_match('/\b(person you are trying to reach is not available|switched off|out of coverage)\b|उपलब्ध नहीं|स्विच\s*ऑफ|आउट ऑफ कवरेज/iu', $fullText))
+            )) {
+                return 'Not Received';
+            }
+            if (!$hasPositiveStructured && $userParts === [] && ($duration <= 15 || $endReason === 'max_idle_timeout' || ($fullText === '' && empty($call['recordingUrl']) && empty($call['recording_url'])))) {
+                return 'Not Received';
+            }
+        }
+
         if ($candidateText !== '') {
+            if (preg_match('/\b(wrong number|wrong person)\b|गलत\s*नंबर|रॉन्ग\s*नंबर|गलत\s*कॉल/iu', $candidateText)) {
+                return 'Wrong Number';
+            }
             if (preg_match('/\b(not interested|no thanks|do not contact|don\'t contact|not looking for (?:a )?(?:job|work)|already (?:working|accepted))\b/iu', $candidateText)
-                || preg_match('/(नहीं चाहिए|इंटरेस्टेड नहीं|जरूरत नहीं|कॉल मत|मत करो)/u', $candidateText)
+                || preg_match('/(नहीं चाहिए|इंटरेस्टेड नहीं|इंटरेस्ट ही नहीं|कोई इंटरेस्ट नहीं|जरूरत नहीं|कॉल मत|फोन मत|परेशान मत|मत करो|मत कीजिए|जॉब नहीं करना|जॉब नहीं करनी|जॉब लग गई|अभी.*ऑफिस का काम कर रहा)/u', $candidateText)
             ) {
                 return 'Not Interested';
             }
             if (preg_match('/\b(i am interested|i\'m interested|interested in (?:the|this|your) (?:job|role|position)|schedule (?:an )?interview|available for interview|please send (?:the )?details)\b/iu', $candidateText)
-                || preg_match('/(हाँ.*इंटरेस्टेड|इंटरव्यू.*आ|मैं तैयार|इंटरेस्टेड हूँ|इंटरेस्टेड हूं)/u', $candidateText)
+                || preg_match('/(हाँ.*इंटरेस्टेड|इंटरव्यू.*(?:आ|दूँ|आऊँ|कब|कहाँ|लोकेशन)|मैं तैयार|इंटरेस्टेड हूँ|इंटरेस्टेड हूं|मेरे को जॉब|मुझे जॉब|जॉब के लिए अप्लाई|जॉब चाहिए|अभी आ रहा)/u', $candidateText)
+            ) {
+                return 'Interview Interested';
+            }
+        }
+
+        if (count($userParts) >= 2
+            && preg_match('/(इंटरव्यू अपॉइंटमेंट.*कंफर्म|इंटरव्यू रिक्वेस्ट नोट कर ली|interview request note कर ली)/iu', $fullText)
+        ) {
+            return 'Interview Interested';
+        }
+
+        foreach (['candidateInterest', 'interest', 'qualification', 'outcome', 'result'] as $key) {
+            if (!isset($structured[$key])) {
+                continue;
+            }
+            $value = is_bool($structured[$key])
+                ? ($structured[$key] ? 'interested' : 'not interested')
+                : strtolower((string) $structured[$key]);
+            if (preg_match('/\b(interested|qualified|accepted|interview)\b/i', $value)
+                && !preg_match('/not[\s_-]*interested|unqualified/i', $value)
             ) {
                 return 'Interview Interested';
             }
@@ -63,9 +118,27 @@ final class CallClassifier
             return 'Call Received';
         }
         if (in_array($status, ['queued', 'ringing', 'in-progress', 'ongoing', 'live'], true)) {
-            return 'Call Received';
+            return 'Pending Call';
         }
         return 'Call Failed';
+    }
+
+    /**
+     * @param array<string, mixed> $call
+     * @return list<array{role: string, label: string, text: string}>
+     */
+    private static function extractTranscriptTurns(array $call): array
+    {
+        foreach (['transcript', 'transcription', 'messages', 'turns'] as $arrField) {
+            if (!empty($call[$arrField]) && is_array($call[$arrField])) {
+                $turns = self::normalizeTurnArray($call[$arrField]);
+                if ($turns !== []) {
+                    return $turns;
+                }
+            }
+        }
+        $raw = self::transcriptText($call);
+        return $raw !== '' ? self::parseTurnsFromRaw($raw) : [];
     }
 
     /**
