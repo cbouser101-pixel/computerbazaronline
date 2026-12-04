@@ -137,7 +137,7 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
 
 <section class="la-kpi-strip interview-schedule-kpis" aria-label="Interview schedule summary">
     <?php foreach ([
-        ['value' => $counts['Total Interview'], 'label' => 'IN INTERVIEW PIPELINE', 'meta' => 'identified candidates', 'color' => 'blue'],
+        ['value' => $counts['Total Interview'], 'label' => 'IN INTERVIEW PIPELINE', 'meta' => 'routed interview records', 'color' => 'blue'],
         ['value' => $counts['Today Total'], 'label' => 'SCHEDULED TODAY', 'meta' => Clock::istTodayDate() . ' · IST', 'color' => 'cyan'],
         ['value' => $counts['Pending Scheduling'], 'label' => 'NEEDS SCHEDULING', 'meta' => 'no interview slot saved', 'color' => 'amber'],
         ['value' => $counts['Today Final Confirmed'], 'label' => 'CONFIRMED TODAY', 'meta' => 'confirmed interview stage', 'color' => 'emerald'],

@@ -102,8 +102,7 @@ final class InterviewRepository
                     SUM(CASE WHEN i.stage = 'Old Pending' THEN 1 ELSE 0 END) AS old_pending,
                     SUM(CASE WHEN i.stage = 'Next Followup' THEN 1 ELSE 0 END) AS next_followup
              FROM `interviews` i
-             INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL
-                  AND LOWER(TRIM(l.name)) <> 'name unavailable'"
+             INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL"
         );
         $stmt->execute([$todayIst, $todayIst]);
         $row = $stmt->fetch() ?: [];
@@ -137,7 +136,6 @@ final class InterviewRepository
                     SUM(CASE WHEN COALESCE((SELECT cl.status_assigned FROM call_logs cl WHERE cl.call_id = c.id ORDER BY cl.id DESC LIMIT 1), '') = 'Interview Interested' THEN 1 ELSE 0 END) AS interested_calls,
                     COUNT(DISTINCT CASE WHEN c.lead_id IS NOT NULL AND EXISTS (
                         SELECT 1 FROM leads cl_lead WHERE cl_lead.id = c.lead_id AND cl_lead.deleted_at IS NULL
-                          AND LOWER(TRIM(cl_lead.name)) <> 'name unavailable'
                     ) AND COALESCE((SELECT cl.status_assigned FROM call_logs cl WHERE cl.call_id = c.id ORDER BY cl.id DESC LIMIT 1), '') = 'Interview Interested' THEN c.lead_id END) AS interested_candidates
              FROM calls c WHERE c.department_id = ? AND c.deleted_at IS NULL"
         );
@@ -147,7 +145,6 @@ final class InterviewRepository
             "SELECT COUNT(*) AS routed_candidates,
                     SUM(CASE WHEN i.stage = 'Today Final Confirmed' THEN 1 ELSE 0 END) AS confirmed_candidates
              FROM interviews i INNER JOIN leads l ON l.id = i.lead_id AND l.deleted_at IS NULL
-                  AND LOWER(TRIM(l.name)) <> 'name unavailable'
              WHERE EXISTS (SELECT 1 FROM calls c INNER JOIN call_logs cl ON cl.call_id = c.id
                            WHERE c.lead_id = i.lead_id AND c.department_id = ? AND c.deleted_at IS NULL
                            AND cl.id = (SELECT MAX(cl2.id) FROM call_logs cl2 WHERE cl2.call_id = c.id)
@@ -200,8 +197,7 @@ final class InterviewRepository
                            (SELECT c2t.transcription FROM `calls` c2t WHERE c2t.lead_id = l.id AND c2t.deleted_at IS NULL AND c2t.transcription IS NOT NULL AND c2t.transcription != '' ORDER BY c2t.id DESC LIMIT 1)
                        ) AS call_transcription
                 FROM `interviews` i
-                INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL
-                     AND LOWER(TRIM(l.name)) <> 'name unavailable'";
+                INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL";
         $clauses = [];
         $params = [];
         if ($stageFilter === 'Scheduled' || $stageFilter === 'Today Total') {
@@ -261,7 +257,6 @@ final class InterviewRepository
             "SELECT i.scheduled_date, COUNT(*) AS cnt
              FROM `interviews` i
              INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL
-                  AND LOWER(TRIM(l.name)) <> 'name unavailable'
              WHERE i.scheduled_date BETWEEN ? AND ? AND i.stage <> 'Cancelled'
              GROUP BY i.scheduled_date"
         );
