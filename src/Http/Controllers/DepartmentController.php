@@ -96,9 +96,13 @@ final class DepartmentController
             if ($legacyTodayFilter && $scheduledDate === '') {
                 $scheduledDate = Clock::istTodayDate();
             }
+            if ($ivStage === 'Pending Scheduling') {
+                $scheduledDate = '';
+            }
             $showInterviewCalendar = $showCalendar || $scheduledDate !== '';
             $counts = $this->c->interviewRepo->summaryCounts();
             $interviewBoard = $this->c->interviewRepo->filteredBoardCounts($ivStage, $sourceFilter, $q, $scheduledDate);
+            $pendingInterviewBoard = $this->c->interviewRepo->filteredBoardCounts('Pending Scheduling', $sourceFilter, $q);
             $interviewCallFilters = ['lead_ids' => $interviewBoard['lead_ids']];
             $interviewCallAll = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters);
             $interviewCallToday = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters + ['date_preset' => 'today']);
@@ -120,6 +124,7 @@ final class DepartmentController
                 'search' => $q,
                 'counts' => $counts,
                 'interviewBoard' => $interviewBoard,
+                'pendingInterviewCount' => $pendingInterviewBoard['total'],
                 'syncStatus' => $syncStatus,
                 'interviewCallAll' => $interviewCallAll,
                 'interviewCallToday' => $interviewCallToday,

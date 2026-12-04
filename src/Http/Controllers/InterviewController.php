@@ -46,6 +46,9 @@ final class InterviewController
         if ($legacyTodayFilter && $scheduledDate === '') {
             $scheduledDate = \LeadOps\Core\Clock::istTodayDate();
         }
+        if ($stageFilter === 'Pending Scheduling') {
+            $scheduledDate = '';
+        }
         $calMonth = trim($req->query('cal_month'));
         if (!preg_match('/^\d{4}-\d{2}$/', $calMonth)) {
             $calMonth = substr($scheduledDate !== '' ? $scheduledDate : \LeadOps\Core\Clock::istTodayDate(), 0, 7);
@@ -54,6 +57,7 @@ final class InterviewController
 
         $counts = $this->c->interviewRepo->summaryCounts();
         $interviewBoard = $this->c->interviewRepo->filteredBoardCounts($stageFilter, $sourceFilter, $search, $scheduledDate);
+        $pendingInterviewBoard = $this->c->interviewRepo->filteredBoardCounts('Pending Scheduling', $sourceFilter, $search);
         $interviewCallFilters = ['lead_ids' => $interviewBoard['lead_ids']];
         $interviewCallAll = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters);
         $interviewCallToday = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters + ['date_preset' => 'today']);
@@ -75,6 +79,7 @@ final class InterviewController
             'search' => $search,
             'counts' => $counts,
             'interviewBoard' => $interviewBoard,
+            'pendingInterviewCount' => $pendingInterviewBoard['total'],
             'syncStatus' => $syncStatus,
             'interviewCallAll' => $interviewCallAll,
             'interviewCallToday' => $interviewCallToday,

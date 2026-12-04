@@ -96,7 +96,7 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
                 'Cancelled' => ['cnt' => (int) $counts['Cancelled'], 'dot' => 'dot-danger'],
             ];
             foreach ($pillDefs as $stName => $meta): ?>
-                <a href="<?= $e($filterUrl(['stage' => $stName])) ?>" class="la-pill <?= $stageFilter === $stName ? 'active' : '' ?>">
+                <a href="<?= $e($filterUrl(['stage' => $stName], $stName === 'Pending Scheduling' ? ['scheduled_date'] : [])) ?>" class="la-pill <?= $stageFilter === $stName ? 'active' : '' ?>">
                     <span class="dot <?= $meta['dot'] ?>"></span>
                     <span><?= $e($stName) ?></span>
                     <span class="la-pill-cnt"><?= $meta['cnt'] ?></span>
@@ -109,8 +109,8 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
         <div class="la-pill-group">
             <span class="text-muted">Scheduled date:</span>
             <a href="<?= $e($filterUrl([], ['scheduled_date'])) ?>" class="la-pill <?= $scheduledDate === '' ? 'active' : '' ?>">All dates</a>
-            <a href="<?= $e($filterUrl(['scheduled_date' => Clock::istTodayDate()])) ?>" class="la-pill <?= $scheduledDate === Clock::istTodayDate() ? 'active' : '' ?>">Today · <?= $e(Clock::istTodayDate()) ?></a>
-            <a href="<?= $e($filterUrl(['scheduled_date' => $yesterdayIst])) ?>" class="la-pill <?= $scheduledDate === $yesterdayIst ? 'active' : '' ?>">Yesterday · <?= $e($yesterdayIst) ?></a>
+            <a href="<?= $e($filterUrl(['scheduled_date' => Clock::istTodayDate()], $stageFilter === 'Pending Scheduling' ? ['stage'] : [])) ?>" class="la-pill <?= $scheduledDate === Clock::istTodayDate() ? 'active' : '' ?>">Interviews Today · <?= $e(Clock::istTodayDate()) ?></a>
+            <a href="<?= $e($filterUrl(['scheduled_date' => $yesterdayIst], $stageFilter === 'Pending Scheduling' ? ['stage'] : [])) ?>" class="la-pill <?= $scheduledDate === $yesterdayIst ? 'active' : '' ?>">Interviews Yesterday · <?= $e($yesterdayIst) ?></a>
         </div>
     </div>
 
@@ -120,7 +120,7 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
             <div class="la-search-input-wrap">
                 <input id="ivSearchQ" name="q" type="search" value="<?= $e($search) ?>" class="form-control" placeholder="Search candidate, phone, city, notes...">
             </div>
-            <input id="ivScheduledDate" name="scheduled_date" type="date" value="<?= $e($scheduledDate) ?>" class="form-control" aria-label="Scheduled date">
+            <input id="ivScheduledDate" name="scheduled_date" type="date" value="<?= $e($scheduledDate) ?>" class="form-control" aria-label="Interview scheduled date">
             <select id="ivSourceSel" name="source" class="form-control" aria-label="Source">
                 <option value="">All Sources</option>
                 <?php foreach ($sources as $src): ?>
@@ -139,8 +139,15 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
     </search>
 </section>
 
+<?php if ($scheduledDate !== '' && $interviewBoard['total'] === 0): ?>
+    <div class="hr-scope-bar" role="status">
+        <span>No interviews are scheduled for <?= $e($scheduledDate) ?>. <?= (int) ($pendingInterviewCount ?? 0) ?> candidate(s) still need an interview date.</span>
+        <a href="<?= $e($filterUrl(['stage' => 'Pending Scheduling'], ['scheduled_date'])) ?>">View candidates needing scheduling</a>
+    </div>
+<?php endif; ?>
+
 <?php $interviewMetrics = [
-    ['Total Interested Interview Candidates', (int) ($interviewBoard['interested'] ?? 0), 'Interested candidates in selected interviews', 'rose'],
+    ['Total Interested Interview Candidates', (int) ($interviewBoard['interested'] ?? 0), 'Interested in selected view · ' . (int) ($counts['Interested Candidates'] ?? 0) . ' across all dates', 'rose'],
     ['Call Received', (int) ($interviewCallAll['Call Received'] ?? 0), 'Received calls for selected candidates', 'cyan'],
     ['Today Call Not Received', max(0, (int) ($interviewCallToday['total'] ?? 0) - (int) ($interviewCallToday['Call Received'] ?? 0) - (int) ($interviewCallToday['Pending Call'] ?? 0)), 'Finished calls today not answered · IST', 'yellow'],
     [$scheduledDate !== '' ? 'Interviews on Selected Date' : 'Today Total Interview', (int) ($interviewBoard['scheduled'] ?? 0), ($scheduledDate !== '' ? $scheduledDate : Clock::istTodayDate()) . ' · scheduled interviews', 'indigo'],
@@ -179,7 +186,7 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
 <!-- Monthly Interview Schedule Calendar -->
 <?php
 $calBaseParams = $currentParams;
-if ($stageFilter === 'Today Total') { unset($calBaseParams['stage']); }
+if ($stageFilter === 'Today Total' || $stageFilter === 'Pending Scheduling') { unset($calBaseParams['stage']); }
 $calDateParam = 'scheduled_date';
 $selectedDate = $scheduledDate;
 $calTitle = 'Interview Schedule Calendar';
