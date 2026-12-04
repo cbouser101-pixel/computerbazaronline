@@ -20,8 +20,10 @@ if (!$isExternalEndpoint) {
     $container->auth->startSession($request, $root . '/storage/sessions');
 }
 
-// Self-bootstrap schema on a blank database & create initial admin/departments if missing
-if (!$container->db->hasTable('users')) {
+// Apply pending versioned migrations for tracked databases as well as blank installs.
+// A legacy database without a migration ledger is only bootstrapped when users is absent,
+// so old untracked schemas are not replayed blindly on a web request.
+if (!$container->db->hasTable('users') || $container->db->hasTable('schema_migrations')) {
     $container->db->migrate($root . '/database/migrations');
 }
 if ($container->auth->userCount() === 0) {

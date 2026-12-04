@@ -25,6 +25,10 @@ final class InterviewController
         $dept = $this->c->deptRepo->findByName('HR Interview');
         $deptId = $dept ? (int) $dept['id'] : 0;
         $stageFilter = $req->query('stage');
+        $legacyTodayFilter = $stageFilter === 'Today Total';
+        if ($legacyTodayFilter) {
+            $stageFilter = 'Scheduled';
+        }
         if ($stageFilter !== '' && !in_array($stageFilter, StageCatalog::INTERVIEW_STAGES, true)) {
             $stageFilter = '';
         }
@@ -35,6 +39,9 @@ final class InterviewController
         $scheduledDate = trim($req->query('scheduled_date', $req->query('date_from')));
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $scheduledDate)) {
             $scheduledDate = '';
+        }
+        if ($legacyTodayFilter && $scheduledDate === '') {
+            $scheduledDate = \LeadOps\Core\Clock::istTodayDate();
         }
         $calMonth = trim($req->query('cal_month'));
         if (!preg_match('/^\d{4}-\d{2}$/', $calMonth)) {

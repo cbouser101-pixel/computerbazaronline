@@ -78,12 +78,19 @@ final class DepartmentController
         // Unified HR Interview Workspace
         if ($deptName === 'HR Interview') {
             $ivStage = $req->query('stage');
+            $legacyTodayFilter = $ivStage === 'Today Total';
+            if ($legacyTodayFilter) {
+                $ivStage = 'Scheduled';
+            }
             if ($ivStage !== '' && !in_array($ivStage, StageCatalog::INTERVIEW_STAGES, true)) {
                 $ivStage = '';
             }
             $scheduledDate = trim($req->query('scheduled_date', $dateFrom));
             if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $scheduledDate)) {
                 $scheduledDate = '';
+            }
+            if ($legacyTodayFilter && $scheduledDate === '') {
+                $scheduledDate = Clock::istTodayDate();
             }
             $showInterviewCalendar = $showCalendar || $scheduledDate !== '';
             $counts = $this->c->interviewRepo->summaryCounts();
