@@ -236,6 +236,32 @@ $stageDotClass = static function (string $st): string {
 <?php endif; ?>
 
 <!-- Call outcome KPI strip -->
+<?php if ($isHrCalling): ?>
+<?php
+$boardAll = $hrCallingBoard['all'] ?? [];
+$boardToday = $hrCallingBoard['today'] ?? [];
+$boardLeads = $hrCallingBoard['leads'] ?? [];
+$boardMetrics = [
+    ['Today Total Data', (int) ($boardLeads['today_data'] ?? 0), 'New HR leads today · IST', 'blue'],
+    ['Today Total Call', (int) ($boardAll['total'] ?? 0) . ' / ' . (int) ($boardToday['total'] ?? 0), 'All / today · saved attempts', 'green'],
+    ['Call Received', (int) ($boardAll['Call Received'] ?? 0) . ' / ' . (int) ($boardToday['Call Received'] ?? 0), 'All / today · saved outcome', 'cyan'],
+    ['Today Call Not Received', (int) ($boardToday['Not Received'] ?? 0), 'Today · saved outcome', 'yellow'],
+    ['Interview Interested', (int) ($boardAll['Interview Interested'] ?? 0), 'All time · saved outcome', 'lime'],
+    ['Not Interested Call', (int) ($boardAll['Not Interested'] ?? 0), 'All time · saved outcome', 'indigo'],
+    ['Wrong Number', (int) ($boardAll['Wrong Number'] ?? 0), 'All time · saved outcome', 'red'],
+    ['Old Data Followup', (int) ($boardLeads['old_followup'] ?? 0), 'Older HR leads awaiting a call', 'magenta'],
+];
+?>
+<section class="hr-report-grid" aria-label="HR Calling report">
+    <?php foreach ($boardMetrics as [$label, $value, $description, $color]): ?>
+        <div class="hr-report-metric">
+            <div class="hr-report-label hr-report-<?= $color ?>"><?= $e($label) ?></div>
+            <div class="hr-report-value"><?= $e((string) $value) ?></div>
+            <div class="hr-report-note"><?= $e($description) ?></div>
+        </div>
+    <?php endforeach; ?>
+</section>
+<?php else: ?>
 <div class="la-kpi-strip <?= $isHrCalling ? 'hr-calling-kpis' : '' ?>">
     <a class="la-kpi kpi-top-blue <?= $stageFilter === '' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('')) ?>">
         <div class="la-kpi-lbl"><span class="dot dot-primary"></span> <?= $isHrCalling ? ($datePreset !== '' || $dateFrom !== '' || $dateTo !== '' ? 'CALLS IN VIEW' : 'TOTAL CALLS') : 'TOTAL LEADS' ?></div>
@@ -289,6 +315,7 @@ $stageDotClass = static function (string $st): string {
     </a>
     <?php endif; ?>
 </div>
+<?php endif; ?>
 
 <?php if ($showCalendar):
     $calBaseParams = $currentParams;

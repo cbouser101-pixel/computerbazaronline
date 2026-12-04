@@ -94,6 +94,8 @@ final class DepartmentController
             }
             $showInterviewCalendar = $showCalendar || $scheduledDate !== '';
             $counts = $this->c->interviewRepo->summaryCounts();
+            $interviewCallAll = $this->c->callRepo->outcomeSummary($deptId);
+            $interviewCallToday = $this->c->callRepo->outcomeSummary($deptId, '', ['date_preset' => 'today']);
             $interviews = $this->c->interviewRepo->listFiltered($ivStage, 200, $sourceFilter, $q, $scheduledDate);
             $campaigns = $this->c->campaignRepo->listAll($deptId, 'all', '');
             $calendarDays = $showInterviewCalendar ? $this->c->interviewRepo->dailyCountsForMonth($calMonth) : [];
@@ -111,6 +113,8 @@ final class DepartmentController
                 'showCalendar' => $showInterviewCalendar,
                 'search' => $q,
                 'counts' => $counts,
+                'interviewCallAll' => $interviewCallAll,
+                'interviewCallToday' => $interviewCallToday,
                 'activityVersion' => $this->c->interviewRepo->activityVersion(),
                 'interviews' => $interviews,
                 'recentCalls' => $recentCalls,
@@ -200,6 +204,7 @@ final class DepartmentController
             $callLogFilters['agent_id'] = $activeCallAgentId;
         }
         $allTimeCallsCount = null;
+        $hrCallingBoard = null;
         $latestCallStartedAt = null;
         if ($deptName === 'HR Calling') {
             $summaryFilters = $callLogFilters;
@@ -217,7 +222,20 @@ final class DepartmentController
             $stats['yesterday_calls'] = (int) $agentCallSummary['yesterday_calls'];
             $allTimeFilters = $summaryFilters;
             unset($allTimeFilters['date_preset'], $allTimeFilters['date_from'], $allTimeFilters['date_to']);
-            $allTimeCallsCount = $this->c->callRepo->countRecentWithLeads($callScopeDeptId, $allTimeFilters);
+            $allTimeSummary = $datePreset === '' && $dateFrom === '' && $dateTo === ''
+                ? $agentCallSummary
+                : $this->c->callRepo->outcomeSummary($callScopeDeptId, $activeCallAgentId, $allTimeFilters);
+            $todayFilters = $allTimeFilters;
+            $todayFilters['date_preset'] = 'today';
+            $todaySummary = $datePreset === 'today' && $dateFrom === '' && $dateTo === ''
+                ? $agentCallSummary
+                : $this->c->callRepo->outcomeSummary($callScopeDeptId, $activeCallAgentId, $todayFilters);
+            $allTimeCallsCount = (int) $allTimeSummary['total'];
+            $hrCallingBoard = [
+                'leads' => $this->c->leadRepo->hrCallingBoardCounts($sourceFilter, $q),
+                'all' => $allTimeSummary,
+                'today' => $todaySummary,
+            ];
             $latestCallStartedAt = $this->c->callRepo->latestStartedAt($callScopeDeptId, $activeCallAgentId);
         }
         $callPageSize = 50;
@@ -264,6 +282,7 @@ final class DepartmentController
             'totalCallsCount' => $totalCallsCount,
             'allAgentCallsCount' => $agentCallSummary !== null ? (int) $agentCallSummary['total'] : $totalCallsCount,
             'allTimeCallsCount' => $allTimeCallsCount ?? $totalCallsCount,
+            'hrCallingBoard' => $hrCallingBoard,
             'callPage' => $callPage,
             'callPageCount' => $callPageCount,
             'callPageSize' => $callPageSize,

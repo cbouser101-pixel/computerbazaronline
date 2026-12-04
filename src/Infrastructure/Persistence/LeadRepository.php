@@ -688,6 +688,32 @@ final class LeadRepository
         ];
     }
 
+    /** @return array{today_data:int,old_followup:int} */
+    public function hrCallingBoardCounts(string $source = '', string $search = ''): array
+    {
+        [$startUtc, $endUtc] = Clock::istDayRangeUtc();
+        $sql =
+            "SELECT SUM(CASE WHEN l.created_at BETWEEN ? AND ? THEN 1 ELSE 0 END) AS today_data,
+                    SUM(CASE WHEN d.name = 'HR Calling' AND l.created_at < ? AND l.do_not_call = 0
+                        AND l.call_status IN ('Pending Call', 'Not Received', 'Call Failed') THEN 1 ELSE 0 END) AS old_followup
+             FROM leads l INNER JOIN departments d ON d.id = l.department_id
+             WHERE d.name IN ('HR Calling', 'HR Interview') AND l.deleted_at IS NULL";
+        $params = [$startUtc, $endUtc, $startUtc];
+        if ($source !== '') {
+            $sql .= ' AND l.source = ?';
+            $params[] = $source;
+        }
+        if ($search !== '') {
+            $sql .= ' AND (l.name LIKE ? OR l.phone_e164 LIKE ? OR l.city LIKE ?)';
+            $term = '%' . $search . '%';
+            array_push($params, $term, $term, $term);
+        }
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        $row = $stmt->fetch() ?: [];
+        return ['today_data' => (int) ($row['today_data'] ?? 0), 'old_followup' => (int) ($row['old_followup'] ?? 0)];
+    }
+
     /**
      * @return array<string, int>
      */

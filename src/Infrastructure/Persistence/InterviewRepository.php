@@ -94,6 +94,7 @@ final class InterviewRepository
         $todayIst = Clock::istTodayDate();
         $stmt = $this->pdo->prepare(
             "SELECT COUNT(*) AS total_interview,
+                    SUM(CASE WHEN l.call_status = 'Interview Interested' THEN 1 ELSE 0 END) AS interested_candidates,
                     SUM(CASE WHEN i.stage = 'Pending Scheduling' THEN 1 ELSE 0 END) AS pending_scheduling,
                     SUM(CASE WHEN i.scheduled_date IS NOT NULL AND i.stage <> 'Cancelled' THEN 1 ELSE 0 END) AS scheduled,
                     SUM(CASE WHEN i.scheduled_date = ? AND i.stage <> 'Cancelled' THEN 1 ELSE 0 END) AS today_total,
@@ -109,6 +110,7 @@ final class InterviewRepository
 
         return [
             'Total Interview' => (int) ($row['total_interview'] ?? 0),
+            'Interested Candidates' => (int) ($row['interested_candidates'] ?? 0),
             'Pending Scheduling' => (int) ($row['pending_scheduling'] ?? 0),
             'Scheduled' => (int) ($row['scheduled'] ?? 0),
             'Today Total' => (int) ($row['today_total'] ?? 0),
