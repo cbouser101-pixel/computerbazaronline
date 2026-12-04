@@ -220,12 +220,12 @@ final class CampaignService
             return ['ok' => false, 'error' => 'Campaign not found.'];
         }
         $current = strtolower((string) $campaign['status']);
-        if ($current === CampaignState::ACTIVE) {
+        if (in_array($current, [CampaignState::ACTIVE, CampaignState::SCHEDULED], true)) {
             $next = CampaignState::PAUSED;
         } elseif ($current === CampaignState::PAUSED) {
             $next = CampaignState::ACTIVE;
         } else {
-            return ['ok' => false, 'error' => 'Only Active or Paused campaigns can be toggled.'];
+            return ['ok' => false, 'error' => 'Only Active, Scheduled, or Paused campaigns can be toggled.'];
         }
         $this->campaigns->updateStatusAndAgent($campaignId, $next, null, $campaign['scheduled_at'] ? (string) $campaign['scheduled_at'] : null);
         $this->audit->log($actorUserId, $actorName, 'campaign_' . $next, 'campaign', (string) $campaignId, [], $ip);

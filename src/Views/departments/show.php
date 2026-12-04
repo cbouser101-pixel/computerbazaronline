@@ -229,6 +229,8 @@ $stageDotClass = static function (string $st): string {
     </search>
 </section>
 
+<?php require __DIR__ . '/_campaign_banner.php'; ?>
+
 <?php if ($isHrCalling): ?>
     <div class="hr-scope-bar" role="status">
         <span><strong><?= $e($periodLabel) ?> (IST)</strong> · <?php if ($stageFilter !== ''): ?><?= (int) $totalCallsCount ?> matching <?= (int) $totalCallsCount === 1 ? 'call' : 'calls' ?> of <?= $allAgentCallsCount ?> · <?= $e($stageFilter) ?><?php else: ?><?= $allAgentCallsCount ?> <?= $allAgentCallsCount === 1 ? 'call' : 'calls' ?><?php endif; ?></span>
@@ -583,85 +585,7 @@ endif; ?>
     <?php endif; ?>
 </section>
 
-<!-- Campaigns stay available from a compact left drawer. -->
-<dialog id="deptCampaignDrawer" class="app-dialog campaign-drawer" closedby="any" aria-labelledby="deptCampaignDrawerTitle">
-    <div class="dialog-header">
-        <h2 id="deptCampaignDrawerTitle" class="dialog-title"><?= $e($deptName) ?> Campaigns</h2>
-        <button type="button" class="btn btn-secondary btn-sm" data-close-dialog>Close</button>
-    </div>
-    <div class="dialog-body">
-        <?php if ($canLaunch): ?>
-            <?php if ($showRecentCalls && !$isHrCalling): ?>
-                <a href="<?= $e($contactsUrl) ?>" class="btn btn-primary btn-sm">+ Select contacts to call</a>
-            <?php else: ?>
-                <button type="button" class="btn btn-primary btn-sm" data-trigger-call-batch>+ New Bulk Call Batch</button>
-            <?php endif; ?>
-        <?php endif; ?>
-    <div tabindex="0" role="region" aria-labelledby="deptCampsCaption" class="table-wrapper responsive-stack mt-12">
-        <table class="la-table">
-            <caption id="deptCampsCaption" class="visually-hidden"><?= $e($deptName) ?> campaigns</caption>
-            <thead>
-                <tr>
-                    <th>Campaign Name</th>
-                    <th>Status</th>
-                    <th>Contacts</th>
-                    <th>Progress</th>
-                    <th>Config</th>
-                    <th>Agent</th>
-                    <th>Controls</th>
-                </tr>
-            </thead>
-            <tbody>
-                <?php if ($campaigns === []): ?>
-                    <tr><td colspan="7">No campaigns in <?= $e($deptName) ?> yet. Filter leads above and click <strong>Call</strong> to start.</td></tr>
-                <?php else: ?>
-                    <?php foreach ($campaigns as $camp):
-                        $cid = (int) $camp['id'];
-                        $cst = (string) $camp['status'];
-                        $cBadge = match ($cst) {
-                            'active' => 'pill-dot-success',
-                            'paused' => 'pill-dot-warning',
-                            'completed' => 'pill-dot-info',
-                            default => 'pill-dot-muted',
-                        };
-                        ?>
-                        <tr>
-                            <td data-label="Name"><strong><?= $e((string) $camp['name']) ?></strong></td>
-                            <td data-label="Status"><span class="stage-pill <?= $cBadge ?>"><i class="dot"></i> <?= $e(ucfirst($cst)) ?></span></td>
-                            <td data-label="Contacts"><?= (int) $camp['total_contacts'] ?></td>
-                            <td data-label="Progress" class="mono"><?= (int) $camp['contacted_count'] ?> dialed · <?= (int) $camp['pending_count'] ?> pending · <?= (int) $camp['failed_count'] ?> failed</td>
-                            <td data-label="Config" class="mono"><?= (int) $camp['concurrency'] ?>x · <?= (int) $camp['retry_attempts'] ?> retries (<?= (int) $camp['retry_delay_hours'] ?>h)</td>
-                            <td data-label="Agent" class="mono"><?= $e((string) ($camp['vozon_agent_name'] ?: ($camp['vozon_agent_id'] ?: 'Default'))) ?></td>
-                            <td data-label="Controls">
-                                <div class="inline-form">
-                                    <?php if ($canLaunch && in_array($cst, ['active', 'paused'], true)): ?>
-                                        <form method="POST" action="/campaigns/toggle" class="inline-form">
-                                            <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
-                                            <input type="hidden" name="department" value="<?= $e($deptName) ?>">
-                                            <input type="hidden" name="campaign_id" value="<?= $cid ?>">
-                                            <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
-                                            <button type="submit" class="btn btn-secondary btn-sm"><?= $cst === 'active' ? 'Pause' : 'Resume' ?></button>
-                                        </form>
-                                    <?php endif; ?>
-                                    <?php if ($canManageCampaigns): ?>
-                                        <form method="POST" action="/campaigns/delete" class="inline-form" data-confirm="Delete campaign <?= $e((string) $camp['name']) ?>?">
-                                            <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
-                                            <input type="hidden" name="department" value="<?= $e($deptName) ?>">
-                                            <input type="hidden" name="campaign_id" value="<?= $cid ?>">
-                                            <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
-                                            <button type="submit" class="btn btn-danger btn-sm">Delete</button>
-                                        </form>
-                                    <?php endif; ?>
-                                </div>
-                            </td>
-                        </tr>
-                    <?php endforeach; ?>
-                <?php endif; ?>
-            </tbody>
-        </table>
-    </div>
-    </div>
-</dialog>
+<?php require __DIR__ . '/_campaign_drawer.php'; ?>
 
 <!-- Call Selected / Filtered Batch Dialog -->
 <dialog id="deptCallBatchDialog" class="app-dialog" closedby="any" aria-labelledby="deptCallBatchTitle">

@@ -26,6 +26,9 @@ $renderNav = static function () use ($e, $user, $departments, $activeNav): strin
     ?>
     <div class="menu-title">Executive</div>
     <a href="/" class="nav-item <?= $activeNav === 'index' ? 'active' : '' ?>">Performance Matrices</a>
+    <?php if (RbacPolicy::can($user, 'campaigns.view')): ?>
+        <a href="/campaigns" class="nav-item <?= $activeNav === 'campaigns' ? 'active' : '' ?>">Campaigns</a>
+    <?php endif; ?>
 
     <div class="menu-title">Departments</div>
     <?php foreach ($departments as $dept):

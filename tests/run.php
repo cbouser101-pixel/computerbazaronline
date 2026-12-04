@@ -1678,6 +1678,40 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $c->settingsRepo->set('vozon_api_key', 'db_fresh_key_123', true, $uid);
     $vc = new \LeadOps\Infrastructure\Vozon\VozonClient('https://api.vozon.ai/api/v1', 'stale_env_key', 10, $c->settingsRepo, $c->logger);
     $t->assertSame('db_fresh_key_123', $vc->resolveApiKey(), 'Settings DB Vozon key should override stale env key');
+
+    // 8. Campaign Pause/Resume controls work on HR Interview, HR Calling, Campaigns, and do not starve worker queue
+    $hrIvDept = $c->deptRepo->findByName('HR Interview');
+    $ivCamp = $c->campaignService->createCampaign([
+        'department_id' => (int) $hrIvDept['id'],
+        'name' => 'HR Interview Reminder Batch',
+        'target_audience' => 'Pending Interview Candidates',
+        'source_channel' => 'Job FB Data',
+        'daily_limit' => 50,
+        'concurrency' => 2,
+    ], [$hrFailedId], $uid, 'super', '127.0.0.1');
+    $t->assertTrue($ivCamp['ok'], 'HR Interview campaign creation must succeed');
+    $ivCid = (int) $ivCamp['campaign_id'];
+    $c->campaignService->launchCampaign($ivCid, 'agent_hr_live', null, $uid, 'super', '127.0.0.1');
+    $c->db->pdo()->exec("UPDATE outbound_call_jobs SET run_after = '2000-01-01 00:00:00' WHERE campaign_id = {$ivCid}");
+
+    $hrIvWithCamp = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview'], [], [], []));
+    $t->assertTrue(str_contains($hrIvWithCamp->body(), 'href="/campaigns"'), 'Sidebar must link to Campaigns');
+    $t->assertTrue(str_contains($hrIvWithCamp->body(), 'deptCampaignDrawer'), 'HR Interview must include Campaigns drawer');
+    $t->assertTrue(str_contains($hrIvWithCamp->body(), 'HR Interview Reminder Batch'), 'HR Interview must show active batch banner');
+    $t->assertTrue(str_contains($hrIvWithCamp->body(), 'Pause'), 'HR Interview must expose Pause button');
+
+    $pauseIvRes = $kernel->handle(new Request('POST', '/campaigns/toggle', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Interview',
+        'campaign_id' => (string) $ivCid,
+        'redirect_to' => '/department?name=HR+Interview',
+    ], [], []));
+    $t->assertSame(302, $pauseIvRes->status());
+    $t->assertSame('paused', $c->campaignRepo->findById($ivCid)['status']);
+    $t->assertSame([], $c->jobRepo->fetchDueCandidates(10, $ivCid), 'Paused campaign jobs must be excluded from due candidates');
+
+    $hrIvPaused = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview'], [], [], []));
+    $t->assertTrue(str_contains($hrIvPaused->body(), 'Resume'), 'Paused HR Interview campaign must show Resume button');
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

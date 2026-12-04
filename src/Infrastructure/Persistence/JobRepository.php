@@ -63,7 +63,7 @@ final class JobRepository
                 INNER JOIN `leads` l ON l.id = j.lead_id AND l.deleted_at IS NULL
                 INNER JOIN `departments` d ON d.id = j.department_id
                 LEFT JOIN `campaigns` c ON c.id = j.campaign_id
-                WHERE j.status = 'queued' AND j.run_after <= ? AND d.enabled = 1{$campaignFilter}
+                WHERE j.status = 'queued' AND j.run_after <= ? AND d.enabled = 1 AND (j.campaign_id IS NULL OR c.status = 'active'){$campaignFilter}
                 ORDER BY j.id ASC
                 LIMIT ?";
         $stmt = $this->pdo->prepare($sql);

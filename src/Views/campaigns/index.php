@@ -115,12 +115,13 @@ $bootPayload = Sanitizer::jsonForScript([
                     <?php if ($st === CampaignState::DRAFT && $canLaunch): ?>
                         <button type="button" class="btn btn-primary btn-sm" data-launch-campaign="<?= $e($campJson) ?>">Launch</button>
                         <button type="button" class="btn btn-secondary btn-sm" data-schedule-campaign data-camp-id="<?= $cid ?>" data-camp-name="<?= $e((string) $camp['name']) ?>" data-camp-agent="<?= $e((string) ($camp['vozon_agent_id'] ?? '')) ?>" data-camp-department="<?= $e((string) $camp['department_name']) ?>">Schedule</button>
-                    <?php elseif (in_array($st, [CampaignState::ACTIVE, CampaignState::PAUSED], true) && $canManage): ?>
+                    <?php elseif (in_array($st, [CampaignState::ACTIVE, CampaignState::PAUSED, CampaignState::SCHEDULED], true) && $canManage): ?>
                         <form method="POST" action="/campaigns/toggle" class="inline-form">
                             <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
                             <input type="hidden" name="campaign_id" value="<?= $cid ?>">
                             <input type="hidden" name="department" value="<?= $e((string) ($selectedDept['name'] ?? '')) ?>">
-                            <button type="submit" class="btn btn-warning btn-sm"><?= $st === 'active' ? 'Pause' : 'Resume' ?></button>
+                            <input type="hidden" name="redirect_to" value="/campaigns?status=<?= $e($statusFilter) . $e($deptQuery) ?>">
+                            <button type="submit" class="btn btn-warning btn-sm"><?= $st === 'paused' ? 'Resume' : 'Pause' ?></button>
                         </form>
                     <?php endif; ?>
                     <?php if ($canManage): ?>

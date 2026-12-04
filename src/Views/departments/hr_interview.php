@@ -13,6 +13,9 @@ $csrf = CsrfGuard::token();
 $canEdit = RbacPolicy::can($user, 'interviews.edit');
 $canCall = RbacPolicy::can($user, 'leads.call');
 $canLaunch = RbacPolicy::can($user, 'campaigns.launch');
+$canManageCampaigns = RbacPolicy::can($user, 'campaigns.manage');
+$deptName = (string) ($dept['name'] ?? 'HR Interview');
+$campaigns = $campaigns ?? [];
 
 $stageFilter = (string) ($stageFilter ?? '');
 $sourceFilter = (string) ($sourceFilter ?? '');
@@ -69,6 +72,7 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
     <div class="header-actions">
         <a href="/department?name=HR+Calling" class="btn btn-secondary">← HR Calling</a>
         <a href="/" class="btn btn-secondary">Performance Matrices</a>
+        <button type="button" class="btn btn-secondary" data-open-dialog="deptCampaignDrawer">Campaigns (<?= count($campaigns) ?>)</button>
         <?php if ($canLaunch): ?>
             <button type="button" id="btnOpenCallBatch" class="btn la-btn-call" data-default-count="<?= $callableCount ?>">
                 <span class="dot dot-warning"></span>
@@ -81,6 +85,8 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
 <?php if (!empty($syncStatus['error'])): ?>
     <p class="hr-sync-warning" role="status">Call sync unavailable; interview counts show saved records.</p>
 <?php endif; ?>
+
+<?php require __DIR__ . '/_campaign_banner.php'; ?>
 
 <!-- Compact Toolbar Card: Stage Pills, Date Shortcuts & Search -->
 <section class="la-toolbar-card">
@@ -489,6 +495,8 @@ $interviewMetrics = [
         </div>
     </form>
 </dialog>
+
+<?php require __DIR__ . '/_campaign_drawer.php'; ?>
 
 <?php require __DIR__ . '/_transcript_modal.php'; ?>
 
