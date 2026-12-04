@@ -129,6 +129,69 @@ final class InterviewRepository
         ];
     }
 
+    /** @param list<int>|null $leadIds
+     *  @return array{total:int,interested:int,scheduled:int,confirmed:int,cancelled:int,old_pending:int,next_followup:int,old_interested_followup:int,upcoming_interested:int,lead_ids:list<int>}
+     */
+    public function filteredBoardCounts(string $stage = '', string $source = '', string $search = '', string $date = '', ?array $leadIds = null): array
+    {
+        $empty = ['total' => 0, 'interested' => 0, 'scheduled' => 0, 'confirmed' => 0, 'cancelled' => 0, 'old_pending' => 0, 'next_followup' => 0, 'old_interested_followup' => 0, 'upcoming_interested' => 0, 'lead_ids' => []];
+        $where = ['l.deleted_at IS NULL'];
+        $params = [];
+        if ($leadIds !== null) {
+            $ids = array_values(array_unique(array_filter(array_map('intval', $leadIds), static fn (int $id): bool => $id > 0)));
+            if ($ids === []) {
+                return $empty;
+            }
+            $where[] = 'i.lead_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')';
+            array_push($params, ...$ids);
+        }
+        if ($stage === 'Scheduled') {
+            $where[] = "i.scheduled_date IS NOT NULL AND i.stage <> 'Cancelled'";
+        } elseif ($stage === 'Today Final Confirmed') {
+            $where[] = 'i.stage = ?';
+            $params[] = $stage;
+            if ($date === '') {
+                $where[] = 'i.scheduled_date = ?';
+                $params[] = Clock::istTodayDate();
+            }
+        } elseif ($stage !== '' && in_array($stage, StageCatalog::INTERVIEW_STAGES, true)) {
+            $where[] = 'i.stage = ?';
+            $params[] = $stage;
+        }
+        if ($source !== '') {
+            $where[] = 'l.source = ?';
+            $params[] = \LeadOps\Domain\Lead\SourceCatalog::normalize($source);
+        }
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
+            $where[] = 'i.scheduled_date = ?';
+            $params[] = $date;
+        }
+        if ($search !== '') {
+            $term = '%' . trim($search) . '%';
+            $where[] = '(l.name LIKE ? OR l.phone_e164 LIKE ? OR l.city LIKE ? OR i.interview_notes LIKE ?)';
+            array_push($params, $term, $term, $term, $term);
+        }
+        $stmt = $this->pdo->prepare('SELECT i.lead_id, i.stage, i.scheduled_date, l.call_status, l.created_at FROM interviews i INNER JOIN leads l ON l.id = i.lead_id WHERE ' . implode(' AND ', $where));
+        $stmt->execute($params);
+        $today = Clock::istTodayDate();
+        [$todayStartUtc] = Clock::istDayRangeUtc();
+        $activeDate = $date !== '' ? $date : $today;
+        $result = $empty;
+        foreach ($stmt->fetchAll() as $row) {
+            $result['total']++;
+            $result['lead_ids'][] = (int) $row['lead_id'];
+            $result['interested'] += $row['call_status'] === 'Interview Interested' ? 1 : 0;
+            $result['scheduled'] += $row['scheduled_date'] === $activeDate && $row['stage'] !== 'Cancelled' ? 1 : 0;
+            $result['confirmed'] += $row['stage'] === 'Today Final Confirmed' && $row['scheduled_date'] === $activeDate ? 1 : 0;
+            $result['cancelled'] += $row['stage'] === 'Cancelled' ? 1 : 0;
+            $result['old_pending'] += $row['stage'] === 'Old Pending' ? 1 : 0;
+            $result['next_followup'] += $row['stage'] === 'Next Followup' ? 1 : 0;
+            $result['upcoming_interested'] += $row['call_status'] === 'Interview Interested' && $row['scheduled_date'] !== null && $row['scheduled_date'] >= $today && $row['stage'] !== 'Cancelled' ? 1 : 0;
+            $result['old_interested_followup'] += $row['call_status'] === 'Interview Interested' && $row['created_at'] < $todayStartUtc && ($row['scheduled_date'] === null || $row['scheduled_date'] < $today) && !in_array($row['stage'], ['Cancelled', 'Today Final Confirmed'], true) ? 1 : 0;
+        }
+        return $result;
+    }
+
     /**
      * Counts actual provider call attempts and candidate records. A connected call is
      * not an interview confirmation; that requires an explicit interview stage.

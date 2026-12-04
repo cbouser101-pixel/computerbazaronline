@@ -53,8 +53,10 @@ final class InterviewController
         $search = $req->query('q');
 
         $counts = $this->c->interviewRepo->summaryCounts();
-        $interviewCallAll = $this->c->callRepo->outcomeSummary($deptId);
-        $interviewCallToday = $this->c->callRepo->outcomeSummary($deptId, '', ['date_preset' => 'today']);
+        $interviewBoard = $this->c->interviewRepo->filteredBoardCounts($stageFilter, $sourceFilter, $search, $scheduledDate);
+        $interviewCallFilters = ['lead_ids' => $interviewBoard['lead_ids']];
+        $interviewCallAll = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters);
+        $interviewCallToday = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters + ['date_preset' => 'today']);
         $rows = $this->c->interviewRepo->listFiltered($stageFilter, 200, $sourceFilter, $search, $scheduledDate);
         $campaigns = $deptId > 0 ? $this->c->campaignRepo->listAll($deptId, 'all', '') : [];
         $calendarDays = $this->c->interviewRepo->dailyCountsForMonth($calMonth);
@@ -72,6 +74,7 @@ final class InterviewController
             'showCalendar' => true,
             'search' => $search,
             'counts' => $counts,
+            'interviewBoard' => $interviewBoard,
             'syncStatus' => $syncStatus,
             'interviewCallAll' => $interviewCallAll,
             'interviewCallToday' => $interviewCallToday,

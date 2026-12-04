@@ -140,14 +140,14 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
 </section>
 
 <?php $interviewMetrics = [
-    ['Total Interested Interview Candidates', (int) ($counts['Interested Candidates'] ?? 0), 'Saved interested outcomes in interview pipeline', 'rose'],
-    ['Call Received', (int) ($interviewCallAll['Call Received'] ?? 0), 'HR Interview calls · all time', 'cyan'],
-    ['Today Call Not Received', (int) ($interviewCallToday['Not Received'] ?? 0), 'HR Interview calls · today IST', 'yellow'],
-    ['Today Total Interview', (int) $counts['Today Total'], 'Interviews scheduled today · IST', 'indigo'],
-    ['Today Final Confirmation Interview', (int) $counts['Today Final Confirmed'], 'Confirmed interviews today · IST', 'amber'],
-    ['Cancel Interview', (int) $counts['Cancelled'], 'Cancelled interview records', 'pink'],
-    ['Old Pending Interview', (int) $counts['Old Pending'], 'Saved old pending stage', 'yellow'],
-    ['Next Followup Interview', (int) $counts['Next Followup'], 'Saved follow-up stage', 'cyan'],
+    ['Total Interested Interview Candidates', (int) ($interviewBoard['interested'] ?? 0), 'Interested candidates in selected interviews', 'rose'],
+    ['Call Received', (int) ($interviewCallAll['Call Received'] ?? 0), 'Received calls for selected candidates', 'cyan'],
+    ['Today Call Not Received', max(0, (int) ($interviewCallToday['total'] ?? 0) - (int) ($interviewCallToday['Call Received'] ?? 0) - (int) ($interviewCallToday['Pending Call'] ?? 0)), 'Finished calls today not answered · IST', 'yellow'],
+    [$scheduledDate !== '' ? 'Interviews on Selected Date' : 'Today Total Interview', (int) ($interviewBoard['scheduled'] ?? 0), ($scheduledDate !== '' ? $scheduledDate : Clock::istTodayDate()) . ' · scheduled interviews', 'indigo'],
+    [$scheduledDate !== '' ? 'Confirmed on Selected Date' : 'Today Final Confirmation Interview', (int) ($interviewBoard['confirmed'] ?? 0), 'Confirmed interviews in selected view', 'amber'],
+    ['Cancel Interview', (int) ($interviewBoard['cancelled'] ?? 0), 'Cancelled interviews in selected view', 'pink'],
+    ['Old Pending Interview', (int) ($interviewBoard['old_pending'] ?? 0), 'Old pending in selected view', 'yellow'],
+    ['Next Followup Interview', (int) ($interviewBoard['next_followup'] ?? 0), 'Follow-ups in selected view', 'cyan'],
 ]; ?>
 <section class="hr-report-grid" aria-label="HR Interview report">
     <?php foreach ($interviewMetrics as [$label, $value, $description, $color]): ?>

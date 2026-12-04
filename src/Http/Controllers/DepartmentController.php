@@ -98,8 +98,10 @@ final class DepartmentController
             }
             $showInterviewCalendar = $showCalendar || $scheduledDate !== '';
             $counts = $this->c->interviewRepo->summaryCounts();
-            $interviewCallAll = $this->c->callRepo->outcomeSummary($deptId);
-            $interviewCallToday = $this->c->callRepo->outcomeSummary($deptId, '', ['date_preset' => 'today']);
+            $interviewBoard = $this->c->interviewRepo->filteredBoardCounts($ivStage, $sourceFilter, $q, $scheduledDate);
+            $interviewCallFilters = ['lead_ids' => $interviewBoard['lead_ids']];
+            $interviewCallAll = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters);
+            $interviewCallToday = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters + ['date_preset' => 'today']);
             $interviews = $this->c->interviewRepo->listFiltered($ivStage, 200, $sourceFilter, $q, $scheduledDate);
             $campaigns = $this->c->campaignRepo->listAll($deptId, 'all', '');
             $calendarDays = $showInterviewCalendar ? $this->c->interviewRepo->dailyCountsForMonth($calMonth) : [];
@@ -117,6 +119,7 @@ final class DepartmentController
                 'showCalendar' => $showInterviewCalendar,
                 'search' => $q,
                 'counts' => $counts,
+                'interviewBoard' => $interviewBoard,
                 'syncStatus' => $syncStatus,
                 'interviewCallAll' => $interviewCallAll,
                 'interviewCallToday' => $interviewCallToday,
@@ -230,22 +233,24 @@ final class DepartmentController
             $allTimeSummary = $datePreset === '' && $dateFrom === '' && $dateTo === ''
                 ? $agentCallSummary
                 : $this->c->callRepo->outcomeSummary($callScopeDeptId, $activeCallAgentId, $allTimeFilters);
-            $todayFilters = $allTimeFilters;
-            $todayFilters['date_preset'] = 'today';
-            $todaySummary = $datePreset === 'today' && $dateFrom === '' && $dateTo === ''
-                ? $agentCallSummary
-                : $this->c->callRepo->outcomeSummary($callScopeDeptId, $activeCallAgentId, $todayFilters);
             $allTimeCallsCount = (int) $allTimeSummary['total'];
+            $boardSummary = $this->c->callRepo->scopedOutcomeSummary($callScopeDeptId, $callLogFilters);
+            $boardTodayFilters = $callLogFilters;
+            unset($boardTodayFilters['date_from'], $boardTodayFilters['date_to']);
+            $boardTodayFilters['date_preset'] = 'today';
+            $boardCallRows = $boardSummary['total'] > 0
+                ? $this->c->callRepo->recentWithLeads($callScopeDeptId, (int) $boardSummary['total'], $callLogFilters)
+                : [];
+            $boardLeadIds = array_values(array_unique(array_filter(array_map(
+                static fn (array $call): int => (int) ($call['lead_id'] ?? 0),
+                $boardCallRows
+            ))));
             $hrCallingBoard = [
                 'leads' => $this->c->leadRepo->hrCallingBoardCounts($sourceFilter, $q),
-                'all' => $allTimeSummary,
-                'today' => $todaySummary,
-                'interviews' => $this->c->interviewRepo->summaryCounts(),
-                'interested_people' => $this->c->callRepo->countRecentWithLeads(
-                    $callScopeDeptId,
-                    array_merge($allTimeFilters, ['outcome_stage' => 'Interview Interested']),
-                    true
-                ),
+                'leads_in_calls' => $this->c->callRepo->countRecentWithLeads($callScopeDeptId, $callLogFilters, true),
+                'scope' => $boardSummary,
+                'today' => $this->c->callRepo->scopedOutcomeSummary($callScopeDeptId, $boardTodayFilters),
+                'interviews' => $this->c->interviewRepo->filteredBoardCounts('', '', '', '', $boardLeadIds),
             ];
             $latestCallStartedAt = $this->c->callRepo->latestStartedAt($callScopeDeptId, $activeCallAgentId);
         }

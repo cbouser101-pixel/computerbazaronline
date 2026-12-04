@@ -229,6 +229,10 @@ final class CallRepository
         if ($outcomeStage !== '') {
             $clauses[] = self::outcomeStageCondition($outcomeStage);
         }
+        $extraOutcome = trim((string) ($filters['outcome_stage_extra'] ?? ''));
+        if ($extraOutcome !== '') {
+            $clauses[] = self::outcomeStageCondition($extraOutcome);
+        }
         $q = trim((string) ($filters['q'] ?? ($filters['search'] ?? '')));
         if ($q !== '') {
             $term = '%' . $q . '%';
@@ -307,6 +311,14 @@ final class CallRepository
     {
         $clauses = ['c.deleted_at IS NULL'];
         $params = [];
+        if (array_key_exists('lead_ids', $filters)) {
+            $ids = array_values(array_unique(array_filter(array_map('intval', (array) $filters['lead_ids']), static fn (int $id): bool => $id > 0)));
+            if ($ids === []) {
+                return 0;
+            }
+            $clauses[] = 'c.lead_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')';
+            array_push($params, ...$ids);
+        }
         if ($departmentId !== null && $departmentId > 0) {
             $clauses[] = 'c.department_id = ?';
             $params[] = $departmentId;
@@ -329,6 +341,10 @@ final class CallRepository
         $outcomeStage = trim((string) ($filters['outcome_stage'] ?? ''));
         if ($outcomeStage !== '') {
             $clauses[] = self::outcomeStageCondition($outcomeStage);
+        }
+        $extraOutcome = trim((string) ($filters['outcome_stage_extra'] ?? ''));
+        if ($extraOutcome !== '') {
+            $clauses[] = self::outcomeStageCondition($extraOutcome);
         }
         $q = trim((string) ($filters['q'] ?? ($filters['search'] ?? '')));
         if ($q !== '') {
@@ -397,6 +413,21 @@ final class CallRepository
         $summary['today_calls'] = $this->countRecentWithLeads($departmentId, $filters);
         $filters['date_preset'] = 'yesterday';
         $summary['yesterday_calls'] = $this->countRecentWithLeads($departmentId, $filters);
+        return $summary;
+    }
+
+    /** Counts the exact selected call scope, including the selected outcome. */
+    public function scopedOutcomeSummary(?int $departmentId, array $filters): array
+    {
+        $summary = ['total' => $this->countRecentWithLeads($departmentId, $filters)];
+        foreach (['Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Interview Interested', 'Not Interested', 'Wrong Number'] as $stage) {
+            $scoped = $filters;
+            $scoped['outcome_stage_extra'] = $stage;
+            $summary[$stage] = $this->countRecentWithLeads($departmentId, $scoped);
+        }
+        $interested = $filters;
+        $interested['outcome_stage_extra'] = 'Interview Interested';
+        $summary['interested_people'] = $this->countRecentWithLeads($departmentId, $interested, true);
         return $summary;
     }
 

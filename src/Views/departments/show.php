@@ -239,22 +239,24 @@ $stageDotClass = static function (string $st): string {
 <!-- Call outcome KPI strip -->
 <?php if ($isHrCalling): ?>
 <?php
-$boardAll = $hrCallingBoard['all'] ?? [];
+$boardScope = $hrCallingBoard['scope'] ?? [];
 $boardToday = $hrCallingBoard['today'] ?? [];
 $boardLeads = $hrCallingBoard['leads'] ?? [];
 $boardInterviews = $hrCallingBoard['interviews'] ?? [];
-$todayCalls = (int) ($boardToday['total'] ?? 0);
-$todayAnswered = (int) ($boardToday['Call Received'] ?? 0);
-$todayUnanswered = max(0, $todayCalls - $todayAnswered - (int) ($boardToday['Pending Call'] ?? 0));
+$hasDateScope = $datePreset !== '' || $dateFrom !== '' || $dateTo !== '';
+$periodCalls = (int) ($boardScope['total'] ?? 0);
+$periodAnswered = (int) ($boardScope['Call Received'] ?? 0);
+$periodUnanswered = max(0, $periodCalls - $periodAnswered - (int) ($boardScope['Pending Call'] ?? 0));
+$boardPeriodLabel = $hasDateScope ? $periodLabel : 'Today';
 $boardMetrics = [
-    ['Total HR Data', (int) ($boardLeads['total_data'] ?? 0), 'Live HR leads · ' . (int) ($boardLeads['today_data'] ?? 0) . ' newly added today', 'blue'],
-    ['Today Total Call', $todayCalls, 'Calls started today · IST', 'green'],
-    ['Call Received', ['left_label' => 'Calls made', 'left' => (int) ($boardAll['total'] ?? 0), 'right_label' => 'Picked up', 'right' => (int) ($boardAll['Call Received'] ?? 0)], 'Saved call attempts · all time', 'cyan'],
-    ['Today Call Not Received', ['left_label' => 'Today calls', 'left' => $todayCalls, 'right_label' => 'Not picked up', 'right' => $todayUnanswered], 'Finished calls not answered · IST', 'yellow'],
-    ['Interview Interested', (int) ($hrCallingBoard['interested_people'] ?? 0), (int) ($boardAll['Interview Interested'] ?? 0) . ' interested call results · ' . (int) ($boardInterviews['Upcoming Interested'] ?? 0) . ' upcoming interviews dated', 'lime'],
-    ['Not Interested Call', (int) ($boardAll['Not Interested'] ?? 0), 'Saved calls marked not interested', 'indigo'],
-    ['Wrong Number', (int) ($boardAll['Wrong Number'] ?? 0), 'Saved calls marked wrong number', 'red'],
-    ['Old Data Followup', (int) ($boardInterviews['Old Interested Followup'] ?? 0), 'Older interested candidates awaiting an interview', 'magenta'],
+    ['Total HR Data', $hasDateScope || $stageFilter !== '' ? (int) ($hrCallingBoard['leads_in_calls'] ?? 0) : (int) ($boardLeads['total_data'] ?? 0), $hasDateScope || $stageFilter !== '' ? 'Unique contacts in selected calls' : 'Live HR leads · ' . (int) ($boardLeads['today_data'] ?? 0) . ' newly added today', 'blue'],
+    [$hasDateScope ? 'Total Calls in View' : 'Today Total Call', $hasDateScope ? $periodCalls : (int) ($boardToday['total'] ?? 0), $hasDateScope ? $boardPeriodLabel . ' · saved attempts' : 'Calls started today · IST', 'green'],
+    ['Call Received', ['left_label' => 'Calls made', 'left' => $periodCalls, 'right_label' => 'Picked up', 'right' => $periodAnswered], $periodLabel . ' · saved call attempts', 'cyan'],
+    [$hasDateScope ? 'Calls Not Received in View' : 'Today Call Not Received', ['left_label' => 'Calls', 'left' => $hasDateScope ? $periodCalls : (int) ($boardToday['total'] ?? 0), 'right_label' => 'Not picked up', 'right' => $hasDateScope ? $periodUnanswered : max(0, (int) ($boardToday['total'] ?? 0) - (int) ($boardToday['Call Received'] ?? 0) - (int) ($boardToday['Pending Call'] ?? 0))], $boardPeriodLabel . ' · finished calls not answered', 'yellow'],
+    ['Interview Interested', (int) ($boardScope['interested_people'] ?? 0), (int) ($boardScope['Interview Interested'] ?? 0) . ' interested call results · ' . (int) ($boardInterviews['upcoming_interested'] ?? 0) . ' upcoming interviews dated', 'lime'],
+    ['Not Interested Call', (int) ($boardScope['Not Interested'] ?? 0), $periodLabel . ' · saved not interested outcomes', 'indigo'],
+    ['Wrong Number', (int) ($boardScope['Wrong Number'] ?? 0), $periodLabel . ' · saved wrong number outcomes', 'red'],
+    ['Old Data Followup', (int) ($boardInterviews['old_interested_followup'] ?? 0), 'Older interested candidates in selected calls', 'magenta'],
 ];
 ?>
 <section class="hr-report-grid" aria-label="HR Calling report">
