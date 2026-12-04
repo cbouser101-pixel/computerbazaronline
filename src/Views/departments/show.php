@@ -64,6 +64,18 @@ $dateFilterUrl = static function (string $preset) use ($currentParams, $deptName
     }
     return '/department?' . http_build_query($params);
 };
+$reportCallUrl = static function (string $stage, string $preset) use ($currentParams, $deptName): string {
+    $params = $currentParams;
+    $params['name'] = $deptName;
+    unset($params['stage'], $params['date_from'], $params['date_to'], $params['date_preset'], $params['call_page']);
+    if ($stage !== '') {
+        $params['stage'] = $stage;
+    }
+    if ($preset !== '') {
+        $params['date_preset'] = $preset;
+    }
+    return '/department?' . http_build_query($params);
+};
 $contactsUrl = '/department?' . http_build_query(array_merge($currentParams, ['view' => 'contacts']));
 $recentUrl = '/department?' . http_build_query(array_merge($currentParams, ['view' => 'calls']));
 $calToggleUrl = '/department?' . http_build_query(array_merge($currentParams, ['cal' => $showCalendar ? '0' : '1', 'cal_month' => $calMonth]));
@@ -244,8 +256,8 @@ $boardToday = $hrCallingBoard['today'] ?? [];
 $boardLeads = $hrCallingBoard['leads'] ?? [];
 $boardMetrics = [
     ['Today Total Data', (int) ($boardLeads['today_data'] ?? 0), 'New HR leads today · IST', 'blue'],
-    ['Today Total Call', (int) ($boardAll['total'] ?? 0) . ' / ' . (int) ($boardToday['total'] ?? 0), 'All / today · saved attempts', 'green'],
-    ['Call Received', (int) ($boardAll['Call Received'] ?? 0) . ' / ' . (int) ($boardToday['Call Received'] ?? 0), 'All / today · saved outcome', 'cyan'],
+    ['Today Total Call', ['total' => (int) ($boardAll['total'] ?? 0), 'today' => (int) ($boardToday['total'] ?? 0), 'stage' => ''], 'Saved call attempts', 'green'],
+    ['Call Received', ['total' => (int) ($boardAll['Call Received'] ?? 0), 'today' => (int) ($boardToday['Call Received'] ?? 0), 'stage' => 'Call Received'], 'Saved received calls', 'cyan'],
     ['Today Call Not Received', (int) ($boardToday['Not Received'] ?? 0), 'Today · saved outcome', 'yellow'],
     ['Interview Interested', (int) ($boardAll['Interview Interested'] ?? 0), 'All time · saved outcome', 'lime'],
     ['Not Interested Call', (int) ($boardAll['Not Interested'] ?? 0), 'All time · saved outcome', 'indigo'],
@@ -257,7 +269,19 @@ $boardMetrics = [
     <?php foreach ($boardMetrics as [$label, $value, $description, $color]): ?>
         <div class="hr-report-metric">
             <div class="hr-report-label hr-report-<?= $color ?>"><?= $e($label) ?></div>
-            <div class="hr-report-value"><?= $e((string) $value) ?></div>
+            <?php if (is_array($value)): ?>
+                <div class="hr-report-split">
+                    <a href="<?= $e($reportCallUrl($value['stage'], '')) ?>" aria-label="View all <?= $e($label) ?> records">
+                        <span>Total</span><strong><?= $value['total'] ?></strong>
+                    </a>
+                    <span class="hr-report-slash" aria-hidden="true">/</span>
+                    <a href="<?= $e($reportCallUrl($value['stage'], 'today')) ?>" aria-label="View today's <?= $e($label) ?> records">
+                        <span>Today</span><strong><?= $value['today'] ?></strong>
+                    </a>
+                </div>
+            <?php else: ?>
+                <div class="hr-report-value"><?= $e((string) $value) ?></div>
+            <?php endif; ?>
             <div class="hr-report-note"><?= $e($description) ?></div>
         </div>
     <?php endforeach; ?>
