@@ -12,7 +12,7 @@ use PDO;
 
 final class AnalyticsService
 {
-    private const REPORTABLE_LEAD = "l.deleted_at IS NULL AND LOWER(TRIM(l.name)) <> 'name unavailable' AND LOWER(TRIM(l.source)) <> 'ai_voice_platform'";
+    private const REPORTABLE_LEAD = "l.deleted_at IS NULL AND LOWER(TRIM(l.name)) <> 'name unavailable'";
     private PDO $pdo;
     private InterviewRepository $interviews;
 
@@ -97,7 +97,7 @@ final class AnalyticsService
                     SUM(CASE WHEN $wrongNumberCondition THEN 1 ELSE 0 END) AS wrong_number_calls,
                     SUM(CASE WHEN c.recording_url IS NOT NULL AND c.recording_url <> '' THEN 1 ELSE 0 END) AS recorded,
                     SUM(c.duration_sec) AS duration
-                    FROM `calls` c LEFT JOIN `leads` l ON l.id = c.lead_id AND LOWER(TRIM(l.name)) <> 'name unavailable' AND LOWER(TRIM(l.source)) <> 'ai_voice_platform' AND l.deleted_at IS NULL
+                    FROM `calls` c LEFT JOIN `leads` l ON l.id = c.lead_id AND LOWER(TRIM(l.name)) <> 'name unavailable' AND l.deleted_at IS NULL
                     AND SUBSTR(l.phone_e164, -10) = SUBSTR($contactNumber, -10)
                     WHERE c.deleted_at IS NULL
                       AND c.department_id IN (SELECT id FROM `departments` WHERE name = 'HR Calling') $callTime
@@ -271,7 +271,7 @@ final class AnalyticsService
                     SUM(CASE WHEN l.created_at BETWEEN ? AND ? THEN 1 ELSE 0 END) AS added_today
              FROM `departments` d
              LEFT JOIN `leads` l ON l.department_id = d.id AND LOWER(TRIM(l.name)) <> 'name unavailable'
-                  AND LOWER(TRIM(l.source)) <> 'ai_voice_platform' AND l.deleted_at IS NULL
+                  AND l.deleted_at IS NULL
              WHERE d.enabled = 1 AND d.name IN ('HR Calling', 'HR Interview')
              GROUP BY d.id, d.name, d.group_key
              ORDER BY d.id ASC"
