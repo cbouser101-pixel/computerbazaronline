@@ -75,6 +75,10 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
     </div>
 </div>
 
+<?php if (!empty($syncStatus['error'])): ?>
+    <p class="hr-sync-warning" role="status">Call sync unavailable; interview counts show saved records.</p>
+<?php endif; ?>
+
 <!-- Toolbar Card with colored-dot Stage Pills & Date Filter -->
 <section class="la-toolbar-card">
     <div class="la-toolbar-row">

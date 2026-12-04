@@ -45,6 +45,10 @@ final class DepartmentController
 
         $deptId = (int) $dept['id'];
         $deptName = (string) $dept['name'];
+        $syncStatus = null;
+        if (PHP_SAPI !== 'cli' && in_array($deptName, ['HR Calling', 'HR Interview'], true)) {
+            $syncStatus = $this->c->syncService->syncIfDue(60, $this->c->rootPath . '/storage/vozon_sync.stamp');
+        }
         $sourceFilter = trim($req->query('source'));
         if ($sourceFilter !== '') {
             $sourceFilter = SourceCatalog::normalize($sourceFilter);
@@ -113,6 +117,7 @@ final class DepartmentController
                 'showCalendar' => $showInterviewCalendar,
                 'search' => $q,
                 'counts' => $counts,
+                'syncStatus' => $syncStatus,
                 'interviewCallAll' => $interviewCallAll,
                 'interviewCallToday' => $interviewCallToday,
                 'activityVersion' => $this->c->interviewRepo->activityVersion(),
@@ -283,6 +288,7 @@ final class DepartmentController
             'allAgentCallsCount' => $agentCallSummary !== null ? (int) $agentCallSummary['total'] : $totalCallsCount,
             'allTimeCallsCount' => $allTimeCallsCount ?? $totalCallsCount,
             'hrCallingBoard' => $hrCallingBoard,
+            'syncStatus' => $syncStatus,
             'callPage' => $callPage,
             'callPageCount' => $callPageCount,
             'callPageSize' => $callPageSize,

@@ -22,6 +22,9 @@ final class InterviewController
 
     public function index(Request $req): Response
     {
+        $syncStatus = PHP_SAPI !== 'cli'
+            ? $this->c->syncService->syncIfDue(60, $this->c->rootPath . '/storage/vozon_sync.stamp')
+            : null;
         $dept = $this->c->deptRepo->findByName('HR Interview');
         $deptId = $dept ? (int) $dept['id'] : 0;
         $stageFilter = $req->query('stage');
@@ -69,6 +72,7 @@ final class InterviewController
             'showCalendar' => true,
             'search' => $search,
             'counts' => $counts,
+            'syncStatus' => $syncStatus,
             'interviewCallAll' => $interviewCallAll,
             'interviewCallToday' => $interviewCallToday,
             'activityVersion' => $this->c->interviewRepo->activityVersion(),

@@ -231,6 +231,7 @@ $stageDotClass = static function (string $st): string {
     <div class="hr-scope-bar" role="status">
         <span><strong><?= $e($periodLabel) ?> (IST)</strong> · <?php if ($stageFilter !== ''): ?><?= (int) $totalCallsCount ?> matching <?= (int) $totalCallsCount === 1 ? 'call' : 'calls' ?> of <?= $allAgentCallsCount ?> · <?= $e($stageFilter) ?><?php else: ?><?= $allAgentCallsCount ?> <?= $allAgentCallsCount === 1 ? 'call' : 'calls' ?><?php endif; ?></span>
         <span>Latest saved call: <?= $e($lastCallLabel) ?> IST</span>
+        <?php if (!empty($syncStatus['error'])): ?><span class="hr-sync-warning">Call sync unavailable; counts show saved records.</span><?php endif; ?>
         <?php if ($vozonKeyRejected ?? false): ?><span class="hr-sync-warning">Vozon API key rejected (401); new calls cannot sync.</span><?php endif; ?>
     </div>
 <?php endif; ?>
@@ -337,7 +338,7 @@ endif; ?>
                 <a href="<?= $e($contactsUrl) ?>" class="btn btn-sm <?= !$showRecentCalls ? 'btn-primary' : 'btn-secondary' ?>">Contacts (<?= (int) $totalMatching ?>)</a>
             <?php endif; ?>
         </div>
-        <span class="text-muted"><span id="liveSyncStatusBadge">Background sync active</span></span>
+        <span class="text-muted"><span id="liveSyncStatusBadge"><?= !empty($syncStatus['success']) ? 'Recent provider calls checked' : 'Showing saved call records' ?></span></span>
     </div>
 
     <?php if ($showRecentCalls): ?>
