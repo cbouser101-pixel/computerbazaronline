@@ -21,6 +21,7 @@ if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
 }
 
 $runTick = static function () use ($container): void {
+    $crmPull = $container->crmPullService->syncDueConnectors(5);
     $scheduled = $container->campaignService->processDueScheduledCampaigns();
     $batchSize = (int) $container->appConfig->get('worker.batch_size', 10);
     $dispatched = $container->dispatchService->dispatchDueJobs($batchSize);
@@ -36,6 +37,8 @@ $runTick = static function () use ($container): void {
     }
     $analyzed = $container->callAnalysisService->processPending(2);
     $container->logger->info('Worker tick completed', [
+        'crm_connectors_synced' => $crmPull['connectors_run'],
+        'crm_leads_pulled' => $crmPull['leads_created'],
         'scheduled_started' => $scheduled,
         'dispatched' => $dispatched,
         'calls_synced' => $synced['calls_synced'] ?? 0,

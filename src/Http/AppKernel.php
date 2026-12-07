@@ -14,6 +14,7 @@ use LeadOps\Http\Controllers\CallController;
 use LeadOps\Http\Controllers\CampaignController;
 use LeadOps\Http\Controllers\DashboardController;
 use LeadOps\Http\Controllers\DepartmentController;
+use LeadOps\Http\Controllers\IntegrationController;
 use LeadOps\Http\Controllers\InterviewController;
 use LeadOps\Http\Controllers\LeadController;
 use LeadOps\Http\Controllers\UploadController;
@@ -80,6 +81,7 @@ final class AppKernel
         $callCtrl = new CallController($c);
         $intCtrl = new InterviewController($c);
         $adminCtrl = new AdminController($c);
+        $integrationCtrl = new IntegrationController($c);
         $apiCtrl = new ApiController($c);
 
         // Public health & auth
@@ -173,11 +175,22 @@ final class AppKernel
         $r->post('/settings/api-keys/revoke', [$adminCtrl, 'revokeApiKey'], $auth('api_keys.manage'));
         $r->get('/audit-logs', [$adminCtrl, 'auditLogs'], $auth('audit.view'));
 
+        // CRM Integrations & API Hub
+        $r->get('/integrations', [$integrationCtrl, 'index'], $auth('api_keys.manage'));
+        $r->post('/integrations/api-keys/create', [$integrationCtrl, 'createDepartmentKey'], $auth('api_keys.manage'));
+        $r->post('/integrations/api-keys/revoke', [$integrationCtrl, 'revokeDepartmentKey'], $auth('api_keys.manage'));
+        $r->post('/integrations/connectors/save', [$integrationCtrl, 'saveConnector'], $auth('api_keys.manage'));
+        $r->post('/integrations/connectors/toggle', [$integrationCtrl, 'toggleConnector'], $auth('api_keys.manage'));
+        $r->post('/integrations/connectors/delete', [$integrationCtrl, 'deleteConnector'], $auth('api_keys.manage'));
+        $r->post('/integrations/connectors/sync', [$integrationCtrl, 'syncConnectorNow'], $auth('api_keys.manage'));
+        $r->post('/integrations/connectors/test', [$integrationCtrl, 'testConnector'], $auth('api_keys.manage'));
+
         // Authenticated internal JSON endpoints
         $r->get('/api/v1/vozon/agents', [$apiCtrl, 'vozonAgents'], $auth('campaigns.view'));
 
         // Secured external Ingestion & Webhook endpoints (API Key / HMAC, no session/FetchMetadata block)
         $r->post('/api/v1/leads', [$apiCtrl, 'ingestLead'], [MiddlewareStack::requireApiKey($c, 'leads:ingest')]);
+        $r->post('/api/v1/crm/{department_code}', [$apiCtrl, 'ingestDepartmentCrm'], [MiddlewareStack::requireApiKey($c, 'leads:ingest')]);
         $r->post('/api/leads.php', [$apiCtrl, 'ingestLead'], [MiddlewareStack::requireApiKey($c, 'leads:ingest')]);
         $r->post('/api/v1/webhooks/vozon', [$apiCtrl, 'vozonWebhook']);
 

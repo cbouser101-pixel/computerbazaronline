@@ -1202,3 +1202,38 @@ dialog.app-dialog.campaign-drawer[open] { animation: campaign-drawer-in 180ms ea
 .dept-camp-item { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: .84rem; }
 .btn-warning { background: #f59e0b; border-color: #d97706; color: #fff; }
 .btn-warning:hover { background: #d97706; border-color: #b45309; color: #fff; }
+
+/* CRM Integrations & API Hub */
+.integration-key-banner { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; width: 100%; flex-wrap: wrap; }
+.integration-dept-tabs { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 10px; }
+.integration-dept-tab {
+    display: flex; flex-direction: column; gap: 3px; padding: 10px 12px;
+    border: 1px solid var(--border); border-radius: var(--radius-md);
+    background: var(--bg-body); color: var(--text-heading); text-decoration: none;
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+.integration-dept-tab:hover { border-color: var(--primary); background: var(--bg-surface); }
+.integration-dept-tab.active { border-color: var(--primary); background: #eff6ff; box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.14); }
+.integration-tab-name { font-weight: 700; font-size: 0.88rem; }
+.integration-tab-meta { font-size: 0.72rem; color: var(--text-secondary); }
+.integration-main-grid { align-items: start; }
+.integration-endpoint-box { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-body); }
+.integration-endpoint-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.integration-endpoint-url { flex: 1 1 220px; word-break: break-all; font-size: 0.82rem; font-weight: 600; }
+.integration-code {
+    margin: 0; padding: 10px 12px; border-radius: var(--radius-sm);
+    background: #0f172a; color: #e2e8f0; font-size: 0.76rem; line-height: 1.45;
+    overflow-x: auto; white-space: pre-wrap; word-break: break-word;
+}
+.integration-details { border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 8px 12px; background: var(--bg-body); }
+.integration-details > summary { cursor: pointer; font-weight: 600; font-size: 0.82rem; color: var(--text-heading); }
+.integration-divider { border: 0; border-top: 1px solid var(--border); margin: 16px 0; }
+.integration-align-end { display: flex; align-items: flex-end; }
+.integration-connector-list { display: flex; flex-direction: column; gap: 10px; }
+.integration-connector-card { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: var(--bg-body); }
+.integration-conn-url { font-size: 0.78rem; word-break: break-all; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.integration-checkbox { display: inline-flex; align-items: center; gap: 6px; font-size: 0.84rem; cursor: pointer; }
+.integration-test-box { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-md); background: #f8fafc; font-size: 0.82rem; }
+.mb-8 { margin-bottom: 8px; }
+.mt-8 { margin-top: 8px; }
+.text-danger { color: var(--danger); font-size: 0.8rem; }

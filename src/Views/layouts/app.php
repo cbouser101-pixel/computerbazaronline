@@ -45,6 +45,7 @@ $renderNav = static function () use ($e, $user, $departments, $activeNav): strin
 
     <?php if ($isAdmin): ?>
         <div class="menu-title">Administration</div>
+        <a href="/integrations" class="nav-item <?= $activeNav === 'integrations' ? 'active' : '' ?>">CRM Integrations &amp; API</a>
         <a href="/department-settings" class="nav-item <?= $activeNav === 'dept_settings' ? 'active' : '' ?>">Calling &amp; Agent Setup</a>
         <a href="/users" class="nav-item <?= $activeNav === 'users' ? 'active' : '' ?>">Users &amp; RBAC</a>
         <a href="/settings" class="nav-item <?= $activeNav === 'settings' ? 'active' : '' ?>">Settings &amp; API Keys</a>

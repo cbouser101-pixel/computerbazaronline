@@ -7,6 +7,7 @@ use LeadOps\Core\Container;
 use LeadOps\Core\Request;
 use LeadOps\Core\Response;
 use LeadOps\Infrastructure\Persistence\ApiKeyRepository;
+use LeadOps\Services\CrmPullService;
 
 final class ApiController
 {
@@ -62,6 +63,171 @@ final class ApiController
             'automatic_call_status' => !empty($res['auto_call_queued']) ? 'queued' : 'skipped',
             'do_not_call' => !empty($res['do_not_call']),
         ], !empty($res['deduplicated']) ? 200 : 202);
+    }
+
+    public function ingestDepartmentCrm(Request $req): Response
+    {
+        $deptCode = strtolower(trim($req->param('department_code')));
+        $dept = $this->c->deptRepo->findBySlug($deptCode);
+        if ($dept === null) {
+            return Response::json([
+                'success' => false,
+                'error' => 'Unknown or disabled department code: ' . $deptCode,
+            ], 404);
+        }
+
+        $apiKey = $_REQUEST['_api_key_record'] ?? null;
+        if (!is_array($apiKey)) {
+            return Response::json(['success' => false, 'error' => 'Unauthorized API key.'], 401);
+        }
+
+        $keyDeptId = (int) ($apiKey['department_id'] ?? 0);
+        if ($keyDeptId > 0 && $keyDeptId !== (int) $dept['id']) {
+            return Response::json([
+                'success' => false,
+                'error' => sprintf(
+                    'API key is scoped to %s (%s) and cannot ingest into %s (%s).',
+                    (string) ($apiKey['department_name'] ?? 'another department'),
+                    (string) ($apiKey['department_slug'] ?? ''),
+                    (string) $dept['name'],
+                    (string) $dept['slug']
+                ),
+            ], 403);
+        }
+
+        $payload = $req->json() ?? $req->allPost();
+        if (!is_array($payload)) {
+            return Response::json(['success' => false, 'error' => 'Invalid JSON request payload.'], 400);
+        }
+
+        $deptName = (string) $dept['name'];
+        $deptId = (int) $dept['id'];
+        $defaultSource = (string) ($apiKey['default_source'] ?? 'Client CRM');
+        $actorName = 'api_key:' . (string) ($apiKey['key_prefix'] ?? 'unknown');
+        $apiKeyId = (int) ($apiKey['id'] ?? 0) ?: null;
+
+        // Detect bulk payload: { "leads": [...] } or a JSON list of objects
+        $isBulk = false;
+        $rows = [];
+        if (isset($payload['leads']) && is_array($payload['leads']) && array_is_list($payload['leads'])) {
+            $isBulk = true;
+            $rows = $payload['leads'];
+        } elseif (array_is_list($payload) && $payload !== [] && is_array($payload[0])) {
+            $isBulk = true;
+            $rows = $payload;
+        }
+
+        if ($isBulk) {
+            if (count($rows) > 500) {
+                return Response::json(['success' => false, 'error' => 'Maximum 500 leads allowed per bulk request.'], 400);
+            }
+            $created = 0;
+            $dedup = 0;
+            $failed = 0;
+            $queuedCalls = 0;
+            $results = [];
+            foreach ($rows as $idx => $rawRow) {
+                if (!is_array($rawRow)) {
+                    $failed++;
+                    $results[] = ['index' => $idx, 'ok' => false, 'error' => 'Row must be an object.'];
+                    continue;
+                }
+                $normalized = CrmPullService::normalizeLeadRow($rawRow, [], $deptName, $defaultSource);
+                $res = $this->c->ingestionService->ingest($normalized, true, null, $actorName, $req->ip(), $apiKeyId);
+                if (!$res['ok']) {
+                    $failed++;
+                    $results[] = ['index' => $idx, 'ok' => false, 'error' => $res['error'] ?? 'Validation failed.'];
+                    continue;
+                }
+                if (!empty($res['deduplicated'])) {
+                    $dedup++;
+                } else {
+                    $created++;
+                }
+                if (!empty($res['auto_call_queued'])) {
+                    $queuedCalls++;
+                }
+                $results[] = [
+                    'index' => $idx,
+                    'ok' => true,
+                    'lead_id' => $res['lead_id'],
+                    'external_id' => $res['external_id'] ?? '',
+                    'deduplicated' => !empty($res['deduplicated']),
+                    'automatic_call_status' => !empty($res['auto_call_queued']) ? 'queued' : 'skipped',
+                ];
+            }
+
+            $status = $failed > 0 && $created === 0 && $dedup === 0 ? 'error' : ($failed > 0 ? 'partial' : 'ok');
+            $this->c->crmConnectorRepo->logSync(
+                null,
+                $deptId,
+                'push',
+                'api',
+                $status,
+                count($rows),
+                $created,
+                $dedup,
+                $failed,
+                sprintf('Bulk push via /api/v1/crm/%s (%s): %d created, %d deduplicated, %d failed, %d calls queued', $dept['slug'], $actorName, $created, $dedup, $failed, $queuedCalls)
+            );
+
+            return Response::json([
+                'success' => $status !== 'error',
+                'department' => $deptName,
+                'department_code' => (string) $dept['slug'],
+                'total' => count($rows),
+                'created' => $created,
+                'deduplicated' => $dedup,
+                'failed' => $failed,
+                'queued_calls' => $queuedCalls,
+                'results' => $results,
+            ], $created > 0 ? 202 : 200);
+        }
+
+        // Single lead push with smart field normalization
+        $normalized = CrmPullService::normalizeLeadRow($payload, [], $deptName, $defaultSource);
+        $res = $this->c->ingestionService->ingest($normalized, true, null, $actorName, $req->ip(), $apiKeyId);
+        if (!$res['ok']) {
+            $this->c->crmConnectorRepo->logSync(
+                null,
+                $deptId,
+                'push',
+                'api',
+                'error',
+                1,
+                0,
+                0,
+                1,
+                'Push rejected on /api/v1/crm/' . $dept['slug'] . ': ' . (string) ($res['error'] ?? 'Validation failed.')
+            );
+            return Response::json(['success' => false, 'error' => $res['error'] ?? 'Validation failed.'], 400);
+        }
+
+        $isDedup = !empty($res['deduplicated']);
+        $this->c->crmConnectorRepo->logSync(
+            null,
+            $deptId,
+            'push',
+            'api',
+            'ok',
+            1,
+            $isDedup ? 0 : 1,
+            $isDedup ? 1 : 0,
+            0,
+            sprintf('Lead push via /api/v1/crm/%s (%s): lead #%d %s', $dept['slug'], $actorName, (int) $res['lead_id'], $isDedup ? 'deduplicated' : 'created')
+        );
+
+        return Response::json([
+            'success' => true,
+            'lead_id' => $res['lead_id'],
+            'deduplicated' => $isDedup,
+            'department' => $res['department'],
+            'department_code' => (string) $dept['slug'],
+            'source' => $res['source'],
+            'external_id' => $res['external_id'],
+            'automatic_call_status' => !empty($res['auto_call_queued']) ? 'queued' : 'skipped',
+            'do_not_call' => !empty($res['do_not_call']),
+        ], $isDedup ? 200 : 202);
     }
 
     public function vozonWebhook(Request $req): Response

@@ -6,6 +6,7 @@ namespace LeadOps\Core;
 use LeadOps\Infrastructure\Persistence\ApiKeyRepository;
 use LeadOps\Infrastructure\Persistence\AuditRepository;
 use LeadOps\Infrastructure\Persistence\CallRepository;
+use LeadOps\Infrastructure\Persistence\CrmConnectorRepository;
 use LeadOps\Infrastructure\Persistence\CrmWebhookRepository;
 use LeadOps\Infrastructure\Persistence\CampaignRepository;
 use LeadOps\Infrastructure\Persistence\DepartmentRepository;
@@ -21,6 +22,7 @@ use LeadOps\Security\RateLimiter;
 use LeadOps\Services\AnalyticsService;
 use LeadOps\Services\CallDispatchService;
 use LeadOps\Services\CampaignService;
+use LeadOps\Services\CrmPullService;
 use LeadOps\Services\CrmWebhookService;
 use LeadOps\Services\CsvImportService;
 use LeadOps\Services\LeadIngestionService;
@@ -43,6 +45,7 @@ final class Container
     public DepartmentRepository $deptRepo;
     public UserRepository $userRepo;
     public ApiKeyRepository $apiKeyRepo;
+    public CrmConnectorRepository $crmConnectorRepo;
     public CrmWebhookRepository $crmWebhookRepo;
     public LeadRepository $leadRepo;
     public CallRepository $callRepo;
@@ -57,6 +60,7 @@ final class Container
     public LeadIngestionService $ingestionService;
     public CallDispatchService $dispatchService;
     public VozonSyncService $syncService;
+    public CrmPullService $crmPullService;
     public CrmWebhookService $crmWebhookService;
     public CampaignService $campaignService;
     public CsvImportService $csvImportService;
@@ -89,6 +93,7 @@ final class Container
         $this->deptRepo = new DepartmentRepository($pdo);
         $this->userRepo = new UserRepository($pdo);
         $this->apiKeyRepo = new ApiKeyRepository($pdo);
+        $this->crmConnectorRepo = new CrmConnectorRepository($pdo, $this->crypto);
         $this->crmWebhookRepo = new CrmWebhookRepository($pdo);
         $this->leadRepo = new LeadRepository($pdo);
         $this->callRepo = new CallRepository($pdo);
@@ -132,6 +137,13 @@ final class Container
             $this->crmWebhookRepo,
             (string) $appConfig->get('crm.result_webhook_url', '') !== ''
                 && (string) $appConfig->get('crm.result_webhook_secret', '') !== ''
+        );
+        $this->crmPullService = new CrmPullService(
+            $this->crmConnectorRepo,
+            $this->ingestionService,
+            $this->auditRepo,
+            $logger,
+            (string) $appConfig->get('env', 'production') === 'production'
         );
         $this->crmWebhookService = new CrmWebhookService(
             $this->crmWebhookRepo,

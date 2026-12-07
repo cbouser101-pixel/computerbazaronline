@@ -1712,6 +1712,148 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
 
     $hrIvPaused = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview'], [], [], []));
     $t->assertTrue(str_contains($hrIvPaused->body(), 'Resume'), 'Paused HR Interview campaign must show Resume button');
+
+    // 9. CRM Integrations Hub: per-department common API link, strict key scoping, bulk push, and CRM Pull Connector sync
+    $intPage = $kernel->handle(new Request('GET', '/integrations', ['dept' => 'parcel'], [], [], []));
+    $t->assertSame(200, $intPage->status(), 'CRM Integrations dashboard must load for admin');
+    $t->assertTrue(str_contains($intPage->body(), '/api/v1/crm/parcel'), 'Integrations page must show common endpoint for selected department');
+
+    $parcelDept = $c->deptRepo->findBySlug('parcel');
+    $salesDept = $c->deptRepo->findBySlug('sales');
+    $t->assertTrue($parcelDept !== null && $salesDept !== null, 'Parcel and Sales departments must exist by slug');
+
+    $parcelKey = $c->apiKeyRepo->create('Parcel CRM Integration', (int) $parcelDept['id'], 'Client CRM', ['leads:ingest'], 120, $uid);
+    $salesKey = $c->apiKeyRepo->create('Sales CRM Integration', (int) $salesDept['id'], 'Sales CRM', ['leads:ingest'], 120, $uid);
+
+    // 9a. Cross-department key misuse must be blocked with 403
+    $wrongDeptReq = new Request(
+        'POST',
+        '/api/v1/crm/sales',
+        [],
+        [],
+        [],
+        ['HTTP_AUTHORIZATION' => 'Bearer ' . $parcelKey['raw_key'], 'HTTP_ACCEPT' => 'application/json'],
+        json_encode(['name' => 'Wrong Dept Lead', 'phone' => '+919876500111'])
+    );
+    $wrongDeptRes = $kernel->handle($wrongDeptReq);
+    $t->assertSame(403, $wrongDeptRes->status(), 'Parcel API key must be rejected when posting to /api/v1/crm/sales');
+
+    // 9b. Valid single push on /api/v1/crm/parcel with alternate CRM field names (full_name, mobile, lead_id) + top-level & nested custom fields
+    $parcelPushReq = new Request(
+        'POST',
+        '/api/v1/crm/parcel',
+        [],
+        [],
+        [],
+        ['HTTP_X_API_KEY' => $parcelKey['raw_key'], 'HTTP_ACCEPT' => 'application/json'],
+        json_encode([
+            'lead_id' => 'prc-9001',
+            'full_name' => 'Ravi Parcel',
+            'mobile' => '9876500112',
+            'city' => 'Pune',
+            'tracking_number' => 'TRK-5544',
+            'custom_fields' => ['delivery_slot' => 'Evening'],
+        ])
+    );
+    $parcelPushRes = $kernel->handle($parcelPushReq);
+    $t->assertSame(202, $parcelPushRes->status(), 'Valid Parcel CRM push must return 202');
+    $parcelPushJson = json_decode($parcelPushRes->body(), true);
+    $t->assertSame('Parcel', $parcelPushJson['department'] ?? '');
+    $t->assertSame('parcel', $parcelPushJson['department_code'] ?? '');
+    $t->assertSame('prc-9001', $parcelPushJson['external_id'] ?? '');
+    $savedParcelLead = $c->db->pdo()->query('SELECT custom_fields_json FROM `leads` WHERE `id` = ' . (int) ($parcelPushJson['lead_id'] ?? 0))->fetch();
+    $savedParcelCustom = json_decode((string) ($savedParcelLead['custom_fields_json'] ?? '{}'), true);
+    $t->assertSame('TRK-5544', $savedParcelCustom['tracking_number'] ?? '', 'Top-level custom field must be saved into custom_fields_json');
+    $t->assertSame('Evening', $savedParcelCustom['delivery_slot'] ?? '', 'Nested custom field must be preserved in custom_fields_json');
+
+    // 9c. Bulk push on /api/v1/crm/sales with deduplication
+    $salesBulkReq = new Request(
+        'POST',
+        '/api/v1/crm/sales',
+        [],
+        [],
+        [],
+        ['HTTP_AUTHORIZATION' => 'Bearer ' . $salesKey['raw_key'], 'HTTP_ACCEPT' => 'application/json'],
+        json_encode([
+            'leads' => [
+                ['id' => 'sls-1', 'full_name' => 'Priya Sales', 'mobile' => '+919876500201', 'city' => 'Delhi'],
+                ['id' => 'sls-2', 'full_name' => 'Amit Sales', 'mobile' => '+919876500202', 'city' => 'Mumbai'],
+            ],
+        ])
+    );
+    $salesBulkRes = $kernel->handle($salesBulkReq);
+    $t->assertSame(202, $salesBulkRes->status(), 'Bulk Sales CRM push must return 202');
+    $salesBulkJson = json_decode($salesBulkRes->body(), true);
+    $t->assertSame(2, $salesBulkJson['created'] ?? 0, 'Bulk push must create 2 leads');
+    $t->assertSame('sales', $salesBulkJson['department_code'] ?? '');
+
+    // 9d. CRM Pull Connector test + sync + deduplication with mocked HTTP fetcher
+    $accountsDept = $c->deptRepo->findBySlug('accounts');
+    $connId = $c->crmConnectorRepo->create([
+        'department_id' => (int) $accountsDept['id'],
+        'name' => 'Accounts Main CRM Feed',
+        'endpoint_url' => 'https://crm.example.com/api/leads?type=accounts',
+        'http_method' => 'GET',
+        'auth_type' => 'bearer',
+        'auth_header_name' => 'X-API-Key',
+        'auth_secret' => 'crm_secret_tok_999',
+        'default_source' => 'Accounts CRM',
+        'data_path' => 'data.leads',
+        'field_map_json' => json_encode([
+            'name' => 'customer_name',
+            'phone' => 'mobile_no',
+            'external_id' => 'invoice_id',
+            'custom_fields' => 'amount_due',
+        ]),
+        'sync_interval_minutes' => 15,
+        'auto_call_enabled' => true,
+        'is_active' => true,
+    ], $uid);
+
+    $capturedHeaders = [];
+    $mockPull = new \LeadOps\Services\CrmPullService(
+        $c->crmConnectorRepo,
+        $c->ingestionService,
+        $c->auditRepo,
+        $c->logger,
+        false,
+        static function (string $url, string $method, array $headers) use (&$capturedHeaders): array {
+            $capturedHeaders = $headers;
+            return [
+                'ok' => true,
+                'http_code' => 200,
+                'content_type' => 'application/json',
+                'error' => '',
+                'body' => (string) json_encode([
+                    'data' => [
+                        'leads' => [
+                            ['invoice_id' => 'INV-501', 'customer_name' => 'Neha Accounts', 'mobile_no' => '9876500301', 'amount_due' => 12500],
+                            ['invoice_id' => 'INV-502', 'customer_name' => 'Karan Accounts', 'mobile_no' => '9876500302', 'amount_due' => 6400],
+                        ],
+                    ],
+                ]),
+            ];
+        }
+    );
+
+    $connRow = $c->crmConnectorRepo->findById($connId);
+    $testRes = $mockPull->testConnector($connRow);
+    $t->assertTrue(!empty($testRes['ok']), 'CRM pull testConnector must succeed');
+    $t->assertSame(2, $testRes['total_found'] ?? 0, 'Test preview must detect 2 leads');
+    $t->assertTrue(in_array('Authorization: Bearer crm_secret_tok_999', $capturedHeaders, true), 'Encrypted Bearer token must be decrypted and sent in Authorization header');
+
+    $syncRes = $mockPull->syncConnector($connId, 'manual', $uid, 'super', '127.0.0.1');
+    $t->assertTrue($syncRes['ok'], 'CRM pull sync must succeed');
+    $t->assertSame(2, $syncRes['created'], 'First CRM pull sync must create 2 Accounts leads');
+
+    // Second sync should deduplicate the same leads
+    $syncRes2 = $mockPull->syncConnector($connId, 'worker', null, 'worker', '');
+    $t->assertTrue($syncRes2['ok'], 'Second CRM pull sync must succeed');
+    $t->assertSame(0, $syncRes2['created'], 'Second sync must not duplicate existing leads');
+    $t->assertSame(2, $syncRes2['deduplicated'], 'Second sync must deduplicate both leads');
+
+    $logs = $c->crmConnectorRepo->recentLogs(10);
+    $t->assertTrue(count($logs) >= 4, 'Sync logs must record both push and pull activity');
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

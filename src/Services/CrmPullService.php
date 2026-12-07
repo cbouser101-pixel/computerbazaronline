@@ -1,0 +1,561 @@
+<?php
+declare(strict_types=1);
+
+namespace LeadOps\Services;
+
+use LeadOps\Core\Logger;
+use LeadOps\Infrastructure\Persistence\AuditRepository;
+use LeadOps\Infrastructure\Persistence\CrmConnectorRepository;
+use LeadOps\Security\Sanitizer;
+
+final class CrmPullService
+{
+    private CrmConnectorRepository $connectors;
+    private LeadIngestionService $ingestion;
+    private AuditRepository $audit;
+    private Logger $logger;
+    private bool $isProduction;
+    /** @var callable|null */
+    private $httpFetcher;
+
+    public function __construct(
+        CrmConnectorRepository $connectors,
+        LeadIngestionService $ingestion,
+        AuditRepository $audit,
+        Logger $logger,
+        bool $isProduction = false,
+        ?callable $httpFetcher = null
+    ) {
+        $this->connectors = $connectors;
+        $this->ingestion = $ingestion;
+        $this->audit = $audit;
+        $this->logger = $logger;
+        $this->isProduction = $isProduction;
+        $this->httpFetcher = $httpFetcher;
+    }
+
+    /**
+     * @return array{ok: bool, error?: string}
+     */
+    public function validateUrl(string $url): array
+    {
+        $url = trim($url);
+        if ($url === '' || filter_var($url, FILTER_VALIDATE_URL) === false) {
+            return ['ok' => false, 'error' => 'Enter a valid http:// or https:// CRM endpoint URL.'];
+        }
+        $parts = parse_url($url);
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $host = strtolower((string) ($parts['host'] ?? ''));
+        if (!in_array($scheme, ['http', 'https'], true) || $host === '') {
+            return ['ok' => false, 'error' => 'CRM endpoint URL must use http:// or https://.'];
+        }
+        if ($this->isProduction && $scheme !== 'https') {
+            return ['ok' => false, 'error' => 'HTTPS is required for CRM endpoints in production.'];
+        }
+        if ($this->isProduction) {
+            if (in_array($host, ['localhost', '127.0.0.1', '::1', '0.0.0.0'], true) || str_ends_with($host, '.local')) {
+                return ['ok' => false, 'error' => 'Private or local CRM hosts are blocked in production.'];
+            }
+            $ip = filter_var($host, FILTER_VALIDATE_IP) !== false ? $host : gethostbyname($host);
+            if ($ip !== '' && filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                return ['ok' => false, 'error' => 'CRM endpoint resolves to a private or reserved IP address.'];
+            }
+        }
+        return ['ok' => true];
+    }
+
+    /**
+     * @param array<string, mixed> $connector
+     * @return array{ok: bool, error?: string, http_code?: int, total_found?: int, preview?: list<array<string, mixed>>}
+     */
+    public function testConnector(array $connector): array
+    {
+        $url = (string) ($connector['endpoint_url'] ?? '');
+        $valid = $this->validateUrl($url);
+        if (!$valid['ok']) {
+            return $valid;
+        }
+
+        $fetch = $this->fetchRemote($connector);
+        if (!$fetch['ok']) {
+            return [
+                'ok' => false,
+                'error' => $fetch['error'],
+                'http_code' => $fetch['http_code'],
+            ];
+        }
+
+        $rows = $this->parseResponseBody($fetch['body'], $fetch['content_type'], (string) ($connector['data_path'] ?? ''));
+        $fieldMap = self::decodeFieldMap((string) ($connector['field_map_json'] ?? '{}'));
+        $deptName = (string) ($connector['department_name'] ?? 'HR Calling');
+        $defaultSource = (string) ($connector['default_source'] ?? 'Client CRM');
+
+        $preview = [];
+        foreach (array_slice($rows, 0, 5) as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $preview[] = self::normalizeLeadRow($row, $fieldMap, $deptName, $defaultSource);
+        }
+
+        return [
+            'ok' => true,
+            'http_code' => $fetch['http_code'],
+            'total_found' => count($rows),
+            'preview' => $preview,
+        ];
+    }
+
+    /**
+     * @return array{ok: bool, error?: string, fetched: int, created: int, deduplicated: int, failed: int, queued_calls: int}
+     */
+    public function syncConnector(
+        int $connectorId,
+        string $triggerType = 'manual',
+        ?int $actorUserId = null,
+        string $actorName = 'worker',
+        string $ip = ''
+    ): array {
+        $connector = $this->connectors->findById($connectorId);
+        if ($connector === null) {
+            return ['ok' => false, 'error' => 'CRM connector not found.', 'fetched' => 0, 'created' => 0, 'deduplicated' => 0, 'failed' => 0, 'queued_calls' => 0];
+        }
+
+        $interval = max(1, (int) ($connector['sync_interval_minutes'] ?? 15));
+        $deptId = (int) $connector['department_id'];
+        $deptName = (string) ($connector['department_name'] ?? 'HR Calling');
+        $defaultSource = (string) ($connector['default_source'] ?? 'Client CRM');
+        $autoCall = (int) ($connector['auto_call_enabled'] ?? 1) === 1;
+
+        $valid = $this->validateUrl((string) ($connector['endpoint_url'] ?? ''));
+        if (!$valid['ok']) {
+            $err = (string) ($valid['error'] ?? 'Invalid CRM URL.');
+            $this->connectors->recordSyncResult($connectorId, 'error', 0, 0, $err, $interval);
+            $this->connectors->logSync($connectorId, $deptId, 'pull', $triggerType, 'error', 0, 0, 0, 0, $err);
+            return ['ok' => false, 'error' => $err, 'fetched' => 0, 'created' => 0, 'deduplicated' => 0, 'failed' => 0, 'queued_calls' => 0];
+        }
+
+        $fetch = $this->fetchRemote($connector);
+        if (!$fetch['ok']) {
+            $err = $fetch['error'];
+            $this->connectors->recordSyncResult($connectorId, 'error', 0, 0, $err, $interval);
+            $this->connectors->logSync($connectorId, $deptId, 'pull', $triggerType, 'error', 0, 0, 0, 0, $err);
+            $this->logger->warning('CRM pull connector failed', ['connector_id' => $connectorId, 'error' => $err]);
+            return ['ok' => false, 'error' => $err, 'fetched' => 0, 'created' => 0, 'deduplicated' => 0, 'failed' => 0, 'queued_calls' => 0];
+        }
+
+        $rows = $this->parseResponseBody($fetch['body'], $fetch['content_type'], (string) ($connector['data_path'] ?? ''));
+        $fieldMap = self::decodeFieldMap((string) ($connector['field_map_json'] ?? '{}'));
+
+        $fetched = count($rows);
+        $created = 0;
+        $dedup = 0;
+        $failed = 0;
+        $queuedCalls = 0;
+        $firstError = '';
+
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                $failed++;
+                continue;
+            }
+            $mapped = self::normalizeLeadRow($row, $fieldMap, $deptName, $defaultSource);
+            $res = $this->ingestion->ingest(
+                $mapped,
+                $autoCall,
+                $actorUserId,
+                'crm_pull:' . $connectorId . ':' . $actorName,
+                $ip,
+                null
+            );
+            if (!$res['ok']) {
+                $failed++;
+                if ($firstError === '') {
+                    $firstError = (string) ($res['error'] ?? 'Lead validation failed.');
+                }
+                continue;
+            }
+            if (!empty($res['deduplicated'])) {
+                $dedup++;
+            } else {
+                $created++;
+            }
+            if (!empty($res['auto_call_queued'])) {
+                $queuedCalls++;
+            }
+        }
+
+        $status = $failed > 0 && $created === 0 && $dedup === 0 ? 'error' : ($failed > 0 ? 'partial' : 'ok');
+        $summary = sprintf(
+            'Fetched %d, created %d, deduplicated %d, failed %d, calls queued %d%s',
+            $fetched,
+            $created,
+            $dedup,
+            $failed,
+            $queuedCalls,
+            $firstError !== '' ? (' (' . $firstError . ')') : ''
+        );
+
+        $this->connectors->recordSyncResult($connectorId, $status === 'error' ? 'error' : 'ok', $fetched, $created, $firstError, $interval);
+        $this->connectors->logSync($connectorId, $deptId, 'pull', $triggerType, $status, $fetched, $created, $dedup, $failed, $summary);
+        $this->audit->log($actorUserId, $actorName, 'crm_connector.synced', 'crm_connector', (string) $connectorId, [
+            'department' => $deptName,
+            'trigger' => $triggerType,
+            'fetched' => $fetched,
+            'created' => $created,
+            'deduplicated' => $dedup,
+            'failed' => $failed,
+            'queued_calls' => $queuedCalls,
+        ], $ip);
+
+        return [
+            'ok' => $status !== 'error',
+            'error' => $status === 'error' ? $firstError : '',
+            'fetched' => $fetched,
+            'created' => $created,
+            'deduplicated' => $dedup,
+            'failed' => $failed,
+            'queued_calls' => $queuedCalls,
+        ];
+    }
+
+    /**
+     * @return array{connectors_run: int, leads_created: int, leads_fetched: int}
+     */
+    public function syncDueConnectors(int $limit = 5): array
+    {
+        $due = $this->connectors->listDue($limit);
+        $run = 0;
+        $created = 0;
+        $fetched = 0;
+        foreach ($due as $conn) {
+            $res = $this->syncConnector((int) $conn['id'], 'worker', null, 'worker', '');
+            $run++;
+            $created += $res['created'];
+            $fetched += $res['fetched'];
+        }
+        return ['connectors_run' => $run, 'leads_created' => $created, 'leads_fetched' => $fetched];
+    }
+
+    /**
+     * Normalize an incoming CRM row (for both Pull Connectors and Common Push API).
+     *
+     * @param array<string, mixed> $row
+     * @param array<string, mixed> $fieldMap
+     * @return array<string, mixed>
+     */
+    public static function normalizeLeadRow(array $row, array $fieldMap, string $departmentName, string $defaultSource): array
+    {
+        $name = self::pickValue($row, (string) ($fieldMap['name'] ?? ''), [
+            'name', 'full_name', 'fullname', 'candidate_name', 'customer_name', 'contact_name', 'lead_name', 'client_name',
+        ]);
+        $phone = self::pickValue($row, (string) ($fieldMap['phone'] ?? ''), [
+            'phone', 'mobile', 'phone_number', 'mobile_number', 'contact_number', 'whatsapp', 'tel', 'phone_e164',
+        ]);
+        $email = self::pickValue($row, (string) ($fieldMap['email'] ?? ''), [
+            'email', 'email_address', 'mail',
+        ]);
+        $city = self::pickValue($row, (string) ($fieldMap['city'] ?? ''), [
+            'city', 'location', 'work_location', 'area', 'state',
+        ]);
+        $externalId = self::pickValue($row, (string) ($fieldMap['external_id'] ?? ''), [
+            'external_id', 'crm_lead_id', 'lead_id', 'id', 'record_id', 'order_id', 'invoice_id', 'ticket_id',
+        ]);
+        $source = self::pickValue($row, (string) ($fieldMap['source'] ?? ''), [
+            'source', 'lead_source', 'channel', 'utm_source',
+        ]);
+        if ($source === '') {
+            $source = $defaultSource;
+        }
+        $notes = self::pickValue($row, (string) ($fieldMap['ai_notes'] ?? ''), [
+            'ai_notes', 'notes', 'remarks', 'description',
+        ]);
+
+        $customFields = [];
+        if (isset($row['custom_fields']) && is_array($row['custom_fields'])) {
+            foreach ($row['custom_fields'] as $k => $v) {
+                if (is_string($k) && preg_match('/^[A-Za-z][A-Za-z0-9_]{0,63}$/', $k) && (is_scalar($v) || $v === null)) {
+                    $customFields[$k] = $v;
+                }
+            }
+        }
+
+        $mappedCustom = $fieldMap['custom_fields'] ?? [];
+        if (is_string($mappedCustom) && trim($mappedCustom) !== '') {
+            $mappedCustom = array_values(array_filter(array_map('trim', explode(',', $mappedCustom)), static fn (string $v): bool => $v !== ''));
+        }
+        if (is_array($mappedCustom)) {
+            foreach ($mappedCustom as $targetKey => $sourcePath) {
+                if (!is_string($sourcePath) || trim($sourcePath) === '') {
+                    continue;
+                }
+                $destKey = is_string($targetKey) ? $targetKey : preg_replace('/[^A-Za-z0-9_]/', '_', $sourcePath);
+                if (!is_string($destKey) || !preg_match('/^[A-Za-z][A-Za-z0-9_]{0,63}$/', $destKey)) {
+                    continue;
+                }
+                $val = self::getByDotPath($row, $sourcePath);
+                if (is_scalar($val) || $val === null) {
+                    $customFields[$destKey] = $val;
+                }
+            }
+        }
+
+        // Also capture any extra top-level scalar fields automatically into custom_fields
+        $reservedLower = [
+            'name', 'full_name', 'fullname', 'candidate_name', 'customer_name', 'contact_name', 'lead_name', 'client_name',
+            'phone', 'mobile', 'phone_number', 'mobile_number', 'contact_number', 'whatsapp', 'tel', 'phone_e164',
+            'email', 'email_address', 'mail',
+            'city', 'location', 'work_location', 'area', 'state',
+            'external_id', 'crm_lead_id', 'lead_id', 'id', 'record_id',
+            'source', 'lead_source', 'channel', 'utm_source',
+            'department', 'department_code', 'ai_notes', 'notes', 'remarks', 'description',
+            'followup_consent', 'do_not_call', 'custom_fields', 'leads',
+        ];
+        foreach ($row as $k => $v) {
+            if (!is_string($k) || count($customFields) >= 50) {
+                continue;
+            }
+            if (in_array(strtolower($k), $reservedLower, true)) {
+                continue;
+            }
+            if (!is_scalar($v) && $v !== null) {
+                continue;
+            }
+            $cleanKey = preg_replace('/[^A-Za-z0-9_]/', '_', trim($k));
+            if (is_string($cleanKey) && preg_match('/^[A-Za-z][A-Za-z0-9_]{0,63}$/', $cleanKey) && !array_key_exists($cleanKey, $customFields)) {
+                $customFields[$cleanKey] = $v;
+            }
+        }
+
+        $result = [
+            'name' => $name,
+            'phone' => $phone,
+            'email' => $email,
+            'city' => $city,
+            'department' => $departmentName,
+            'source' => $source,
+            'external_id' => $externalId,
+            'followup_consent' => $row['followup_consent'] ?? false,
+            'do_not_call' => $row['do_not_call'] ?? false,
+            'custom_fields' => $customFields,
+        ];
+        if ($notes !== '') {
+            $result['ai_notes'] = $notes;
+        }
+        return $result;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public static function decodeFieldMap(string $json): array
+    {
+        $decoded = json_decode($json, true);
+        return is_array($decoded) ? $decoded : [];
+    }
+
+    /**
+     * @param array<string, mixed> $connector
+     * @return array{ok: bool, http_code: int, body: string, content_type: string, error: string}
+     */
+    private function fetchRemote(array $connector): array
+    {
+        $url = (string) ($connector['endpoint_url'] ?? '');
+        $method = strtoupper((string) ($connector['http_method'] ?? 'GET')) === 'POST' ? 'POST' : 'GET';
+        $authType = (string) ($connector['auth_type'] ?? 'none');
+        $headerName = Sanitizer::cleanString((string) ($connector['auth_header_name'] ?? 'X-API-Key'), 80);
+        if ($headerName === '' || !preg_match('/^[A-Za-z0-9\-_]+$/', $headerName)) {
+            $headerName = 'X-API-Key';
+        }
+        $secret = $this->connectors->decryptSecret($connector);
+
+        $headers = [
+            'Accept: application/json, text/csv;q=0.9',
+            'User-Agent: LeadOps-CRM-Sync/4.0',
+        ];
+        if ($authType === 'bearer' && $secret !== '') {
+            $headers[] = 'Authorization: Bearer ' . $secret;
+        } elseif ($authType === 'api_key_header' && $secret !== '') {
+            $headers[] = $headerName . ': ' . $secret;
+        } elseif ($authType === 'basic' && $secret !== '') {
+            $encoded = str_contains($secret, ':') ? base64_encode($secret) : $secret;
+            $headers[] = 'Authorization: Basic ' . $encoded;
+        }
+
+        if ($this->httpFetcher !== null) {
+            return ($this->httpFetcher)($url, $method, $headers);
+        }
+
+        $ch = curl_init($url);
+        if ($ch === false) {
+            return ['ok' => false, 'http_code' => 0, 'body' => '', 'content_type' => '', 'error' => 'Failed to initialize HTTP client.'];
+        }
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_CUSTOMREQUEST => $method,
+            CURLOPT_HTTPHEADER => $headers,
+            CURLOPT_CONNECTTIMEOUT => 10,
+            CURLOPT_TIMEOUT => 20,
+            CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
+        ]);
+        if ($method === 'POST') {
+            curl_setopt($ch, CURLOPT_POSTFIELDS, '{}');
+            $headers[] = 'Content-Type: application/json';
+            curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
+        }
+        $body = curl_exec($ch);
+        $err = curl_error($ch);
+        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $contentType = (string) curl_getinfo($ch, CURLINFO_CONTENT_TYPE);
+        curl_close($ch);
+
+        if ($body === false || $err !== '') {
+            return ['ok' => false, 'http_code' => $code, 'body' => '', 'content_type' => $contentType, 'error' => 'Network error: ' . ($err !== '' ? $err : 'Request failed')];
+        }
+        if ($code < 200 || $code >= 300) {
+            return ['ok' => false, 'http_code' => $code, 'body' => (string) $body, 'content_type' => $contentType, 'error' => 'CRM endpoint returned HTTP ' . $code . '.'];
+        }
+        if (strlen((string) $body) > 5 * 1024 * 1024) {
+            return ['ok' => false, 'http_code' => $code, 'body' => '', 'content_type' => $contentType, 'error' => 'CRM response exceeded 5 MB limit.'];
+        }
+
+        return ['ok' => true, 'http_code' => $code, 'body' => (string) $body, 'content_type' => $contentType, 'error' => ''];
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private function parseResponseBody(string $body, string $contentType, string $dataPath): array
+    {
+        $trimmed = ltrim($body, "\xEF\xBB\xBF \t\r\n");
+        if ($trimmed === '') {
+            return [];
+        }
+
+        $decoded = json_decode($trimmed, true);
+        if (is_array($decoded)) {
+            return self::extractRows($decoded, $dataPath);
+        }
+
+        if (stripos($contentType, 'csv') !== false || str_contains($trimmed, ',')) {
+            return self::parseCsvRows($trimmed);
+        }
+
+        return [];
+    }
+
+    /**
+     * @param array<string|int, mixed> $decoded
+     * @return list<array<string, mixed>>
+     */
+    public static function extractRows(array $decoded, string $dataPath = ''): array
+    {
+        if (trim($dataPath) !== '') {
+            $target = self::getByDotPath($decoded, trim($dataPath));
+            if (is_array($target)) {
+                return array_is_list($target) ? array_values(array_filter($target, 'is_array')) : [$target];
+            }
+            return [];
+        }
+
+        if (array_is_list($decoded)) {
+            return array_values(array_filter($decoded, 'is_array'));
+        }
+
+        foreach (['leads', 'data.leads', 'data.items', 'data.records', 'data', 'items', 'records', 'results', 'rows'] as $candidate) {
+            $val = self::getByDotPath($decoded, $candidate);
+            if (is_array($val) && array_is_list($val)) {
+                return array_values(array_filter($val, 'is_array'));
+            }
+        }
+
+        // Single lead object
+        if (isset($decoded['phone']) || isset($decoded['mobile']) || isset($decoded['name']) || isset($decoded['full_name'])) {
+            return [$decoded];
+        }
+
+        return [];
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    private static function parseCsvRows(string $csv): array
+    {
+        $fh = fopen('php://temp', 'r+');
+        if ($fh === false) {
+            return [];
+        }
+        fwrite($fh, $csv);
+        rewind($fh);
+        $headers = fgetcsv($fh);
+        if (!is_array($headers) || $headers === []) {
+            fclose($fh);
+            return [];
+        }
+        $normalizedHeaders = array_map(static fn ($h): string => strtolower(trim((string) $h)), $headers);
+        $rows = [];
+        while (($line = fgetcsv($fh)) !== false) {
+            if ($line === [null] || $line === []) {
+                continue;
+            }
+            $assoc = [];
+            foreach ($normalizedHeaders as $idx => $key) {
+                if ($key !== '') {
+                    $assoc[$key] = trim((string) ($line[$idx] ?? ''));
+                }
+            }
+            if ($assoc !== []) {
+                $rows[] = $assoc;
+            }
+        }
+        fclose($fh);
+        return $rows;
+    }
+
+    /**
+     * @param array<string|int, mixed> $row
+     * @param list<string> $fallbacks
+     */
+    private static function pickValue(array $row, string $explicitPath, array $fallbacks): string
+    {
+        if (trim($explicitPath) !== '') {
+            $val = self::getByDotPath($row, trim($explicitPath));
+            if (is_scalar($val) && trim((string) $val) !== '') {
+                return trim((string) $val);
+            }
+        }
+        foreach ($fallbacks as $key) {
+            if (array_key_exists($key, $row) && is_scalar($row[$key]) && trim((string) $row[$key]) !== '') {
+                return trim((string) $row[$key]);
+            }
+        }
+        $lower = array_change_key_case($row, CASE_LOWER);
+        foreach ($fallbacks as $key) {
+            $lk = strtolower($key);
+            if (array_key_exists($lk, $lower) && is_scalar($lower[$lk]) && trim((string) $lower[$lk]) !== '') {
+                return trim((string) $lower[$lk]);
+            }
+        }
+        return '';
+    }
+
+    /**
+     * @param array<string|int, mixed> $data
+     * @return mixed
+     */
+    private static function getByDotPath(array $data, string $path)
+    {
+        $segments = explode('.', $path);
+        $cur = $data;
+        foreach ($segments as $seg) {
+            if (!is_array($cur) || !array_key_exists($seg, $cur)) {
+                return null;
+            }
+            $cur = $cur[$seg];
+        }
+        return $cur;
+    }
+}

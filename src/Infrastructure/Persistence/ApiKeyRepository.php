@@ -59,7 +59,7 @@ final class ApiKeyRepository
         }
         $hash = hash('sha256', $rawKey);
         $stmt = $this->pdo->prepare(
-            'SELECT k.*, d.name AS department_name FROM `api_keys` k LEFT JOIN `departments` d ON d.id = k.department_id WHERE k.key_hash = ? AND k.is_active = 1 AND k.revoked_at IS NULL LIMIT 1'
+            'SELECT k.*, d.name AS department_name, d.slug AS department_slug FROM `api_keys` k LEFT JOIN `departments` d ON d.id = k.department_id WHERE k.key_hash = ? AND k.is_active = 1 AND k.revoked_at IS NULL LIMIT 1'
         );
         $stmt->execute([$hash]);
         $row = $stmt->fetch();
@@ -81,7 +81,7 @@ final class ApiKeyRepository
     public function listAll(): array
     {
         return $this->pdo->query(
-            'SELECT k.id, k.label, k.key_prefix, k.department_id, k.default_source, k.scopes_json, k.rate_limit_per_min, k.is_active, k.last_used_at, k.created_at, k.revoked_at, d.name AS department_name
+            'SELECT k.id, k.label, k.key_prefix, k.department_id, k.default_source, k.scopes_json, k.rate_limit_per_min, k.is_active, k.last_used_at, k.created_at, k.revoked_at, d.name AS department_name, d.slug AS department_slug
              FROM `api_keys` k LEFT JOIN `departments` d ON d.id = k.department_id ORDER BY k.id DESC'
         )->fetchAll();
     }

@@ -1429,6 +1429,117 @@
         }
     });
 
+    // 9. CRM Integrations & API Hub (Copy, Test Fetch, Edit Connector)
+    document.addEventListener('click', function (e) {
+        var copyBtn = e.target.closest('[data-copy-text]');
+        if (copyBtn) {
+            var text = copyBtn.getAttribute('data-copy-text') || '';
+            var orig = copyBtn.textContent;
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+                navigator.clipboard.writeText(text).then(function () {
+                    copyBtn.textContent = 'Copied!';
+                    setTimeout(function () { copyBtn.textContent = orig; }, 1600);
+                }).catch(function () {});
+            }
+            return;
+        }
+
+        var testBtn = e.target.closest('[data-test-connector]');
+        if (testBtn) {
+            var connId = testBtn.getAttribute('data-test-connector') || '0';
+            var box = document.getElementById('connectorTestPreview');
+            if (!box) return;
+            box.classList.remove('hidden');
+            box.textContent = 'Testing CRM endpoint...';
+            testBtn.disabled = true;
+
+            var body = new URLSearchParams();
+            body.set('_csrf', csrfToken());
+            body.set('connector_id', connId);
+
+            fetch('/integrations/connectors/test', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+                    'Accept': 'application/json',
+                    'X-CSRF-Token': csrfToken()
+                },
+                body: body.toString()
+            })
+                .then(function (r) { return r.json(); })
+                .then(function (data) {
+                    box.replaceChildren();
+                    var title = document.createElement('strong');
+                    if (data && data.ok) {
+                        title.textContent = 'Connected (HTTP ' + (data.http_code || 200) + ') — ' + (data.total_found || 0) + ' lead(s) found.';
+                        box.appendChild(title);
+                        if (Array.isArray(data.preview) && data.preview.length) {
+                            var pre = document.createElement('pre');
+                            pre.className = 'integration-code mono mt-8';
+                            pre.textContent = JSON.stringify(data.preview, null, 2);
+                            box.appendChild(pre);
+                        }
+                    } else {
+                        title.textContent = 'Test failed: ' + ((data && data.error) || 'Unable to reach CRM endpoint.');
+                        box.appendChild(title);
+                    }
+                })
+                .catch(function (err) {
+                    box.textContent = 'Test failed: ' + String(err);
+                })
+                .finally(function () {
+                    testBtn.disabled = false;
+                });
+            return;
+        }
+
+        var editConnBtn = e.target.closest('[data-edit-connector]');
+        if (editConnBtn) {
+            try {
+                var c = JSON.parse(editConnBtn.getAttribute('data-edit-connector') || '{}');
+                var fm = c.field_map || {};
+                document.getElementById('connId').value = String(c.id || 0);
+                document.getElementById('connName').value = c.name || '';
+                document.getElementById('connUrl').value = c.endpoint_url || '';
+                document.getElementById('connMethod').value = c.http_method || 'GET';
+                document.getElementById('connAuthType').value = c.auth_type || 'none';
+                document.getElementById('connAuthHeader').value = c.auth_header_name || 'X-API-Key';
+                document.getElementById('connAuthSecret').value = '';
+                document.getElementById('connSource').value = c.default_source || 'Client CRM';
+                document.getElementById('connDataPath').value = c.data_path || '';
+                document.getElementById('connInterval').value = String(c.sync_interval_minutes || 15);
+                document.getElementById('connAutoCall').checked = !!c.auto_call_enabled;
+                document.getElementById('connIsActive').checked = !!c.is_active;
+                document.getElementById('mapName').value = fm.name || '';
+                document.getElementById('mapPhone').value = fm.phone || '';
+                document.getElementById('mapEmail').value = fm.email || '';
+                document.getElementById('mapCity').value = fm.city || '';
+                document.getElementById('mapExternalId').value = fm.external_id || '';
+                document.getElementById('mapSource').value = fm.source || '';
+                document.getElementById('mapCustomFields').value = typeof fm.custom_fields === 'string' ? fm.custom_fields : '';
+                var formTitle = document.getElementById('connectorFormTitle');
+                if (formTitle) formTitle.textContent = 'Edit CRM Pull Connector #' + (c.id || '');
+                var resetBtn = document.getElementById('btnResetConnectorForm');
+                if (resetBtn) resetBtn.classList.remove('hidden');
+                var formEl = document.getElementById('crmConnectorForm');
+                if (formEl) formEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            } catch (err) {}
+            return;
+        }
+
+        if (e.target.closest('[data-reset-connector-form]')) {
+            var form = document.getElementById('crmConnectorForm');
+            if (form) form.reset();
+            var idEl = document.getElementById('connId');
+            if (idEl) idEl.value = '0';
+            var resetBtn2 = document.getElementById('btnResetConnectorForm');
+            if (resetBtn2) resetBtn2.classList.add('hidden');
+            var formTitle2 = document.getElementById('connectorFormTitle');
+            if (formTitle2) formTitle2.textContent = 'Add CRM Pull Connector';
+        }
+    });
+
     function initContentArea(root) {
         var scope = root || document;
         initDialogs(scope);

@@ -51,6 +51,21 @@ final class DepartmentRepository
     }
 
     /**
+     * @return array<string, mixed>|null
+     */
+    public function findBySlug(string $slug): ?array
+    {
+        $normalized = strtolower(trim($slug));
+        if ($normalized === '') {
+            return null;
+        }
+        $stmt = $this->pdo->prepare('SELECT * FROM `departments` WHERE `slug` = ? AND `enabled` = 1 LIMIT 1');
+        $stmt->execute([$normalized]);
+        $row = $stmt->fetch();
+        return $row ?: null;
+    }
+
+    /**
      * @return list<array<string, mixed>>
      */
     public function findByGroup(string $groupKey): array
