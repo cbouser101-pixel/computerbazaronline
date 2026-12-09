@@ -149,8 +149,8 @@ final class VozonClient implements VozonClientInterface
     }
 
     /**
-     * Resolves an Outbound/Both Ready phone number ID (preferring the target agent's own number,
-     * falling back to the organization's shared Outbound/Both number).
+     * Resolves an Outbound/Both Ready phone number ID strictly belonging to the target agent
+     * (or the first organization number only when no target agent ID is specified).
      *
      * @return array{id: string, number: string}
      */
@@ -185,6 +185,7 @@ final class VozonClient implements VozonClientInterface
                     return ['id' => (string) $num['id'], 'number' => (string) ($num['number'] ?? '')];
                 }
             }
+            return ['id' => '', 'number' => ''];
         }
         return ['id' => (string) $eligible[0]['id'], 'number' => (string) ($eligible[0]['number'] ?? '')];
     }

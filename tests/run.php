@@ -68,10 +68,13 @@ final class FakeVozonClient implements VozonClientInterface
         if ($this->phoneNumbers === []) {
             return ['id' => '', 'number' => ''];
         }
-        foreach ($this->phoneNumbers as $num) {
-            if ($agentId !== '' && (string) ($num['agent_id'] ?? '') === $agentId) {
-                return ['id' => (string) $num['id'], 'number' => (string) $num['number']];
+        if ($agentId !== '') {
+            foreach ($this->phoneNumbers as $num) {
+                if ((string) ($num['agent_id'] ?? '') === $agentId) {
+                    return ['id' => (string) $num['id'], 'number' => (string) $num['number']];
+                }
             }
+            return ['id' => '', 'number' => ''];
         }
         return ['id' => (string) $this->phoneNumbers[0]['id'], 'number' => (string) $this->phoneNumbers[0]['number']];
     }
@@ -2048,9 +2051,11 @@ $t->run('Live Vozon webhooks (hex/base64/timestamp/whsec_), live status, and str
     $t->assertSame(200, $hrIvPage->status());
     $t->assertTrue(!str_contains($hrIvPage->body(), 'deptConnectedAgentSelect'), 'HR Interview must lock agent selection (no dropdown)');
     $t->assertTrue(str_contains($hrIvPage->body(), 'HR INTERVIEW CALLING'), 'HR Interview must display fixed interview agent');
-    $t->assertTrue(str_contains($hrIvPage->body(), '+918071583001'), 'HR Interview must display shared outbound number');
+    $t->assertTrue(!str_contains($hrIvPage->body(), '+918071583001'), 'HR Interview must NOT display HR Calling number when disconnected');
+    $t->assertTrue(str_contains($hrIvPage->body(), 'No number connected'), 'HR Interview must clearly show No number connected');
+    $t->assertTrue(!str_contains($hrIvPage->body(), 'id="btnOpenCallBatch"'), 'HR Interview must hide Bulk Call until a phone number is connected');
 
-    // Manual outbound calls use separate agents with the SAME shared phoneNumberId (pn_shared_1)
+    // Calling from HR Calling succeeds with its connected number (+918071583001 / pn_shared_1)
     $trigHr = $kernel->handle(new Request('POST', '/calls/trigger', [], [
         '_csrf' => $csrf,
         'lead_id' => (string) $doneCall['lead_id'],
@@ -2061,6 +2066,21 @@ $t->run('Live Vozon webhooks (hex/base64/timestamp/whsec_), live status, and str
     $t->assertSame('agent_hr_live', $lastHrReq['agent_id']);
     $t->assertSame('pn_shared_1', $lastHrReq['phone_number_id']);
 
+    // Calling from HR Interview is blocked (422) until its own Vozon agent has a phone number connected
+    $trigIvBlocked = $kernel->handle(new Request('POST', '/calls/trigger', [], [
+        '_csrf' => $csrf,
+        'lead_id' => (string) $doneCall['lead_id'],
+        'department' => 'HR Interview',
+    ], [], []));
+    $t->assertSame(422, $trigIvBlocked->status());
+
+    // Once a dedicated phone number is connected to HR INTERVIEW CALLING in Vozon, calling unlocks automatically
+    $vozon->agents[2]['phone'] = '+918071599999';
+    $vozon->phoneNumbers[] = ['id' => 'pn_iv_2', 'number' => '+918071599999', 'direction' => 'Both', 'agent_id' => 'agent_iv_live', 'agent_name' => 'HR INTERVIEW CALLING', 'status' => 'Ready'];
+    $hrIvUnlocked = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview'], [], [], []));
+    $t->assertTrue(str_contains($hrIvUnlocked->body(), '+918071599999'), 'HR Interview displays own number once connected');
+    $t->assertTrue(str_contains($hrIvUnlocked->body(), 'id="btnOpenCallBatch"'), 'HR Interview unlocks Bulk Call once own number is connected');
+
     $trigIv = $kernel->handle(new Request('POST', '/calls/trigger', [], [
         '_csrf' => $csrf,
         'lead_id' => (string) $doneCall['lead_id'],
@@ -2069,7 +2089,7 @@ $t->run('Live Vozon webhooks (hex/base64/timestamp/whsec_), live status, and str
     $t->assertSame(200, $trigIv->status());
     $lastIvReq = $vozon->outboundRequests[count($vozon->outboundRequests) - 1];
     $t->assertSame('agent_iv_live', $lastIvReq['agent_id'], 'HR Interview calls must use HR INTERVIEW CALLING');
-    $t->assertSame('pn_shared_1', $lastIvReq['phone_number_id'], 'HR Interview calls must share the same Outbound/Both phoneNumberId');
+    $t->assertSame('pn_iv_2', $lastIvReq['phone_number_id'], 'HR Interview calls must use HR INTERVIEW CALLING own connected phoneNumberId');
 });
 
 $t->run('All filters on HR Calling, HR Interview, Calls, and AI call-to-interview enrichment work end-to-end', function () use ($root, $t): void {

@@ -187,6 +187,17 @@ final class CallDispatchService
                 ? $this->vozon->resolveOutboundPhoneNumber($agentId)
                 : ['id' => '', 'number' => $agentPhones[$agentId] ?? ''];
             $phoneNumberId = (string) ($resolvedPhone['id'] ?? '');
+            $agentOwnPhone = trim((string) ($agentPhones[$agentId] ?? '')) !== ''
+                ? trim((string) $agentPhones[$agentId])
+                : trim((string) ($resolvedPhone['number'] ?? ''));
+            if (strcasecmp((string) ($job['dept_name'] ?? ''), 'HR Interview') === 0 && $agentOwnPhone === '' && $phoneNumberId === '') {
+                $errText = "Calling is disabled on HR Interview: connect an Outbound or Both phone number to '{$agentName}' in Vozon Phone Numbers.";
+                $result['last_error'] = $errText;
+                $this->jobs->markFailedOrRetry($jobId, 'failed', $errText);
+                $this->updateCampaignContact($campaignId, $leadId, 'failed', $errText);
+                $result['failed']++;
+                continue;
+            }
             $callRes = $this->vozon->triggerOutboundCall(
                 $agentId,
                 $phone,
@@ -340,6 +351,13 @@ final class CallDispatchService
             : ['id' => '', 'number' => $agentPhone];
         $phoneNumberId = (string) ($resolvedPhone['id'] ?? '');
         $effectivePhone = $agentPhone !== '' ? $agentPhone : (string) ($resolvedPhone['number'] ?? '');
+        if (strcasecmp($deptName, 'HR Interview') === 0 && $effectivePhone === '' && $phoneNumberId === '') {
+            return [
+                'success' => false,
+                'http_code' => 422,
+                'error' => "Outbound calling is disabled for {$deptName}: connect an Outbound or Both phone number to '{$agentName}' in Vozon Phone Numbers.",
+            ];
+        }
 
         $idemKey = 'manual:lead:' . $leadId . ':' . gmdate('YmdHi') . ':' . bin2hex(random_bytes(3));
         $callRes = $this->vozon->triggerOutboundCall($agentId, $phone, [
@@ -351,7 +369,7 @@ final class CallDispatchService
         ], $idemKey, $phoneNumberId);
 
         if (!$callRes['success']) {
-            $errText = $this->enrichPhoneNumberError((string) $callRes['error'], $agentName, $effectivePhone, $agentsResp['agents']);
+            $errText = $this->enrichPhoneNumberError((string) $callRes['error'], $agentName, $agentPhone, $agentsResp['agents']);
             $this->db->pdo()->prepare(
                 "UPDATE `leads` SET `call_status` = 'Call Failed', `ai_notes` = ?, `updated_at` = ? WHERE `id` = ?"
             )->execute(['Vozon call failed: ' . $errText, Clock::utcNow(), $leadId]);

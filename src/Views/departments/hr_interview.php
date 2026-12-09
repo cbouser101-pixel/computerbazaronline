@@ -62,26 +62,17 @@ $defaultCampName = 'HR Interview Follow-up'
     . ($stageFilter !== '' ? ' · ' . $stageFilter : '')
     . ' · ' . Clock::formatUtcToIst(Clock::utcNow(), 'd M H:i');
 $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
-$sharedOutboundPhone = trim((string) ($sharedOutboundPhone ?? ''));
-$vozonAgents = $vozonAgents ?? [];
 $boundAgentObj = null;
-$phoneEnabledAgents = [];
-foreach ($vozonAgents as $va) {
-    $vaPhone = trim((string) ($va['phone'] ?? ''));
-    if ($vaPhone !== '') {
-        $phoneEnabledAgents[] = (string) ($va['name'] ?? $va['id']) . ' (' . $vaPhone . ')';
-        if ($sharedOutboundPhone === '') {
-            $sharedOutboundPhone = $vaPhone;
-        }
-    }
+foreach ($vozonAgents ?? [] as $va) {
     if ((string) ($va['id'] ?? '') === $boundAgentId) {
         $boundAgentObj = $va;
+        break;
     }
 }
 $boundAgentLabel = $boundAgentObj !== null ? (string) ($boundAgentObj['name'] ?? $boundAgentId) : 'HR INTERVIEW CALLING';
 $boundAgentPhone = $boundAgentObj !== null ? trim((string) ($boundAgentObj['phone'] ?? '')) : '';
-$effectiveDisplayPhone = $boundAgentPhone !== '' ? $boundAgentPhone : $sharedOutboundPhone;
-$boundAgentNoPhone = $boundAgentId !== '' && $boundAgentObj !== null && $effectiveDisplayPhone === '';
+$effectiveDisplayPhone = $boundAgentPhone !== '' ? $boundAgentPhone : trim((string) ($sharedOutboundPhone ?? ''));
+$hasOutboundPhone = $effectiveDisplayPhone !== '';
 ?>
 <div class="la-header">
     <div>
@@ -90,14 +81,14 @@ $boundAgentNoPhone = $boundAgentId !== '' && $boundAgentObj !== null && $effecti
         <p class="la-subtitle">Track candidate interviews, update statuses directly, and manage scheduled appointments.</p>
     </div>
     <div class="header-actions">
-        <span class="stage-pill pill-dot-info" title="Fixed HR Interview agent &amp; shared outbound number">
+        <span class="stage-pill <?= $hasOutboundPhone ? 'pill-dot-info' : 'pill-dot-muted' ?>" title="<?= $hasOutboundPhone ? 'HR Interview agent &amp; connected outbound number' : 'No phone number connected to HR INTERVIEW CALLING yet — analysis &amp; pipeline active' ?>">
             <i class="dot"></i>
-            <span>Agent: <strong><?= $e($boundAgentLabel) ?></strong><?= $effectiveDisplayPhone !== '' ? (' · ' . $e($effectiveDisplayPhone)) : '' ?></span>
+            <span>Agent: <strong><?= $e($boundAgentLabel) ?></strong> · <?= $hasOutboundPhone ? $e($effectiveDisplayPhone) : 'No number connected' ?></span>
         </span>
         <a href="/department?name=HR+Calling" class="btn btn-secondary">← HR Calling</a>
         <a href="/" class="btn btn-secondary">Performance Matrices</a>
         <button type="button" class="btn btn-secondary" data-open-dialog="deptCampaignDrawer">Campaigns (<?= count($campaigns) ?>)</button>
-        <?php if ($canLaunch): ?>
+        <?php if ($canLaunch && $hasOutboundPhone): ?>
             <button type="button" id="btnOpenCallBatch" class="btn la-btn-call" data-default-count="<?= $callableCount ?>">
                 <span class="dot dot-warning"></span>
                 Bulk Call (<span id="callBatchCountBadge"><?= $callableCount ?></span>)
@@ -109,10 +100,10 @@ $boundAgentNoPhone = $boundAgentId !== '' && $boundAgentObj !== null && $effecti
 <?php if (!empty($syncStatus['error'])): ?>
     <p class="hr-sync-warning" role="status">Call sync unavailable; interview counts show saved records.</p>
 <?php endif; ?>
-<?php if ($boundAgentNoPhone): ?>
-    <p class="hr-sync-warning" role="status">
-        Connected Vozon agent <strong><?= $e((string) ($boundAgentObj['name'] ?? $boundAgentId)) ?></strong> has no Outbound/Both phone number linked in Vozon — outbound calls will fail until you link a number to it in Vozon Phone Numbers<?= $phoneEnabledAgents !== [] ? (' (currently linked to: ' . $e(implode(', ', $phoneEnabledAgents)) . ')') : '' ?>.
-    </p>
+<?php if (!$hasOutboundPhone): ?>
+    <div class="hr-scope-bar" role="status">
+        <span><strong>Calling paused on HR Interview:</strong> No phone number is connected to <strong><?= $e($boundAgentLabel) ?></strong> in Vozon yet. Analyzed interested candidates and interview updates work normally; calling activates automatically once a number is connected.</span>
+    </div>
 <?php endif; ?>
 
 <?php require __DIR__ . '/_campaign_banner.php'; ?>
@@ -262,7 +253,7 @@ $interviewMetrics = [
                 <span class="la-chip la-chip-emerald"><?= $callFilter === 'received' ? 'Call Received' : 'Today Call Not Received' ?></span>
             <?php endif; ?>
         </div>
-        <span class="text-muted">Tick cards or use <strong>Bulk Call</strong> above for follow-up calls</span>
+        <span class="text-muted"><?= $hasOutboundPhone ? 'Tick cards or use <strong>Bulk Call</strong> above for follow-up calls' : 'Update stage, schedule slots, or review OpenAI notes &amp; transcripts below' ?></span>
     </div>
 
     <div class="call-card-grid" role="list" aria-label="HR Interview pipeline">
@@ -428,7 +419,7 @@ $interviewMetrics = [
                             </div>
                             <button type="button" class="btn btn-secondary btn-sm" data-edit-interview="<?= $e($ivJson) ?>">Schedule</button>
                         <?php endif; ?>
-                        <?php if ($canCall && !$isDnc): ?>
+                        <?php if ($canCall && !$isDnc && $hasOutboundPhone): ?>
                             <button type="button" class="btn btn-primary btn-sm" data-trigger-call data-lead-id="<?= $lid ?>" data-call-department="HR Interview" data-lead-name="<?= $e($displayName) ?>" data-lead-phone="<?= $e((string) $iv['phone']) ?>">Call</button>
                         <?php endif; ?>
                         <?php if ($waDigits !== ''): ?>

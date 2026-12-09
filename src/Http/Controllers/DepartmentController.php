@@ -131,7 +131,7 @@ final class DepartmentController
                     ? $this->c->vozon->cachedAgentsResult()
                     : $this->c->vozon->listAgents();
                 $ivVozonAgents = $ivAgentRes['agents'] ?? [];
-                $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($ivVozonAgents);
+                $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($ivVozonAgents, (string) ($dept['vozon_agent_id'] ?? ''));
             }
 
             $ivSources = array_values(array_unique(array_merge(
@@ -178,7 +178,7 @@ final class DepartmentController
         }
         $vozonAgents = $vozonAgentResult['agents'] ?? [];
         $vozonKeyRejected = (int) ($vozonAgentResult['http_code'] ?? 0) === 401;
-        $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($vozonAgents);
+        $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($vozonAgents, (string) ($dept['vozon_agent_id'] ?? ''));
 
         $allowedStages = StageCatalog::stagesFor($deptName);
         $stageFilter = $req->query('stage', $req->query('status'));
@@ -498,6 +498,31 @@ final class DepartmentController
         }
         $sourceLabel = $req->postString('filter_source') !== '' ? SourceCatalog::normalize($req->postString('filter_source')) : 'Filtered Batch';
 
+        $agentId = in_array($deptName, ['HR Calling', 'HR Interview'], true)
+            ? (trim((string) ($dept['vozon_agent_id'] ?? '')) ?: trim($req->postString('launch_agent_id')))
+            : trim($req->postString('launch_agent_id'));
+
+        if ($deptName === 'HR Interview' && $this->c->vozon->isConfigured() && $agentId !== '') {
+            $agList = $this->c->vozon->listAgents(false);
+            $boundAgentLabel = $agentId;
+            $boundOwnPhone = '';
+            foreach ($agList['agents'] ?? [] as $agRow) {
+                if ((string) ($agRow['id'] ?? '') === $agentId) {
+                    $boundAgentLabel = (string) ($agRow['name'] ?? $agentId);
+                    $boundOwnPhone = trim((string) ($agRow['phone'] ?? ''));
+                    break;
+                }
+            }
+            if ($boundOwnPhone === '' && method_exists($this->c->vozon, 'resolveOutboundPhoneNumber')) {
+                $resolved = $this->c->vozon->resolveOutboundPhoneNumber($agentId);
+                $boundOwnPhone = trim((string) ($resolved['number'] ?? ''));
+            }
+            if ($boundOwnPhone === '') {
+                $_SESSION['flash_err'] = "Calling is disabled for HR Interview: connect an Outbound or Both phone number to '{$boundAgentLabel}' in Vozon Phone Numbers first. Analysis & pipeline tracking remain active.";
+                return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode($deptName)));
+            }
+        }
+
         $created = $this->c->campaignService->createCampaign([
             'department_id' => $deptId,
             'name' => $campaignName,
@@ -517,9 +542,6 @@ final class DepartmentController
         }
 
         $campaignId = (int) $created['campaign_id'];
-        $agentId = in_array($deptName, ['HR Calling', 'HR Interview'], true)
-            ? (trim((string) ($dept['vozon_agent_id'] ?? '')) ?: trim($req->postString('launch_agent_id')))
-            : trim($req->postString('launch_agent_id'));
         $launched = $this->c->campaignService->launchCampaign(
             $campaignId,
             $agentId,
@@ -810,25 +832,35 @@ final class DepartmentController
     }
 
     /**
+     * Resolves only the phone number actually connected to the department's bound agent.
+     *
      * @param list<array<string, mixed>> $agents
      */
-    private function resolveSharedPhoneDisplay(array $agents): string
+    private function resolveSharedPhoneDisplay(array $agents, string $agentId = ''): string
     {
+        if ($agentId === '') {
+            return '';
+        }
+        foreach ($agents as $ag) {
+            if ((string) ($ag['id'] ?? '') === $agentId) {
+                $p = trim((string) ($ag['phone'] ?? ''));
+                if ($p !== '') {
+                    return $p;
+                }
+            }
+        }
         if (method_exists($this->c->vozon, 'cachedPhoneNumbersResult')) {
             $cachedPhones = $this->c->vozon->cachedPhoneNumbersResult();
             foreach ($cachedPhones['numbers'] ?? [] as $num) {
+                if ((string) ($num['agent_id'] ?? '') !== $agentId) {
+                    continue;
+                }
                 $dir = strtolower(trim((string) ($num['direction'] ?? '')));
                 $st = strtolower(trim((string) ($num['status'] ?? '')));
                 $val = trim((string) ($num['number'] ?? ''));
                 if ($val !== '' && ($dir === '' || in_array($dir, ['outbound', 'both'], true)) && ($st === '' || in_array($st, ['ready', 'active'], true))) {
                     return $val;
                 }
-            }
-        }
-        foreach ($agents as $ag) {
-            $p = trim((string) ($ag['phone'] ?? ''));
-            if ($p !== '') {
-                return $p;
             }
         }
         return '';
