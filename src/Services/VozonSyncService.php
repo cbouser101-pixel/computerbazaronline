@@ -31,6 +31,7 @@ final class VozonSyncService
     private Logger $logger;
     private ?CrmWebhookRepository $crmWebhooks;
     private bool $crmWebhookEnabled;
+    private bool $openAiEnabled;
 
     public function __construct(
         Database $db,
@@ -42,7 +43,8 @@ final class VozonSyncService
         CampaignRepository $campaigns,
         Logger $logger,
         ?CrmWebhookRepository $crmWebhooks = null,
-        bool $crmWebhookEnabled = false
+        bool $crmWebhookEnabled = false,
+        bool $openAiEnabled = false
     ) {
         $this->db = $db;
         $this->vozon = $vozon;
@@ -54,6 +56,7 @@ final class VozonSyncService
         $this->logger = $logger;
         $this->crmWebhooks = $crmWebhooks;
         $this->crmWebhookEnabled = $crmWebhookEnabled;
+        $this->openAiEnabled = $openAiEnabled;
     }
 
     /**
@@ -685,6 +688,14 @@ final class VozonSyncService
         } else {
             $openAi = null;
         }
+        $awaitingOpenAi = $this->openAiEnabled
+            && $openAi === null
+            && trim($effectiveTranscript) !== ''
+            && in_array(strtolower($status), ['completed', 'ended', 'user-ended', 'agent-ended', 'success'], true);
+        if ($awaitingOpenAi && $mappedOutcome === 'Interview Interested') {
+            // Defer HR Interview routing until OpenAI analyzes the full conversation.
+            $mappedOutcome = 'Call Received';
+        }
 
         $sentimentRaw = $call['sentiment'] ?? ($existingAnalysis['sentiment'] ?? 'neutral');
         if (is_array($sentimentRaw)) {
@@ -813,7 +824,7 @@ final class VozonSyncService
                     ]);
                     $updated = true;
 
-                    if ($mappedOutcome === 'Interview Interested' && $existingDeptName === 'HR Calling') {
+                    if (!$awaitingOpenAi && $mappedOutcome === 'Interview Interested' && $existingDeptName === 'HR Calling') {
                         $this->routeToHrInterview($leadId);
                     }
                 } elseif ($isPlaceholder && $contactName !== '') {
@@ -843,7 +854,7 @@ final class VozonSyncService
                 ]);
                 $created = true;
 
-                if ($mappedOutcome === 'Interview Interested' && $deptName === 'HR Calling') {
+                if (!$awaitingOpenAi && $mappedOutcome === 'Interview Interested' && $deptName === 'HR Calling') {
                     $this->routeToHrInterview($leadId);
                 }
             }

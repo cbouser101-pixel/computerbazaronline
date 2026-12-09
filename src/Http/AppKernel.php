@@ -149,6 +149,7 @@ final class AppKernel
         $r->get('/calls.php', [$callCtrl, 'index'], $auth('calls.view'));
         $r->get('/calls/live-status', [$callCtrl, 'liveStatus'], $auth('calls.view'));
         $r->post('/calls/sync', [$callCtrl, 'syncNow'], $auth('leads.call'));
+        $r->post('/calls/analyze-pending', [$callCtrl, 'analyzePending'], $auth('leads.call'));
         $r->post('/calls/delete', [$callCtrl, 'delete'], $auth('calls.delete'));
         $r->post('/calls/outcome', [$callCtrl, 'saveOutcome'], $auth('leads.edit'));
         $r->post('/calls/trigger', [$callCtrl, 'triggerManual'], $auth('leads.call'));

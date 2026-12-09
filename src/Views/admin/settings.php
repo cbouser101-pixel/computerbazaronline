@@ -57,6 +57,25 @@ $csrf = CsrfGuard::token();
             </div>
             <button type="submit" class="btn btn-primary" <?= !$cryptoReady ? 'disabled' : '' ?>>Save Encrypted Secrets</button>
         </form>
+        <?php $oa = $openAiStats ?? ['configured' => false, 'model' => 'gpt-4.1-mini', 'pending' => 0, 'failed' => 0, 'done' => 0]; ?>
+        <hr class="mt-16 mb-12">
+        <div class="card-header-clean">
+            <h3 class="card-title-clean">OpenAI Conversation Analysis</h3>
+            <form method="POST" action="/calls/analyze-pending" class="inline-form">
+                <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                <input type="hidden" name="return_to" value="/settings">
+                <button type="submit" class="btn btn-secondary btn-sm" <?= empty($oa['configured']) ? 'disabled' : '' ?>>
+                    Analyze Pending Calls (<?= (int) (($oa['pending'] ?? 0) + ($oa['failed'] ?? 0)) ?>)
+                </button>
+            </form>
+        </div>
+        <p class="text-muted">
+            Status: <span class="badge <?= !empty($oa['configured']) ? 'badge-success' : 'badge-neutral' ?>"><?= !empty($oa['configured']) ? 'Configured' : 'Not Configured' ?></span>
+            · Model: <span class="mono"><?= $e((string) ($oa['model'] ?? 'gpt-4.1-mini')) ?></span>
+            · Analyzed: <strong><?= (int) ($oa['done'] ?? 0) ?></strong>
+            · Pending: <strong><?= (int) ($oa['pending'] ?? 0) ?></strong>
+            <?php if ((int) ($oa['failed'] ?? 0) > 0): ?> · Retry queued: <strong><?= (int) $oa['failed'] ?></strong><?php endif; ?>
+        </p>
     </section>
 
     <section class="software-card">

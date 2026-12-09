@@ -125,6 +125,8 @@ final class Container
             (string) $appConfig->get('vozon.default_agent_id', ''),
             (int) $appConfig->get('worker.lease_seconds', 120)
         );
+        $openAiKey = trim($this->settingsRepo->get('openai_api_key', (string) $appConfig->get('openai.api_key', '')));
+        $openAiModel = trim($this->settingsRepo->get('openai_model', (string) $appConfig->get('openai.model', 'gpt-4.1-mini'))) ?: 'gpt-4.1-mini';
         $this->syncService = new VozonSyncService(
             $db,
             $this->vozon,
@@ -136,7 +138,8 @@ final class Container
             $logger,
             $this->crmWebhookRepo,
             (string) $appConfig->get('crm.result_webhook_url', '') !== ''
-                && (string) $appConfig->get('crm.result_webhook_secret', '') !== ''
+                && (string) $appConfig->get('crm.result_webhook_secret', '') !== '',
+            $openAiKey !== ''
         );
         $this->crmPullService = new CrmPullService(
             $this->crmConnectorRepo,
@@ -165,8 +168,8 @@ final class Container
         $this->callAnalysisService = new OpenAiCallAnalysisService(
             $pdo,
             $logger,
-            (string) $appConfig->get('openai.api_key', ''),
-            (string) $appConfig->get('openai.model', 'gpt-4.1-mini'),
+            $openAiKey,
+            $openAiModel,
             null,
             $this->interviewRepo
         );

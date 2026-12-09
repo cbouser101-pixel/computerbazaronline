@@ -49,10 +49,16 @@ final class CallRepository
         $now = Clock::utcNow();
 
         if ($existing) {
+            $newTx = trim((string) ($data['transcription'] ?? ''));
+            $oldTx = trim((string) ($existing['transcription'] ?? ''));
+            $txChanged = $newTx !== '' && $newTx !== $oldTx;
+            $resetAiSql = $txChanged
+                ? ", `ai_analysis_status` = 'pending', `ai_analysis_locked_until` = NULL, `ai_analysis_error` = NULL"
+                : '';
             $stmt = $this->pdo->prepare(
                 'UPDATE `calls` SET `lead_id` = ?, `department_id` = COALESCE(?, `department_id`), `campaign_id` = COALESCE(?, `campaign_id`),
                  `agent_id` = ?, `agent_name` = ?, `from_number` = ?, `to_number` = ?, `direction` = ?, `status` = ?, `duration_sec` = ?,
-                 `recording_url` = COALESCE(?, `recording_url`), `transcription` = COALESCE(?, `transcription`), `analysis_json` = ?, `started_at` = ?, `updated_at` = ?
+                 `recording_url` = COALESCE(?, `recording_url`), `transcription` = COALESCE(?, `transcription`), `analysis_json` = ?, `started_at` = ?, `updated_at` = ?' . $resetAiSql . '
                  WHERE `id` = ?'
             );
             $stmt->execute([

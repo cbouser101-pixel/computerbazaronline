@@ -162,6 +162,7 @@ final class AdminController
                 'last_received_at' => $whStats['last_received_at'] ?? null,
                 'last_event_type' => $whLastEvent['event_type'] ?? '',
             ],
+            'openAiStats' => $this->c->callAnalysisService->stats(),
             'dbDriver' => $this->c->db->driver(),
             'user' => $this->c->auth->user(),
             'departments' => $this->c->deptRepo->allEnabledWithCounts(),

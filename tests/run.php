@@ -2242,5 +2242,120 @@ $t->run('All filters on HR Calling, HR Interview, Calls, and AI call-to-intervie
     $t->assertTrue(($boardToday['today_interested'] ?? 0) >= 2, 'HR Interview board must count Today Interested candidates');
 });
 
+$t->run('OpenAI analyzes full conversation before HR Interview routing and processes >10 batch size', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $pdo = $c->db->pdo();
+
+    // Create syncService with openAiEnabled = true
+    $syncAiFirst = new \LeadOps\Services\VozonSyncService(
+        $c->db,
+        $c->vozon,
+        $c->callRepo,
+        $c->leadRepo,
+        $c->deptRepo,
+        $c->interviewRepo,
+        $c->campaignRepo,
+        $c->logger,
+        $c->crmWebhookRepo,
+        false,
+        true
+    );
+
+    $leadId = (int) $c->ingestionService->ingest([
+        'name' => 'Rohan Singh',
+        'phone' => '9810088801',
+        'source' => 'WorkIndia',
+        'department' => 'HR Calling',
+    ], false)['lead_id'];
+
+    $whPayload = [
+        'eventId' => 'evt_ai_gate_1',
+        'event' => 'call.completed',
+        'call' => [
+            'id' => 'vz_ai_gate_1',
+            'agentId' => 'agent_hr_live',
+            'agentName' => 'HR-CBO Live',
+            'direction' => 'outbound',
+            'status' => 'completed',
+            'durationSeconds' => 55,
+            'callerNumber' => '+918071583001',
+            'calledNumber' => '+919810088801',
+            'transcript' => [
+                ['role' => 'assistant', 'text' => 'Are you interested in the role?'],
+                ['role' => 'user', 'text' => 'Yes, I am interested in this job.'],
+            ],
+            'metadata' => ['leadId' => (string) $leadId],
+        ],
+    ];
+    $syncAiFirst->processWebhook($whPayload, json_encode($whPayload));
+
+    // Must NOT route to HR Interview until OpenAI analyzes the full conversation
+    $leadBefore = $c->leadRepo->findById($leadId);
+    $t->assertSame('HR Calling', $leadBefore['department_name']);
+    $t->assertSame('Call Received', $leadBefore['call_status']);
+    $t->assertSame(0, (int) $pdo->query('SELECT COUNT(*) FROM interviews WHERE lead_id = ' . $leadId)->fetchColumn());
+
+    // Now run OpenAI analysis -> moves to HR Interview
+    $hrDeptId = (int) $c->deptRepo->findByName('HR Calling')['id'];
+    for ($k = 1; $k <= 14; $k++) {
+        $lid = (int) $c->ingestionService->ingest([
+            'name' => 'BatchLead' . $k,
+            'phone' => '98100881' . str_pad((string) $k, 2, '0', STR_PAD_LEFT),
+            'source' => 'WorkIndia',
+            'department' => 'HR Calling',
+        ], false)['lead_id'];
+        $cid = $c->callRepo->upsertByProviderCallId([
+            'provider_call_id' => 'vz_batch_' . $k,
+            'lead_id' => $lid,
+            'department_id' => $hrDeptId,
+            'agent_id' => 'agent_hr_live',
+            'to_number' => '+9198100881' . str_pad((string) $k, 2, '0', STR_PAD_LEFT),
+            'direction' => 'outbound',
+            'status' => 'completed',
+            'duration_sec' => 40,
+            'transcription' => 'Assistant: Hello. User: Just checking timing ' . $k,
+            'analysis_json' => json_encode(['outcome' => 'Call Received']),
+            'started_at' => gmdate('Y-m-d H:i:s'),
+        ]);
+        $pdo->prepare('UPDATE `leads` SET `vozon_call_id` = ? WHERE `id` = ?')->execute(['vz_batch_' . $k, $lid]);
+    }
+
+    $aiService = new \LeadOps\Services\OpenAiCallAnalysisService($pdo, $c->logger, 'test-key', 'gpt-4.1-mini', static function (array $body): array {
+        $userPrompt = (string) ($body['input'][2]['content'] ?? '');
+        $isRohan = str_contains($userPrompt, 'interested in this job');
+        return ['status' => 'completed', 'output' => [['content' => [['type' => 'output_text', 'text' => json_encode([
+            'summary' => $isRohan ? 'Interested candidate ready for interview.' : 'Just asked general info.',
+            'interest' => $isRohan ? 'interested' : 'not_interested',
+            'interview_ready' => $isRohan ? 'yes' : 'no',
+            'reason' => 'Full conversation analyzed by OpenAI.',
+            'candidate_name' => '',
+            'city' => 'Bhilwara',
+            'interview_notes' => 'Analyzed by OpenAI.',
+            'slot_agreed' => false,
+            'interview_date' => '',
+            'interview_time' => '',
+        ])]]]]];
+    }, $c->interviewRepo);
+
+    // 15 pending calls (1 gate + 14 batch) must all be analyzed in a single processPending(25) call (previous cap was 10)
+    $t->assertSame(15, $aiService->processPending(25));
+    $t->assertSame(0, $aiService->pendingCount());
+    $t->assertSame('HR Interview', $c->leadRepo->findById($leadId)['department_name']);
+    $t->assertSame('Interview Interested', $c->leadRepo->findById($leadId)['call_status']);
+    $t->assertSame(1, (int) $pdo->query('SELECT COUNT(*) FROM interviews WHERE lead_id = ' . $leadId)->fetchColumn());
+    // Non-interested batch call must stay in HR Calling
+    $t->assertSame(1, (int) $pdo->query('SELECT COUNT(*) FROM interviews')->fetchColumn());
+
+    // Transcript change must reset ai_analysis_status back to pending
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'vz_batch_1',
+        'lead_id' => $leadId,
+        'department_id' => $hrDeptId,
+        'transcription' => 'Assistant: Updated call. User: Yes I will come for interview!',
+        'analysis_json' => json_encode(['outcome' => 'Call Received']),
+    ]);
+    $t->assertSame(1, $aiService->pendingCount());
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

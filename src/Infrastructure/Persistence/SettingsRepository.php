@@ -20,9 +20,13 @@ final class SettingsRepository
 
     public function get(string $key, string $default = ''): string
     {
-        $stmt = $this->pdo->prepare('SELECT `setting_value`, `is_encrypted` FROM `system_settings` WHERE `setting_key` = ? LIMIT 1');
-        $stmt->execute([$key]);
-        $row = $stmt->fetch();
+        try {
+            $stmt = $this->pdo->prepare('SELECT `setting_value`, `is_encrypted` FROM `system_settings` WHERE `setting_key` = ? LIMIT 1');
+            $stmt->execute([$key]);
+            $row = $stmt->fetch();
+        } catch (\Throwable $e) {
+            return $default;
+        }
         if (!$row) {
             return $default;
         }

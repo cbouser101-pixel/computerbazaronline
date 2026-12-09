@@ -148,18 +148,18 @@ $boundAgentNoPhone = $boundAgentId !== '' && $boundAgentObj !== null && $effecti
     </div>
 
     <div class="la-toolbar-split">
-        <div class="la-pill-group" aria-label="Interview date shortcuts">
-            <span class="text-muted">Scheduled:</span>
-            <a href="<?= $e($filterUrl([], ['scheduled_date'])) ?>" class="la-pill <?= $scheduledDate === '' ? 'active' : '' ?>">All dates</a>
-            <a href="<?= $e($filterUrl(['scheduled_date' => $todayIstDate], $stageFilter === 'Pending Scheduling' ? ['stage'] : [])) ?>" class="la-pill <?= $scheduledDate === $todayIstDate ? 'active' : '' ?>">Today · <?= $e($todayIstDate) ?></a>
-            <a href="<?= $e($filterUrl(['scheduled_date' => $yesterdayIst], $stageFilter === 'Pending Scheduling' ? ['stage'] : [])) ?>" class="la-pill <?= $scheduledDate === $yesterdayIst ? 'active' : '' ?>">Yesterday · <?= $e($yesterdayIst) ?></a>
-        </div>
-
         <div class="la-pill-group" aria-label="Interested call date shortcuts">
             <span class="text-muted">Interested call:</span>
             <a href="<?= $e($filterUrl([], ['interest_date'])) ?>" class="la-pill <?= $interestDate === '' ? 'active' : '' ?>">All</a>
-            <a href="<?= $e($filterUrl(['interest_date' => $todayIstDate])) ?>" class="la-pill <?= $interestDate === $todayIstDate ? 'active' : '' ?>">Today <span class="la-pill-cnt"><?= (int) ($interviewBoard['today_interested'] ?? 0) ?></span></a>
-            <a href="<?= $e($filterUrl(['interest_date' => $yesterdayIst])) ?>" class="la-pill <?= $interestDate === $yesterdayIst ? 'active' : '' ?>">Yesterday</a>
+            <a href="<?= $e($filterUrl(['interest_date' => $todayIstDate], ['scheduled_date'])) ?>" class="la-pill <?= $interestDate === $todayIstDate ? 'active' : '' ?>">Today · <?= $e($todayIstDate) ?> <span class="la-pill-cnt"><?= (int) ($interviewBoard['today_interested'] ?? 0) ?></span></a>
+            <a href="<?= $e($filterUrl(['interest_date' => $yesterdayIst], ['scheduled_date'])) ?>" class="la-pill <?= $interestDate === $yesterdayIst ? 'active' : '' ?>">Yesterday</a>
+        </div>
+
+        <div class="la-pill-group" aria-label="Interview date shortcuts">
+            <span class="text-muted">Scheduled slot:</span>
+            <a href="<?= $e($filterUrl([], ['scheduled_date'])) ?>" class="la-pill <?= $scheduledDate === '' ? 'active' : '' ?>">All dates</a>
+            <a href="<?= $e($filterUrl(['scheduled_date' => $todayIstDate], $stageFilter === 'Pending Scheduling' ? ['stage', 'interest_date'] : ['interest_date'])) ?>" class="la-pill <?= $scheduledDate === $todayIstDate ? 'active' : '' ?>">Scheduled Today <span class="la-pill-cnt"><?= (int) ($counts['Today Total'] ?? 0) ?></span></a>
+            <a href="<?= $e($filterUrl(['scheduled_date' => $yesterdayIst], $stageFilter === 'Pending Scheduling' ? ['stage', 'interest_date'] : ['interest_date'])) ?>" class="la-pill <?= $scheduledDate === $yesterdayIst ? 'active' : '' ?>">Yesterday · <?= $e($yesterdayIst) ?></a>
         </div>
     </div>
 
@@ -197,8 +197,12 @@ $boundAgentNoPhone = $boundAgentId !== '' && $boundAgentObj !== null && $effecti
 
 <?php if ($scheduledDate !== '' && $interviewBoard['total'] === 0): ?>
     <div class="hr-scope-bar" role="status">
-        <span>No interviews are scheduled for <?= $e($scheduledDate) ?>. <?= (int) ($pendingInterviewCount ?? 0) ?> candidate(s) still need an interview date.</span>
-        <a href="<?= $e($filterUrl(['stage' => 'Pending Scheduling'], ['scheduled_date'])) ?>">View candidates needing scheduling</a>
+        <span>No interviews have a scheduled slot on <?= $e($scheduledDate) ?>. <?= (int) ($pendingInterviewCount ?? 0) ?> candidate(s) still need an interview date.</span>
+        <span>
+            <a href="<?= $e($filterUrl(['interest_date' => $scheduledDate], ['scheduled_date', 'stage'])) ?>">View interested calls from <?= $e($scheduledDate) ?></a>
+            ·
+            <a href="<?= $e($filterUrl(['stage' => 'Pending Scheduling'], ['scheduled_date'])) ?>">View candidates needing scheduling</a>
+        </span>
     </div>
 <?php endif; ?>
 

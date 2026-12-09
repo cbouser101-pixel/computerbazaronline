@@ -49,7 +49,7 @@ final class DepartmentController
         if (PHP_SAPI !== 'cli' && in_array($deptName, ['HR Calling', 'HR Interview'], true)) {
             $syncStatus = $this->c->syncService->syncStampStatus(5, $this->c->rootPath . '/storage/vozon_sync.stamp');
             if ($this->c->callAnalysisService->pendingCount() > 0) {
-                $this->c->callAnalysisService->processPending(3);
+                $this->c->callAnalysisService->processPending(8);
             }
         }
         $sourceFilter = trim($req->query('source'));

@@ -25,6 +25,9 @@ final class InterviewController
         $syncStatus = PHP_SAPI !== 'cli'
             ? $this->c->syncService->syncStampStatus(60, $this->c->rootPath . '/storage/vozon_sync.stamp')
             : null;
+        if (PHP_SAPI !== 'cli' && $this->c->callAnalysisService->pendingCount() > 0) {
+            $this->c->callAnalysisService->processPending(8);
+        }
         $dept = $this->c->deptRepo->findByName('HR Interview');
         $deptId = $dept ? (int) $dept['id'] : 0;
         $stageFilter = $req->query('stage');
@@ -109,6 +112,9 @@ final class InterviewController
         $department = $this->c->deptRepo->findByName('HR Interview');
         if ($user === null || $department === null || !RbacPolicy::canAccessDepartment($user, (int) $department['id'])) {
             return Response::json(['error' => 'Access denied'], 403);
+        }
+        if (PHP_SAPI !== 'cli' && $this->c->callAnalysisService->pendingCount() > 0) {
+            $this->c->callAnalysisService->processPending(8);
         }
         return Response::json([
             'counts' => $this->c->interviewRepo->summaryCounts(),

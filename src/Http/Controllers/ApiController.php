@@ -306,7 +306,7 @@ final class ApiController
 
         $res = $this->c->syncService->processWebhook($payload, $rawBody, $webhookIdHeader);
         if (empty($res['duplicate']) && $this->c->callAnalysisService->pendingCount() > 0) {
-            $this->c->callAnalysisService->processPending(2);
+            $this->c->callAnalysisService->processPending(5);
         }
         if ($this->c->rootPath !== '') {
             @file_put_contents(
@@ -422,7 +422,7 @@ final class ApiController
         $scheduled = $this->c->campaignService->processDueScheduledCampaigns();
         $dispatched = $this->c->dispatchService->dispatchDueJobs((int) $this->c->appConfig->get('worker.batch_size', 10));
         $crmCallbacks = $this->c->crmWebhookService->deliverDueEvents((int) $this->c->appConfig->get('worker.batch_size', 10));
-        $analyzed = $this->c->callAnalysisService->processPending(1);
+        $analyzed = $this->c->callAnalysisService->processPending(15);
         return Response::json([
             'success' => true,
             'scheduled_started' => $scheduled,
@@ -439,6 +439,9 @@ final class ApiController
     {
         $full = $req->query('full') === '1';
         $res = $this->c->syncService->syncIncremental($full);
+        if (!empty($res['success']) && $this->c->callAnalysisService->pendingCount($full) > 0) {
+            $res['calls_analyzed'] = $this->c->callAnalysisService->processPending($full ? 50 : 15, $full);
+        }
         return Response::json($res, $res['success'] ? 200 : 503);
     }
 }

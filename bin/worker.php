@@ -40,7 +40,7 @@ $runTick = static function () use ($container, &$tickCount): void {
             (string) json_encode(['ts' => time(), 'error' => $errMsg, 'source' => 'worker'])
         );
     }
-    $analyzed = $container->callAnalysisService->processPending(5);
+    $analyzed = $container->callAnalysisService->processPending(25);
     if (
         ($crmPull['connectors_run'] ?? 0) > 0
         || ($crmPull['leads_created'] ?? 0) > 0

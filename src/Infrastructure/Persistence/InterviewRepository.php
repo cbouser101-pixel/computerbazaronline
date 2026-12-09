@@ -592,11 +592,15 @@ final class InterviewRepository
             return;
         }
         [$start, $end] = Clock::istDayRangeUtc($interestDate);
+        $hasInterestedCallExpr = "EXISTS (SELECT 1 FROM `calls` ic INNER JOIN `call_logs` il ON il.call_id = ic.id
+            WHERE ic.lead_id = i.lead_id AND ic.deleted_at IS NULL
+              AND il.id = (SELECT MAX(il2.id) FROM `call_logs` il2 WHERE il2.call_id = ic.id)
+              AND il.status_assigned = 'Interview Interested')";
         $where[] = "(EXISTS (SELECT 1 FROM `calls` ic INNER JOIN `call_logs` il ON il.call_id = ic.id
             WHERE ic.lead_id = i.lead_id AND ic.deleted_at IS NULL AND ic.started_at BETWEEN ? AND ?
               AND il.id = (SELECT MAX(il2.id) FROM `call_logs` il2 WHERE il2.call_id = ic.id)
               AND il.status_assigned = 'Interview Interested')
-            OR (l.call_status = 'Interview Interested' AND i.created_at BETWEEN ? AND ?))";
+            OR (l.call_status = 'Interview Interested' AND NOT {$hasInterestedCallExpr} AND i.created_at BETWEEN ? AND ?))";
         array_push($params, $start, $end, $start, $end);
     }
 }

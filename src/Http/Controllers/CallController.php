@@ -271,7 +271,7 @@ final class CallController
             }
         }
         if (!empty($res['success'])) {
-            $res['calls_analyzed'] = $this->c->callAnalysisService->processPending($quick ? 3 : 20);
+            $res['calls_analyzed'] = $this->c->callAnalysisService->processPending($quick ? 8 : 50, !$quick);
         }
         if ($req->wantsJson()) {
             $sig = $this->c->callRepo->liveActivitySignature();
@@ -292,6 +292,40 @@ final class CallController
                 (int) $res['updated_leads']
             );
         }
+        return Response::redirect($returnTo);
+    }
+
+    public function analyzePending(Request $req): Response
+    {
+        $user = $this->c->auth->user();
+        $returnTo = trim($req->postString('return_to', '/settings'));
+        if ($returnTo === '' || !str_starts_with($returnTo, '/') || str_starts_with($returnTo, '//')) {
+            $returnTo = '/settings';
+        }
+        if (!$this->c->callAnalysisService->isConfigured()) {
+            $_SESSION['flash_err'] = 'OpenAI API key is not configured in .env or Settings.';
+            return $req->wantsJson()
+                ? Response::json(['success' => false, 'error' => 'OpenAI API key not configured.'], 400)
+                : Response::redirect($returnTo);
+        }
+        $analyzed = $this->c->callAnalysisService->processPending(80, true);
+        $remaining = $this->c->callAnalysisService->pendingCount(true);
+        if ($user !== null) {
+            $this->c->auditRepo->log((int) $user['id'], (string) $user['username'], 'openai_batch_analysis', 'calls', 'analyze', [
+                'analyzed' => $analyzed,
+                'remaining' => $remaining,
+                'model' => $this->c->callAnalysisService->model(),
+            ], $req->ip());
+        }
+        if ($req->wantsJson()) {
+            return Response::json([
+                'success' => true,
+                'analyzed' => $analyzed,
+                'remaining' => $remaining,
+                'model' => $this->c->callAnalysisService->model(),
+            ]);
+        }
+        $_SESSION['flash_msg'] = "OpenAI ({$this->c->callAnalysisService->model()}) analyzed {$analyzed} call(s); {$remaining} pending remaining.";
         return Response::redirect($returnTo);
     }
 
@@ -322,7 +356,7 @@ final class CallController
 
         $pendingAi = $this->c->callAnalysisService->pendingCount();
         if ($pendingAi > 0 && PHP_SAPI !== 'cli') {
-            $analyzed = $this->c->callAnalysisService->processPending(2);
+            $analyzed = $this->c->callAnalysisService->processPending(8);
             if ($analyzed > 0) {
                 $pendingAi = $this->c->callAnalysisService->pendingCount();
                 $sig = $this->c->callRepo->liveActivitySignature($deptId, $agentId);
@@ -363,6 +397,11 @@ final class CallController
         $status = strtolower((string) ($call['status'] ?? ''));
         $isTerminal = CallClassifier::isTerminalStatus($status);
         $rawTranscript = (string) ($call['transcription'] ?? '');
+        if ($isTerminal && trim($rawTranscript) !== '' && ($call['ai_analysis_status'] ?? '') !== 'done' && $this->c->callAnalysisService->isConfigured()) {
+            $this->c->callAnalysisService->processPending(4);
+            $call = $this->c->callRepo->findByProviderCallId($providerCallId) ?? $call;
+            $rawTranscript = (string) ($call['transcription'] ?? '');
+        }
         $turns = CallClassifier::parseTurnsFromRaw($rawTranscript);
         $hasRecording = !empty($call['recording_url']);
 
