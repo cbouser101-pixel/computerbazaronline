@@ -49,9 +49,11 @@ $callPageUrl = static function (int $page) use ($currentParams): string {
                 $leadName = 'Name unavailable';
             }
             $status = strtolower((string) ($rc['status'] ?? 'unknown'));
+            $isLiveCall = CallClassifier::isActiveStatus($status);
             $statusClass = match (true) {
-                in_array($status, ['completed', 'ended', 'user-ended', 'agent-ended', 'success'], true) => 'pill-dot-success',
-                in_array($status, ['failed', 'busy', 'no-answer', 'missed', 'cancelled', 'canceled'], true) => 'pill-dot-danger',
+                in_array($status, CallClassifier::TERMINAL_SUCCESS_STATUSES, true) => 'pill-dot-success',
+                in_array($status, CallClassifier::TERMINAL_FAILURE_STATUSES, true) => 'pill-dot-danger',
+                $isLiveCall => 'pill-dot-warning',
                 default => 'pill-dot-info',
             };
             $analysis = json_decode((string) ($rc['analysis_json'] ?? ''), true);

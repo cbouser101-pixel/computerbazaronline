@@ -1856,5 +1856,235 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $t->assertTrue(count($logs) >= 4, 'Sync logs must record both push and pull activity');
 });
 
+$t->run('Live Vozon webhooks (hex/base64/timestamp/whsec_), live status, and multi-agent HR Calling work together', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents = [
+        ['id' => 'agent_hr_live', 'name' => 'HR-CBO Live', 'status' => 'Live'],
+        ['id' => 'agent_ai_hr', 'name' => 'AI HR CALLING', 'status' => 'Live'],
+    ];
+    [$c] = makeTestContainer($root, $vozon);
+    $_SESSION = [];
+    $c->userRepo->create('live_admin', 'live@test.local', 'Live Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('live_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+
+    $rawKeyBytes = random_bytes(32);
+    $whsec = 'whsec_' . rtrim(strtr(base64_encode($rawKeyBytes), '+/', '-_'), '=');
+    $c->settingsRepo->set('vozon_webhook_secret', $whsec, true, 1);
+
+    // 1. Live in-progress call arrives via X-AI-Voice-Signature (v1=<hex>) in data wrapper
+    $livePayload = json_encode([
+        'event' => 'call.started',
+        'data' => [
+            'id' => 'vz_live_multi_1',
+            'agent_id' => 'agent_ai_hr',
+            'agent' => ['id' => 'agent_ai_hr', 'name' => 'AI HR CALLING'],
+            'direction' => 'inbound',
+            'status' => 'in-progress',
+            'callerNumber' => '+919810055551',
+            'calledNumber' => '+918071583001',
+            'startedAt' => gmdate('c'),
+        ],
+    ]);
+    $v1Hex = 'v1=' . hash_hmac('sha256', $livePayload, $whsec);
+    $liveWhResp = $kernel->handle(new Request('POST', '/api/v1/webhooks/vozon', [], [], [], [
+        'HTTP_X_AI_VOICE_SIGNATURE' => $v1Hex,
+    ], $livePayload));
+    $t->assertSame(200, $liveWhResp->status());
+
+    $liveCall = $c->callRepo->findByProviderCallId('vz_live_multi_1');
+    $t->assertTrue($liveCall !== null && $liveCall['status'] === 'in-progress');
+    $t->assertSame('Pending Call', CallClassifier::classify(['status' => 'in-progress']));
+
+    // Live status reports 1 active call
+    $statusResp = $kernel->handle(new Request('GET', '/calls/live-status', ['department' => 'HR Calling'], [], [], []));
+    $t->assertSame(200, $statusResp->status());
+    $statusJson = json_decode($statusResp->body(), true);
+    $t->assertSame(1, $statusJson['active_calls']);
+
+    // 2. Completed update arrives via Standard Webhooks (whsec_ decoded base64 + Webhook-Id + Webhook-Timestamp)
+    $donePayload = json_encode([
+        'event' => 'call.completed',
+        'data' => [
+            'call' => [
+                'id' => 'vz_live_multi_1',
+                'agentId' => 'agent_ai_hr',
+                'agentName' => 'AI HR CALLING',
+                'direction' => 'inbound',
+                'status' => 'completed',
+                'durationSeconds' => 58,
+                'callerNumber' => '+919810055551',
+                'calledNumber' => '+918071583001',
+                'recordingUrl' => 'https://cdn.vozon.ai/audio/vz_live_multi_1.mp3',
+                'transcript' => [
+                    ['role' => 'assistant', 'text' => 'Hello, interested in the HR role?'],
+                    ['role' => 'user', 'text' => 'Yes, I am interested in an interview.'],
+                ],
+                'startedAt' => gmdate('c'),
+            ],
+        ],
+    ]);
+    $whId = 'msg_12345';
+    $whTs = (string) time();
+    $stdSig = 'v1,' . base64_encode(hash_hmac('sha256', $whId . '.' . $whTs . '.' . $donePayload, $rawKeyBytes, true));
+    $doneWhResp = $kernel->handle(new Request('POST', '/api/webhooks/vozon', [], [], [], [
+        'HTTP_WEBHOOK_ID' => $whId,
+        'HTTP_WEBHOOK_TIMESTAMP' => $whTs,
+        'HTTP_WEBHOOK_SIGNATURE' => $stdSig,
+    ], $donePayload));
+    $t->assertSame(200, $doneWhResp->status());
+
+    $doneCall = $c->callRepo->findByProviderCallId('vz_live_multi_1');
+    $t->assertSame('completed', $doneCall['status']);
+    $t->assertSame(58, (int) $doneCall['duration_sec']);
+
+    // 3. Timestamped sha256 header format (t=...,sha256=<hex>)
+    $oldPayload = json_encode([
+        'event' => 'call.completed',
+        'call' => [
+            'id' => 'vz_old_cbo_1',
+            'agentId' => 'agent_hr_live',
+            'agentName' => 'HR-CBO Live',
+            'direction' => 'outbound',
+            'status' => 'failed',
+            'durationSeconds' => 0,
+            'callerNumber' => '+918071583001',
+            'calledNumber' => '+919810055551',
+            'startedAt' => gmdate('c', time() - 3600),
+        ],
+    ]);
+    $tsHex = 't=' . $whTs . ',sha256=' . hash_hmac('sha256', $whTs . '.' . $oldPayload, $whsec);
+    $oldWhResp = $kernel->handle(new Request('POST', '/webhooks/vozon', [], [], [], [
+        'HTTP_X_VOZON_SIGNATURE' => $tsHex,
+    ], $oldPayload));
+    $t->assertSame(200, $oldWhResp->status());
+
+    // Older call must NOT overwrite newer completed call status on the lead
+    $leadAfterOld = $c->leadRepo->findById((int) $doneCall['lead_id']);
+    $t->assertSame('vz_live_multi_1', $leadAfterOld['vozon_call_id']);
+    $t->assertSame('Interview Interested', $leadAfterOld['call_status']);
+
+    // HR Calling page shows BOTH agents' calls by default, and filters when agent_id is given
+    $hrAllAgents = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
+    $t->assertSame(200, $hrAllAgents->status());
+    $t->assertTrue(str_contains($hrAllAgents->body(), 'vz_live_multi_1'));
+    $t->assertTrue(str_contains($hrAllAgents->body(), 'vz_old_cbo_1'));
+
+    $hrOnlyAiHr = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'agent_id' => 'agent_ai_hr'], [], [], []));
+    $t->assertTrue(str_contains($hrOnlyAiHr->body(), 'vz_live_multi_1'));
+    $t->assertTrue(!str_contains($hrOnlyAiHr->body(), 'vz_old_cbo_1'));
+});
+
+$t->run('All filters on HR Calling, HR Interview, Calls, and AI call-to-interview enrichment work end-to-end', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    [$c] = makeTestContainer($root, $vozon);
+    $_SESSION = [];
+    $uid = $c->userRepo->create('filter_boss', 'filter_boss@test.local', 'Filter Boss', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('filter_boss', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+    $pdo = $c->db->pdo();
+
+    // 1. Vozon metadata.source='ai_voice_platform' must map to 'Other Data', not 'ai_voice_platform'
+    $sig = 'sha256=' . hash_hmac('sha256', $whBody = json_encode([
+        'event' => 'call.completed',
+        'call' => [
+            'id' => 'vz_ai_enrich_1',
+            'agentId' => 'agent_hr_live',
+            'agentName' => 'AI HR CALLING',
+            'direction' => 'inbound',
+            'status' => 'completed',
+            'durationSeconds' => 140,
+            'callerNumber' => '+919810077771',
+            'calledNumber' => '+918071583001',
+            'transcript' => [
+                ['role' => 'assistant', 'text' => 'What is your name and city?'],
+                ['role' => 'user', 'text' => 'I am Vikram and I stay in Jaipur. I can come tomorrow at 11 AM.'],
+            ],
+            'metadata' => ['source' => 'ai_voice_platform'],
+            'startedAt' => gmdate('c'),
+        ],
+    ]), 'whsec_test_secret_123456');
+    $whResp = $kernel->handle(new Request('POST', '/api/v1/webhooks/vozon', [], [], [], ['HTTP_X_VOZON_SIGNATURE' => $sig], $whBody));
+    $t->assertSame(200, $whResp->status());
+
+    $lead1 = $c->leadRepo->findByPhoneAndOptionalDepartment('+919810077771');
+    $t->assertTrue($lead1 !== null);
+    $t->assertSame('Other Data', $lead1['source'], 'ai_voice_platform metadata source must normalize to Other Data');
+
+    // 2. OpenAI call analysis enriches lead name/city AND interview schedule/notes
+    $todayIst = Clock::istTodayDate();
+    $tomorrowIst = (new DateTimeImmutable('+1 day', new DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+    $aiService = new \LeadOps\Services\OpenAiCallAnalysisService($pdo, $c->logger, 'test-key', 'gpt-4.1-mini', static function () use ($tomorrowIst): array {
+        return ['status' => 'completed', 'output' => [['content' => [['type' => 'output_text', 'text' => json_encode([
+            'summary' => 'Vikram from Jaipur is interested in HR role and confirmed tomorrow at 11:00 AM.',
+            'interest' => 'interested',
+            'interview_ready' => 'yes',
+            'reason' => 'Confirmed interest and interview slot.',
+            'candidate_name' => 'Vikram Rathore',
+            'city' => 'Jaipur',
+            'interview_notes' => 'B.Com graduate from Jaipur; confirmed visit at 11:00 AM.',
+            'slot_agreed' => true,
+            'interview_date' => $tomorrowIst,
+            'interview_time' => '11:00',
+        ])]]]]];
+    }, $c->interviewRepo);
+    $t->assertSame(1, $aiService->processPending(5));
+
+    $leadAfterAi = $c->leadRepo->findById((int) $lead1['id']);
+    $t->assertSame('HR Interview', $leadAfterAi['department_name']);
+    $t->assertSame('Vikram Rathore', $leadAfterAi['name']);
+    $t->assertSame('Jaipur', $leadAfterAi['city']);
+
+    $ivRow = $pdo->query('SELECT * FROM interviews WHERE lead_id = ' . (int) $lead1['id'])->fetch(PDO::FETCH_ASSOC);
+    $t->assertTrue($ivRow !== false);
+    $t->assertSame('Scheduled', $ivRow['stage']);
+    $t->assertSame($tomorrowIst, $ivRow['scheduled_date']);
+    $t->assertSame('11:00:00', $ivRow['scheduled_time']);
+    $t->assertTrue(str_contains((string) $ivRow['interview_notes'], 'B.Com graduate from Jaipur'));
+
+    // 3. HR Interview filters: Today Total, Scheduled, source, search, call_filter, and interviewLiveRoot
+    $ivPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview'], [], [], []));
+    $t->assertSame(200, $ivPage->status());
+    $t->assertTrue(str_contains($ivPage->body(), 'id="interviewLiveRoot"'), 'HR Interview must expose interviewLiveRoot');
+    $t->assertTrue(str_contains($ivPage->body(), 'Vikram Rathore'));
+
+    $ivSchedTom = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview', 'stage' => 'Today Total', 'scheduled_date' => $tomorrowIst], [], [], []));
+    $t->assertSame(200, $ivSchedTom->status());
+    $t->assertTrue(str_contains($ivSchedTom->body(), 'Vikram Rathore'), 'Today Total with scheduled_date must match Scheduled record');
+
+    $ivTodayEmpty = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview', 'stage' => 'Today Total', 'scheduled_date' => $todayIst], [], [], []));
+    $t->assertTrue(!str_contains($ivTodayEmpty->body(), 'Vikram Rathore'), 'Tomorrow interview must not appear under today schedule');
+
+    $ivSearch = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview', 'q' => 'Jaipur', 'source' => 'Other Data'], [], [], []));
+    $t->assertTrue(str_contains($ivSearch->body(), 'Vikram Rathore'), 'Combined q + source filter on HR Interview must match');
+
+    // Candidate who missed a call earlier today AND answered later today must NOT appear in today_not_received
+    $missedTodayCallId = $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'vz_missed_earlier',
+        'lead_id' => (int) $lead1['id'],
+        'department_id' => (int) $c->deptRepo->findByName('HR Calling')['id'],
+        'agent_id' => 'agent_hr_live',
+        'to_number' => '+919810077771',
+        'direction' => 'outbound',
+        'status' => 'no-answer',
+        'started_at' => Clock::utcNow(),
+    ]);
+    $pdo->prepare("INSERT INTO call_logs (lead_id, call_id, provider_call_id, status_assigned, called_at) VALUES (?, ?, 'vz_missed_earlier', 'Not Received', ?)")
+        ->execute([(int) $lead1['id'], $missedTodayCallId, Clock::utcNow()]);
+    $ivNotRecv = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview', 'call_filter' => 'today_not_received'], [], [], []));
+    $t->assertTrue(!str_contains($ivNotRecv->body(), 'Vikram Rathore'), 'Candidate who already answered today must not appear in today_not_received');
+
+    // 4. HR Calling filters preserve stage across date pills and support agent_id + source + search
+    $hrStageToday = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'stage' => 'Interview Interested', 'date_preset' => 'today'], [], [], []));
+    $t->assertSame(200, $hrStageToday->status());
+    $t->assertTrue(str_contains($hrStageToday->body(), 'vz_ai_enrich_1'));
+    $t->assertTrue(str_contains($hrStageToday->body(), 'date_preset=today&amp;stage=Interview+Interested') || str_contains($hrStageToday->body(), 'stage=Interview+Interested&amp;date_preset=today'), 'Date pills must preserve active stage filter');
+
+    // 5. /calls ledger filters (status + direction + search)
+    $callsFilter = $kernel->handle(new Request('GET', '/calls', ['status' => 'completed', 'direction' => 'inbound', 'search' => '9810077771'], [], [], []));
+    $t->assertSame(200, $callsFilter->status());
+    $t->assertTrue(str_contains($callsFilter->body(), 'vz_ai_enrich_1'));
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

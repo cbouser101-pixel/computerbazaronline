@@ -47,7 +47,7 @@ final class DepartmentController
         $deptName = (string) $dept['name'];
         $syncStatus = null;
         if (PHP_SAPI !== 'cli' && in_array($deptName, ['HR Calling', 'HR Interview'], true)) {
-            $syncStatus = $this->c->syncService->syncStampStatus(60, $this->c->rootPath . '/storage/vozon_sync.stamp');
+            $syncStatus = $this->c->syncService->syncStampStatus(5, $this->c->rootPath . '/storage/vozon_sync.stamp');
         }
         $sourceFilter = trim($req->query('source'));
         if ($sourceFilter !== '') {
@@ -82,18 +82,14 @@ final class DepartmentController
         // Unified HR Interview Workspace
         if ($deptName === 'HR Interview') {
             $ivStage = $req->query('stage');
-            $legacyTodayFilter = $ivStage === 'Today Total';
-            if ($legacyTodayFilter) {
-                $ivStage = '';
-            }
-            if ($ivStage !== '' && !in_array($ivStage, StageCatalog::INTERVIEW_STAGES, true)) {
+            if ($ivStage !== '' && $ivStage !== 'Today Total' && !in_array($ivStage, StageCatalog::INTERVIEW_STAGES, true)) {
                 $ivStage = '';
             }
             $scheduledDate = trim($req->query('scheduled_date', $dateFrom));
             if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $scheduledDate)) {
                 $scheduledDate = '';
             }
-            if ($legacyTodayFilter && $scheduledDate === '') {
+            if ($ivStage === 'Today Total' && $scheduledDate === '') {
                 $scheduledDate = Clock::istTodayDate();
             }
             if ($ivStage === 'Pending Scheduling') {
@@ -122,6 +118,11 @@ final class DepartmentController
             $campaigns = $this->c->campaignRepo->listAll($deptId, 'all', '');
             $recentCalls = $this->c->callRepo->recentWithLeads($deptId, 15);
 
+            $ivSources = array_values(array_unique(array_merge(
+                $this->c->interviewRepo->distinctSources(),
+                $this->c->leadRepo->sourcesForDepartment($deptId)
+            )));
+            sort($ivSources);
             return Response::html($this->c->view->render('departments/hr_interview', [
                 'pageTitle' => 'HR Interview Pipeline',
                 'activeNav' => 'dept:' . $dept['slug'],
@@ -142,7 +143,7 @@ final class DepartmentController
                 'interviews' => $interviews,
                 'recentCalls' => $recentCalls,
                 'stages' => StageCatalog::INTERVIEW_STAGES,
-                'sources' => $this->c->leadRepo->sourcesForDepartment($deptId),
+                'sources' => $ivSources,
                 'campaigns' => $campaigns,
                 'stats' => $this->c->leadRepo->departmentStats($deptId),
                 'user' => $user,
@@ -197,9 +198,8 @@ final class DepartmentController
         $callHistory = $showRecentCalls ? [] : $this->c->callRepo->historyForLeads($leadIds, $deptId);
         $interviewMap = $deptName === 'HR Calling' && !$showRecentCalls ? $this->c->leadRepo->interviewMapForLeads($leadIds) : [];
 
-        $activeCallAgentId = $deptName === 'HR Calling' ? trim((string) ($dept['vozon_agent_id'] ?? '')) : '';
-        // Admins may inspect the connected agent's entire history. Other roles remain department scoped.
-        $callScopeDeptId = $deptName === 'HR Calling' && $activeCallAgentId !== '' && RbacPolicy::isAdmin($user)
+        $selectedAgentFilter = $deptName === 'HR Calling' ? trim($req->query('agent_id')) : '';
+        $callScopeDeptId = $deptName === 'HR Calling' && $selectedAgentFilter !== '' && RbacPolicy::isAdmin($user)
             ? null : $deptId;
         $stats = $this->c->leadRepo->departmentStats($deptId);
         $stageCounts = $this->c->leadRepo->stageCounts($deptId);
@@ -228,8 +228,8 @@ final class DepartmentController
             'date_to' => $dateTo,
             'sort' => $sort,
         ] : [];
-        if ($activeCallAgentId !== '') {
-            $callLogFilters['agent_id'] = $activeCallAgentId;
+        if ($selectedAgentFilter !== '') {
+            $callLogFilters['agent_id'] = $selectedAgentFilter;
         }
         $allTimeCallsCount = null;
         $hrCallingBoard = null;
@@ -237,7 +237,7 @@ final class DepartmentController
         if ($deptName === 'HR Calling') {
             $summaryFilters = $callLogFilters;
             unset($summaryFilters['outcome_stage']);
-            $agentCallSummary = $this->c->callRepo->outcomeSummary($callScopeDeptId, $activeCallAgentId, $summaryFilters);
+            $agentCallSummary = $this->c->callRepo->outcomeSummary($callScopeDeptId, $selectedAgentFilter, $summaryFilters);
             foreach (StageCatalog::stagesFor($deptName) as $stageName) {
                 $stageCounts[$stageName] = (int) ($agentCallSummary[$stageName] ?? 0);
             }
@@ -252,7 +252,7 @@ final class DepartmentController
             unset($allTimeFilters['date_preset'], $allTimeFilters['date_from'], $allTimeFilters['date_to']);
             $allTimeSummary = $datePreset === '' && $dateFrom === '' && $dateTo === ''
                 ? $agentCallSummary
-                : $this->c->callRepo->outcomeSummary($callScopeDeptId, $activeCallAgentId, $allTimeFilters);
+                : $this->c->callRepo->outcomeSummary($callScopeDeptId, $selectedAgentFilter, $allTimeFilters);
             $allTimeCallsCount = (int) $allTimeSummary['total'];
             $boardSummary = $agentCallSummary;
             $boardTodayFilters = $summaryFilters;
@@ -268,8 +268,10 @@ final class DepartmentController
                 'today' => $this->c->callRepo->scopedOutcomeSummary($callScopeDeptId, $boardTodayFilters),
                 'interviews' => $this->c->interviewRepo->filteredBoardCounts('', '', '', '', $boardLeadIds),
             ];
-            $latestCallStartedAt = $this->c->callRepo->latestStartedAt($callScopeDeptId, $activeCallAgentId);
+            $latestCallStartedAt = $this->c->callRepo->latestStartedAt($callScopeDeptId, $selectedAgentFilter);
         }
+        $liveSig = $this->c->callRepo->liveActivitySignature($callScopeDeptId, $selectedAgentFilter);
+        $callAgents = $deptName === 'HR Calling' ? $this->c->callRepo->distinctAgentsForScope($deptId) : [];
         $callPageSize = 50;
         $callPage = max(1, min(10000, (int) $req->query('call_page', '1')));
         $totalCallsCount = ($deptName === 'HR Calling' && $agentCallSummary !== null)
@@ -286,6 +288,15 @@ final class DepartmentController
         $calendarDays = [];
         if ($deptName !== 'HR Calling' && ($showCalendar || $dateFrom !== '')) {
             $calendarDays = $this->c->leadRepo->dailyCountsForMonth($deptId, $calMonth);
+        }
+
+        $deptSources = $this->c->leadRepo->sourcesForDepartment($deptId);
+        if ($deptName === 'HR Calling') {
+            $deptSources = array_values(array_unique(array_merge(
+                $deptSources,
+                $this->c->callRepo->distinctSourcesForDepartment($deptId)
+            )));
+            sort($deptSources);
         }
 
         return Response::html($this->c->view->render('departments/show', [
@@ -323,8 +334,11 @@ final class DepartmentController
             'showRecentCalls' => $showRecentCalls,
             'vozonAgents' => $vozonAgents,
             'vozonKeyRejected' => $vozonKeyRejected,
+            'agentFilter' => $selectedAgentFilter,
+            'callAgents' => $callAgents,
+            'liveSig' => $liveSig,
             'latestCallStartedAt' => $latestCallStartedAt,
-            'sources' => $this->c->leadRepo->sourcesForDepartment($deptId),
+            'sources' => $deptSources,
             'allDepartments' => $this->c->deptRepo->allEnabledWithCounts(),
             'user' => $user,
             'departments' => $this->c->deptRepo->allEnabledWithCounts(),

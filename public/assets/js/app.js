@@ -717,9 +717,23 @@
         if (deptAgentSelect && deptAgentSelect.form && !deptAgentSelect.dataset.spaBound) {
             deptAgentSelect.dataset.spaBound = '1';
             deptAgentSelect.addEventListener('change', function () {
-                submitGetFormFast(deptAgentSelect.form);
+                deptAgentSelect.form.submit();
             });
         }
+
+        scope.querySelectorAll('select[data-auto-submit="1"]').forEach(function (sel) {
+            if (sel.dataset.spaAutoBound) return;
+            sel.dataset.spaAutoBound = '1';
+            sel.addEventListener('change', function () {
+                if (!sel.form) return;
+                var method = (sel.form.getAttribute('method') || 'get').toLowerCase();
+                if (method === 'get') {
+                    submitGetFormFast(sel.form);
+                } else {
+                    sel.form.submit();
+                }
+            });
+        });
     }
 
     // 7. Campaign Wizard & Modals
@@ -1170,20 +1184,27 @@
         if (callRefreshBtn && !callRefreshBtn.dataset.spaBound) {
             callRefreshBtn.dataset.spaBound = '1';
             callRefreshBtn.addEventListener('click', function () {
-                var url = window.location.pathname + window.location.search + (window.location.search ? '&' : '?') + 'ajax=1';
-                fetch(url, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+                callRefreshBtn.disabled = true;
+                var statusEl = document.getElementById('callRefreshStatus');
+                if (statusEl) statusEl.textContent = 'Syncing latest Vozon calls...';
+                fetch('/calls/sync', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/x-www-form-urlencoded',
+                        'X-CSRF-Token': csrfToken(),
+                        'Accept': 'application/json'
+                    },
+                    body: 'quick=1',
+                    credentials: 'same-origin'
+                })
                     .then(function (r) { return r.json(); })
-                    .then(function (data) {
-                        if (data && data.summary) {
-                            document.getElementById('metricTotal').textContent = data.summary.total;
-                            document.getElementById('metricDone').textContent = data.summary.done;
-                            document.getElementById('metricAvg').textContent = data.summary.avg_duration;
-                            document.getElementById('metricInbound').textContent = data.summary.inbound;
-                        }
-                        var statusEl = document.getElementById('callRefreshStatus');
-                        if (statusEl) statusEl.textContent = 'Synced at ' + new Date().toLocaleTimeString();
+                    .then(function () {
+                        navigateFast(window.location.href, false, false);
                     })
-                    .catch(function () {});
+                    .catch(function () {})
+                    .finally(function () {
+                        callRefreshBtn.disabled = false;
+                    });
             });
         }
 
@@ -1209,15 +1230,86 @@
         }
     }
 
-    // 10. Non-Disruptive Interview Live Activity Watcher
+    // 10. Non-Disruptive Live Call & Interview Watchers
+    function canSafelyAutoRefresh(allowCheckedContacts) {
+        if (document.hidden || document.querySelector('dialog[open]')) return false;
+        if (document.querySelector('.status-menu-popover:popover-open, .status-menu-popover.is-open-fallback')) return false;
+        var focused = document.activeElement;
+        if (focused && focused.matches('input, textarea, select, audio')) return false;
+        if (Array.from(document.querySelectorAll('audio')).some(function (audio) { return !audio.paused; })) return false;
+        if (!allowCheckedContacts && document.querySelector('.contact-select-check:checked')) return false;
+        return true;
+    }
+
+    var callLivePollBusy = false;
+    var callQuickSyncBusy = false;
+    var lastClientQuickSyncAt = 0;
+    function pollLiveCallsOnce() {
+        var liveRoot = document.querySelector('[data-live-calls-root]');
+        if (!liveRoot || callLivePollBusy || document.hidden) return;
+        callLivePollBusy = true;
+        var dept = liveRoot.getAttribute('data-dept') || '';
+        var agentId = liveRoot.getAttribute('data-agent-id') || '';
+        var qs = [];
+        if (dept) qs.push('department=' + encodeURIComponent(dept));
+        if (agentId) qs.push('agent_id=' + encodeURIComponent(agentId));
+        var url = '/calls/live-status' + (qs.length ? '?' + qs.join('&') : '');
+
+        fetch(url, { credentials: 'same-origin', cache: 'no-store', headers: { 'Accept': 'application/json' } })
+            .then(function (r) { if (!r.ok) throw new Error('Live status failed'); return r.json(); })
+            .then(function (data) {
+                if (!data || !data.success) return;
+                var currentRoot = document.querySelector('[data-live-calls-root]');
+                if (!currentRoot) return;
+                var badge = document.getElementById('liveSyncStatusBadge') || document.getElementById('callRefreshStatus');
+                if (badge) {
+                    if (data.active_calls > 0) {
+                        badge.textContent = 'Live · ' + data.active_calls + ' active call(s) · ' + new Date().toLocaleTimeString();
+                    } else if (data.sync_ok) {
+                        badge.textContent = 'Live Vozon sync active · ' + new Date().toLocaleTimeString();
+                    }
+                }
+                var curVer = currentRoot.getAttribute('data-version') || '';
+                if (data.version && data.version !== curVer && canSafelyAutoRefresh(false)) {
+                    navigateFast(window.location.href, false, false);
+                    return;
+                }
+                var canSync = currentRoot.getAttribute('data-can-sync') === '1' && Boolean(data.can_sync);
+                if (data.sync_due && canSync && !callQuickSyncBusy && (Date.now() - lastClientQuickSyncAt) >= 5000) {
+                    callQuickSyncBusy = true;
+                    lastClientQuickSyncAt = Date.now();
+                    fetch('/calls/sync', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/x-www-form-urlencoded',
+                            'X-CSRF-Token': csrfToken(),
+                            'Accept': 'application/json'
+                        },
+                        body: 'quick=1',
+                        credentials: 'same-origin'
+                    })
+                        .then(function (sr) { return sr.json(); })
+                        .then(function (syncRes) {
+                            if (!syncRes || !syncRes.success) return;
+                            var latestRoot = document.querySelector('[data-live-calls-root]');
+                            var latestVer = latestRoot ? (latestRoot.getAttribute('data-version') || '') : '';
+                            if ((syncRes.new_calls > 0 || (syncRes.version && syncRes.version !== latestVer)) && canSafelyAutoRefresh(false)) {
+                                navigateFast(window.location.href, false, false);
+                            }
+                        })
+                        .catch(function () {})
+                        .finally(function () { callQuickSyncBusy = false; });
+                }
+            })
+            .catch(function () {})
+            .finally(function () { callLivePollBusy = false; });
+    }
+    setInterval(pollLiveCallsOnce, 4000);
+
     var interviewPollBusy = false;
     setInterval(function () {
         var interviewLiveRoot = document.getElementById('interviewLiveRoot');
-        if (!interviewLiveRoot || interviewPollBusy || document.hidden || document.querySelector('dialog[open]')
-            || document.querySelector('.status-menu-popover:popover-open, .status-menu-popover.is-open-fallback')) return;
-        var focused = document.activeElement;
-        if (focused && focused.matches('input, textarea, select, audio')) return;
-        if (Array.from(document.querySelectorAll('audio')).some(function (audio) { return !audio.paused; })) return;
+        if (!interviewLiveRoot || interviewPollBusy || !canSafelyAutoRefresh(true)) return;
         interviewPollBusy = true;
         fetch('/interviews/live-status', { credentials: 'same-origin', cache: 'no-store', headers: { 'Accept': 'application/json' } })
             .then(function (r) { if (!r.ok) throw new Error('Refresh failed'); return r.json(); })
@@ -1229,7 +1321,7 @@
             })
             .catch(function () {})
             .finally(function () { interviewPollBusy = false; });
-    }, 15000);
+    }, 10000);
 
     // 11. Instant SPA Partial Navigation & Pointer-Down Prefetching for Filters and Tabs
     var navController = null;
@@ -1363,7 +1455,10 @@
         var fd = new FormData(form);
         targetUrl.search = '';
         fd.forEach(function (val, key) {
-            targetUrl.searchParams.append(key, String(val));
+            var str = String(val);
+            if (str !== '' || key === 'name') {
+                targetUrl.searchParams.append(key, str);
+            }
         });
         navigateFast(targetUrl.toString(), true, false);
     }
@@ -1550,6 +1645,10 @@
         initStatusPopovers(scope);
         initPageButtons(scope);
         updateCallBatchBadge();
+        var liveRoot = scope.querySelector ? scope.querySelector('[data-live-calls-root]') : null;
+        if (liveRoot && liveRoot.getAttribute('data-sync-due') === '1') {
+            setTimeout(pollLiveCallsOnce, 250);
+        }
     }
 
     initContentArea(document);

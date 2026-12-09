@@ -123,6 +123,13 @@ final class CallController
             ? ($selectedDept['name'] . ' Call Ledger')
             : ($groupKey !== '' ? (StageCatalog::GROUPS[$groupKey]['label'] . ' Call Ledger') : 'Executive Call Ledger');
 
+        $liveSig = $this->c->callRepo->liveActivitySignature(
+            $selectedDept ? (int) $selectedDept['id'] : null,
+            (string) $filters['agent_id']
+        );
+        $stampPath = $this->c->rootPath !== '' ? ($this->c->rootPath . '/storage/vozon_sync.stamp') : '';
+        $syncStatus = $this->c->syncService->syncStampStatus(5, $stampPath);
+
         return Response::html($this->c->view->render('calls/index', [
             'pageTitle' => $title,
             'activeNav' => $selectedDept ? 'dept:' . $selectedDept['slug'] : 'calls',
@@ -130,6 +137,8 @@ final class CallController
             'groupKey' => $groupKey,
             'filters' => $filters,
             'data' => $data,
+            'liveSig' => $liveSig,
+            'syncStatus' => $syncStatus,
             'page' => min($page, $totalPages),
             'totalPages' => $totalPages,
             'perPage' => $perPage,
@@ -246,17 +255,28 @@ final class CallController
         $full = $req->postString('full', '0') === '1';
         $quick = $req->postString('quick', '0') === '1';
         $hasCalls = (int) $this->c->db->pdo()->query('SELECT COUNT(*) FROM `calls` WHERE `deleted_at` IS NULL')->fetchColumn() > 0;
-        $res = ($full || !$hasCalls)
-            ? $this->c->syncService->syncIncremental($full, 25, 20)
-            : ($quick ? $this->c->syncService->syncQuickRecent(50, 3, 5) : $this->c->syncService->syncQuickRecent(100, 15, 10));
-        if ($this->c->rootPath !== '') {
-            $errMsg = !empty($res['success']) ? '' : (string) ($res['error'] ?? 'Vozon sync failed.');
-            @file_put_contents(
-                $this->c->rootPath . '/storage/vozon_sync.stamp',
-                (string) json_encode(['ts' => time(), 'error' => $errMsg])
-            );
+        $stampPath = $this->c->rootPath !== '' ? ($this->c->rootPath . '/storage/vozon_sync.stamp') : '';
+        if ($quick && $hasCalls && !$full) {
+            $res = $this->c->syncService->syncIfDue(5, $stampPath);
+        } else {
+            $res = ($full || !$hasCalls)
+                ? $this->c->syncService->syncIncremental($full, 25, 20)
+                : $this->c->syncService->syncQuickRecent(100, 15, 10);
+            if ($stampPath !== '') {
+                $errMsg = !empty($res['success']) ? '' : (string) ($res['error'] ?? 'Vozon sync failed.');
+                @file_put_contents(
+                    $stampPath,
+                    (string) json_encode(['ts' => time(), 'error' => $errMsg])
+                );
+            }
+        }
+        if (!empty($res['success']) && (!$quick || (int) ($res['new_calls'] ?? 0) > 0)) {
+            $res['calls_analyzed'] = $this->c->callAnalysisService->processPending($quick ? 2 : 5);
         }
         if ($req->wantsJson()) {
+            $sig = $this->c->callRepo->liveActivitySignature();
+            $res['version'] = $sig['version'];
+            $res['active_calls'] = $sig['active_calls'];
             return Response::json($res, !empty($res['success']) ? 200 : 503);
         }
         if (!$res['success']) {
@@ -275,6 +295,45 @@ final class CallController
         return Response::redirect($returnTo);
     }
 
+    public function liveStatus(Request $req): Response
+    {
+        $user = $this->c->auth->user();
+        $deptName = trim($req->query('department'));
+        $agentId = trim($req->query('agent_id'));
+        $deptId = null;
+
+        if ($deptName !== '') {
+            $dept = $this->c->deptRepo->findByName($deptName);
+            if ($dept === null || $user === null || !RbacPolicy::canAccessDepartment($user, (int) $dept['id'])) {
+                return Response::json(['success' => false, 'error' => 'Forbidden.'], 403);
+            }
+            $deptId = ($deptName === 'HR Calling' && $agentId !== '' && RbacPolicy::isAdmin($user))
+                ? null
+                : (int) $dept['id'];
+        } elseif ($user !== null && !RbacPolicy::isAdmin($user) && !empty($user['department_id'])) {
+            $deptId = (int) $user['department_id'];
+        }
+
+        $sig = $this->c->callRepo->liveActivitySignature($deptId, $agentId);
+        $stampPath = $this->c->rootPath !== '' ? ($this->c->rootPath . '/storage/vozon_sync.stamp') : '';
+        $syncStatus = $this->c->syncService->syncStampStatus(5, $stampPath);
+        $ts = (int) ($syncStatus['ts'] ?? 0);
+
+        return Response::json([
+            'success' => true,
+            'version' => $sig['version'],
+            'total_calls' => $sig['total_calls'],
+            'active_calls' => $sig['active_calls'],
+            'latest_started_at' => $sig['latest_started_at'],
+            'latest_started_ist' => $sig['latest_started_at'] !== '' ? Clock::formatUtcToIst($sig['latest_started_at'], 'j M Y, g:i A') : '-',
+            'sync_due' => !empty($syncStatus['due']),
+            'sync_ok' => !empty($syncStatus['success']),
+            'sync_error' => (string) ($syncStatus['error'] ?? ''),
+            'last_sync_age_sec' => $ts > 0 ? max(0, time() - $ts) : null,
+            'can_sync' => $user !== null && RbacPolicy::can($user, 'leads.call'),
+        ]);
+    }
+
     public function pollCall(Request $req): Response
     {
         $user = $this->c->auth->user();
@@ -291,7 +350,7 @@ final class CallController
             return Response::json(['success' => false, 'error' => 'Forbidden.'], 403);
         }
         $status = strtolower((string) ($call['status'] ?? ''));
-        $isTerminal = in_array($status, ['completed', 'ended', 'user-ended', 'agent-ended', 'success', 'failed', 'no-answer', 'busy', 'missed', 'cancelled', 'canceled'], true);
+        $isTerminal = CallClassifier::isTerminalStatus($status);
         $rawTranscript = (string) ($call['transcription'] ?? '');
         $turns = CallClassifier::parseTurnsFromRaw($rawTranscript);
         $hasRecording = !empty($call['recording_url']);

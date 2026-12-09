@@ -60,12 +60,18 @@ final class VozonSyncService
      * @param array<string, mixed> $payload
      * @return array{ok: bool, duplicate: bool, call_id?: string, error?: string}
      */
-    public function processWebhook(array $payload, string $rawBody): array
+    public function processWebhook(array $payload, string $rawBody, string $deliveryId = ''): array
     {
-        $call = isset($payload['call']) && is_array($payload['call']) ? $payload['call'] : $payload;
-        $callId = (string) ($call['id'] ?? ($call['callId'] ?? ($call['_id'] ?? '')));
-        $eventType = (string) ($payload['event'] ?? ($payload['type'] ?? ($call['status'] ?? 'call.update')));
-        $externalId = (string) ($payload['eventId'] ?? ($callId !== '' ? ($callId . ':' . $eventType . ':' . substr(hash('sha256', $rawBody), 0, 12)) : hash('sha256', $rawBody)));
+        $call = self::extractWebhookCall($payload);
+        $callId = (string) ($call['id'] ?? ($call['callId'] ?? ($call['call_id'] ?? ($call['_id'] ?? ($payload['callId'] ?? ($payload['call_id'] ?? ''))))));
+        $eventType = (string) ($payload['event'] ?? ($payload['type'] ?? ($payload['eventType'] ?? ($call['status'] ?? 'call.update'))));
+        $payloadEventId = (string) ($payload['eventId'] ?? ($payload['event_id'] ?? ($payload['deliveryId'] ?? '')));
+        if ($payloadEventId === '' && $deliveryId !== '') {
+            $payloadEventId = $deliveryId;
+        }
+        $externalId = $payloadEventId !== ''
+            ? $payloadEventId
+            : ($callId !== '' ? ($callId . ':' . $eventType . ':' . substr(hash('sha256', $rawBody), 0, 12)) : hash('sha256', $rawBody));
 
         $pdo = $this->db->pdo();
         $chk = $pdo->prepare("SELECT `id` FROM `webhook_events` WHERE `provider` = 'vozon' AND `external_event_id` = ? LIMIT 1");
@@ -85,15 +91,80 @@ final class VozonSyncService
             return ['ok' => true, 'duplicate' => false];
         }
 
-        $agentsResp = $this->vozon->isConfigured() ? $this->vozon->listAgents() : ['success' => false, 'agents' => []];
+        $callAgentObj = isset($call['agent']) && is_array($call['agent']) ? $call['agent'] : [];
+        $incomingAgentId = trim((string) ($call['agentId'] ?? ($call['agent_id'] ?? ($call['assistantId'] ?? ($callAgentObj['id'] ?? ($callAgentObj['_id'] ?? ''))))));
+
+        $agentsResp = $this->vozon->isConfigured() ? $this->vozon->listAgents(false) : ['success' => false, 'agents' => []];
         $agentMap = [];
         foreach ($agentsResp['agents'] as $a) {
             $agentMap[$a['id']] = $a['name'];
         }
+        if ($incomingAgentId !== '' && !isset($agentMap[$incomingAgentId]) && $this->vozon->isConfigured()) {
+            $freshAgents = $this->vozon->listAgents(true);
+            if ($freshAgents['success']) {
+                $agentsResp = $freshAgents;
+                $agentMap = [];
+                foreach ($freshAgents['agents'] as $a) {
+                    $agentMap[$a['id']] = $a['name'];
+                }
+            }
+        }
+        if (!empty($agentsResp['agents'])) {
+            $this->bindDiscoveredAgentsToDepartments($agentsResp['agents']);
+        }
         $deptByAgent = $this->departmentAgentMap();
 
+        if (!isset($call['id']) && !isset($call['callId']) && !isset($call['_id'])) {
+            $call['id'] = $callId;
+        }
         $this->ingestSingleProviderCall($call, $agentMap, $deptByAgent);
+
+        $status = strtolower((string) ($call['status'] ?? ($call['call_status'] ?? '')));
+        if ($this->vozon->isConfigured()
+            && in_array($status, CallClassifier::TERMINAL_SUCCESS_STATUSES, true)
+            && (CallClassifier::transcriptText($call) === '' || CallClassifier::extractRecordingUrl($call) === '')
+        ) {
+            $detail = $this->vozon->getCall($callId);
+            if ($detail['success'] && !empty($detail['data'])) {
+                $this->ingestSingleProviderCall(array_replace($call, $detail['data']), $agentMap, $deptByAgent);
+            }
+        }
+
+        $this->logger->info('Processed Vozon webhook', ['event' => $eventType, 'call_id' => $callId, 'status' => $status]);
         return ['ok' => true, 'duplicate' => false, 'call_id' => $callId];
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     * @return array<string, mixed>
+     */
+    private static function extractWebhookCall(array $payload): array
+    {
+        $looksLikeCall = static function (array $node): bool {
+            return isset($node['id']) || isset($node['callId']) || isset($node['call_id'])
+                || isset($node['_id']) || isset($node['agentId']) || isset($node['agent_id'])
+                || isset($node['callerNumber']) || isset($node['calledNumber']);
+        };
+        if (isset($payload['call']) && is_array($payload['call'])) {
+            return $payload['call'];
+        }
+        if (isset($payload['data']) && is_array($payload['data'])) {
+            if (isset($payload['data']['call']) && is_array($payload['data']['call'])) {
+                return $payload['data']['call'];
+            }
+            if ($looksLikeCall($payload['data'])) {
+                return $payload['data'];
+            }
+        }
+        if (isset($payload['payload']) && is_array($payload['payload'])) {
+            if (isset($payload['payload']['call']) && is_array($payload['payload']['call'])) {
+                return $payload['payload']['call'];
+            }
+            if ($looksLikeCall($payload['payload'])) {
+                return $payload['payload'];
+            }
+        }
+        return $payload;
     }
 
     /**
@@ -114,28 +185,28 @@ final class VozonSyncService
         if ($lastErr !== '' && ($lastTs <= 0 || $lastTs > time() || (time() - $lastTs) > 300)) {
             $lastErr = '';
         }
-        $due = $lastTs <= 0 || $lastTs > time() || (time() - $lastTs) >= max(5, $cooldownSeconds);
+        $due = $lastTs <= 0 || $lastTs > time() || (time() - $lastTs) >= max(3, $cooldownSeconds);
         return ['attempted' => false, 'success' => $lastErr === '', 'due' => $due, 'ts' => $lastTs, 'error' => $lastErr];
     }
 
     /**
-     * Cooldown-throttled sync safe for first-visit / periodic web triggers.
+     * Cooldown-throttled sync safe for periodic web triggers.
      *
-     * @return array{attempted: bool, success: bool, error: string}
+     * @return array{attempted: bool, success: bool, new_calls: int, calls_synced: int, error: string}
      */
-    public function syncIfDue(int $cooldownSeconds = 60, string $stateFile = ''): array
+    public function syncIfDue(int $cooldownSeconds = 6, string $stateFile = ''): array
     {
         if (!$this->vozon->isConfigured()) {
-            return ['attempted' => false, 'success' => false, 'error' => 'Vozon API key is not configured in backend (.env or ~/.leadops/vozon-api-key.txt).'];
+            return ['attempted' => false, 'success' => false, 'new_calls' => 0, 'calls_synced' => 0, 'error' => 'Vozon API key is not configured in backend (.env or ~/.leadops/vozon-api-key.txt).'];
         }
         $lockPath = $stateFile !== '' ? $stateFile : (sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'leadops_vozon_sync.stamp');
         $fp = @fopen($lockPath, 'c+');
         if ($fp === false) {
-            return ['attempted' => false, 'success' => false, 'error' => ''];
+            return ['attempted' => false, 'success' => false, 'new_calls' => 0, 'calls_synced' => 0, 'error' => ''];
         }
         if (!@flock($fp, LOCK_EX | LOCK_NB)) {
             @fclose($fp);
-            return ['attempted' => false, 'success' => false, 'error' => ''];
+            return ['attempted' => false, 'success' => false, 'new_calls' => 0, 'calls_synced' => 0, 'error' => ''];
         }
         try {
             $rawState = trim((string) @stream_get_contents($fp));
@@ -143,20 +214,26 @@ final class VozonSyncService
             $lastTs = is_array($state) ? (int) ($state['ts'] ?? 0) : (int) $rawState;
             $lastErr = is_array($state) ? (string) ($state['error'] ?? '') : '';
             $hasCalls = (int) $this->db->pdo()->query('SELECT COUNT(*) FROM `calls` WHERE `deleted_at` IS NULL')->fetchColumn() > 0;
-            $effectiveCooldown = ($hasCalls && $lastErr === '') ? $cooldownSeconds : 5;
+            $effectiveCooldown = ($hasCalls && $lastErr === '') ? max(3, $cooldownSeconds) : 3;
             if ($lastTs > 0 && $lastTs <= time() && (time() - $lastTs) < $effectiveCooldown) {
-                return ['attempted' => false, 'success' => $lastErr === '', 'error' => $lastErr];
+                return ['attempted' => false, 'success' => $lastErr === '', 'new_calls' => 0, 'calls_synced' => 0, 'error' => $lastErr];
             }
-            $res = $hasCalls ? $this->syncQuickRecent(50, 3, 5) : $this->syncIncremental(true, 15, 12);
+            $res = $hasCalls ? $this->syncQuickRecent(50, 8, 6) : $this->syncIncremental(true, 15, 12);
             $errMsg = !empty($res['success']) ? '' : (string) ($res['error'] ?? 'Vozon sync failed.');
             @ftruncate($fp, 0);
             @rewind($fp);
             @fwrite($fp, (string) json_encode(['ts' => time(), 'error' => $errMsg]));
             @fflush($fp);
-            return ['attempted' => true, 'success' => !empty($res['success']), 'error' => $errMsg];
+            return [
+                'attempted' => true,
+                'success' => !empty($res['success']),
+                'new_calls' => (int) ($res['new_calls'] ?? ($res['calls_synced'] ?? 0)),
+                'calls_synced' => (int) ($res['calls_synced'] ?? 0),
+                'error' => $errMsg,
+            ];
         } catch (\Throwable $e) {
             $this->logger->warning('Throttled Vozon sync skipped on error', ['error' => $e->getMessage()]);
-            return ['attempted' => true, 'success' => false, 'error' => $e->getMessage()];
+            return ['attempted' => true, 'success' => false, 'new_calls' => 0, 'calls_synced' => 0, 'error' => $e->getMessage()];
         } finally {
             @flock($fp, LOCK_UN);
             @fclose($fp);
@@ -164,20 +241,20 @@ final class VozonSyncService
     }
 
     /**
-     * Fast real-time sync fetching only the latest page of Vozon calls + refreshing in-progress calls.
+     * Fast real-time sync fetching latest Vozon calls (catching up any gap) + refreshing in-progress calls.
      *
-     * @return array{success: bool, active_refreshed: int, calls_synced: int, created_leads: int, updated_leads: int, error?: string}
+     * @return array{success: bool, active_refreshed: int, calls_synced: int, new_calls: int, created_leads: int, updated_leads: int, error?: string}
      */
-    public function syncQuickRecent(int $limit = 30, int $detailBudget = 10, int $timeBudgetSeconds = 8): array
+    public function syncQuickRecent(int $limit = 50, int $detailBudget = 8, int $timeBudgetSeconds = 6): array
     {
         if (!$this->vozon->isConfigured()) {
-            return ['success' => false, 'active_refreshed' => 0, 'calls_synced' => 0, 'created_leads' => 0, 'updated_leads' => 0, 'error' => 'Vozon API key not configured.'];
+            return ['success' => false, 'active_refreshed' => 0, 'calls_synced' => 0, 'new_calls' => 0, 'created_leads' => 0, 'updated_leads' => 0, 'error' => 'Vozon API key not configured.'];
         }
         $startedAt = microtime(true);
 
         $agentsResp = $this->vozon->listAgents(false);
         if (!$agentsResp['success']) {
-            return ['success' => false, 'active_refreshed' => 0, 'calls_synced' => 0, 'created_leads' => 0, 'updated_leads' => 0, 'error' => $agentsResp['error']];
+            return ['success' => false, 'active_refreshed' => 0, 'calls_synced' => 0, 'new_calls' => 0, 'created_leads' => 0, 'updated_leads' => 0, 'error' => $agentsResp['error']];
         }
 
         $this->bindDiscoveredAgentsToDepartments($agentsResp['agents']);
@@ -185,7 +262,6 @@ final class VozonSyncService
         foreach ($agentsResp['agents'] as $agent) {
             $agentMap[$agent['id']] = $agent['name'];
         }
-        $deptByAgent = $this->departmentAgentMap();
 
         $activeRefreshed = 0;
         $callsSynced = 0;
@@ -194,45 +270,118 @@ final class VozonSyncService
 
         $allCalls = [];
         $seenIds = [];
-        $pageRes = $this->vozon->listCalls('', 1, $limit);
-        if (!$pageRes['success']) {
-            return ['success' => false, 'active_refreshed' => $activeRefreshed, 'calls_synced' => $callsSynced, 'created_leads' => $createdLeads, 'updated_leads' => $updatedLeads, 'error' => (string) $pageRes['error']];
-        }
-        foreach ($pageRes['calls'] as $item) {
-            if (isset($item['call']) && is_array($item['call'])) {
-                $item = $item['call'];
+        $maxCatchupPages = 5;
+        $hasUnknownAgent = false;
+        for ($page = 1; $page <= $maxCatchupPages; $page++) {
+            if ($page > 1 && (microtime(true) - $startedAt) >= max(1.0, $timeBudgetSeconds - 1.5)) {
+                break;
             }
-            $cid = (string) ($item['id'] ?? ($item['callId'] ?? ($item['_id'] ?? '')));
-            if ($cid !== '' && !isset($seenIds[$cid])) {
+            $pageRes = $this->vozon->listCalls('', $page, $limit);
+            if (!$pageRes['success']) {
+                if ($page === 1) {
+                    return ['success' => false, 'active_refreshed' => 0, 'calls_synced' => 0, 'new_calls' => 0, 'created_leads' => 0, 'updated_leads' => 0, 'error' => (string) $pageRes['error']];
+                }
+                break;
+            }
+            $pageItems = $pageRes['calls'];
+            if ($page === 1 && $pageItems === []) {
+                // Fallback for mocks or providers requiring agentId
+                foreach ($agentMap as $aid => $aname) {
+                    $agRes = $this->vozon->listCalls($aid, 1, $limit);
+                    if ($agRes['success'] && !empty($agRes['calls'])) {
+                        foreach ($agRes['calls'] as $agItem) {
+                            $agItem['_syncAgentId'] = $aid;
+                            $agItem['_syncAgentName'] = $aname;
+                            $pageItems[] = $agItem;
+                        }
+                    }
+                }
+            }
+            if ($pageItems === []) {
+                break;
+            }
+            $hitKnownTerminal = false;
+            foreach ($pageItems as $item) {
+                if (isset($item['call']) && is_array($item['call'])) {
+                    $item = $item['call'];
+                }
+                $cid = (string) ($item['id'] ?? ($item['callId'] ?? ($item['call_id'] ?? ($item['_id'] ?? ''))));
+                if ($cid === '' || isset($seenIds[$cid])) {
+                    continue;
+                }
                 $seenIds[$cid] = true;
+                $itemAgentObj = isset($item['agent']) && is_array($item['agent']) ? $item['agent'] : [];
+                $itemAgentId = trim((string) ($item['_syncAgentId'] ?? ($item['agentId'] ?? ($item['agent_id'] ?? ($itemAgentObj['id'] ?? '')))));
+                if ($itemAgentId !== '' && !isset($agentMap[$itemAgentId])) {
+                    $hasUnknownAgent = true;
+                }
                 $allCalls[] = $item;
+                $existing = $this->calls->findByProviderCallId($cid);
+                if ($existing !== null && CallClassifier::isTerminalStatus((string) ($existing['status'] ?? ''))) {
+                    $hitKnownTerminal = true;
+                }
+            }
+            if ($hitKnownTerminal || $page >= (int) ($pageRes['total_pages'] ?? 1)) {
+                break;
             }
         }
 
+        if ($hasUnknownAgent) {
+            $freshAgents = $this->vozon->listAgents(true);
+            if ($freshAgents['success']) {
+                $this->bindDiscoveredAgentsToDepartments($freshAgents['agents']);
+                $agentMap = [];
+                foreach ($freshAgents['agents'] as $agent) {
+                    $agentMap[$agent['id']] = $agent['name'];
+                }
+            }
+        }
+        $deptByAgent = $this->departmentAgentMap();
+
         usort($allCalls, static function (array $a, array $b): int {
-            $ta = isset($a['startedAt']) ? (int) strtotime((string) $a['startedAt']) : 0;
-            $tb = isset($b['startedAt']) ? (int) strtotime((string) $b['startedAt']) : 0;
+            $sa = $a['startedAt'] ?? ($a['start_time'] ?? ($a['createdAt'] ?? ''));
+            $sb = $b['startedAt'] ?? ($b['start_time'] ?? ($b['createdAt'] ?? ''));
+            $ta = $sa !== '' ? (int) strtotime((string) $sa) : 0;
+            $tb = $sb !== '' ? (int) strtotime((string) $sb) : 0;
             return $ta <=> $tb;
         });
 
+        $activeIdsMap = array_flip($this->calls->activeProviderCallIds(25));
         $detailFetches = 0;
         for ($idx = count($allCalls) - 1; $idx >= 0; $idx--) {
             if ($detailFetches >= $detailBudget || (microtime(true) - $startedAt) >= $timeBudgetSeconds) {
                 break;
             }
             $call = $allCalls[$idx];
-            $cid = (string) ($call['id'] ?? ($call['callId'] ?? ($call['_id'] ?? '')));
+            $cid = (string) ($call['id'] ?? ($call['callId'] ?? ($call['call_id'] ?? ($call['_id'] ?? ''))));
             $st = strtolower((string) ($call['status'] ?? ($call['call_status'] ?? '')));
             $dur = (int) ($call['durationSeconds'] ?? ($call['duration'] ?? 0));
-            $needsEnrich = $cid !== ''
-                && ($dur > 0 || in_array($st, ['completed', 'ended', 'user-ended', 'agent-ended', 'success'], true))
-                && (CallClassifier::transcriptText($call) === '' || CallClassifier::extractRecordingUrl($call) === '');
+            $isActive = CallClassifier::isActiveStatus($st) || isset($activeIdsMap[$cid]);
+            $needsEnrich = $cid !== '' && (
+                $isActive
+                || (($dur > 0 || in_array($st, CallClassifier::TERMINAL_SUCCESS_STATUSES, true))
+                    && (CallClassifier::transcriptText($call) === '' || CallClassifier::extractRecordingUrl($call) === ''))
+            );
             if (!$needsEnrich) {
                 continue;
             }
             $existing = $this->calls->findByProviderCallId($cid);
-            if ($existing !== null && !empty($existing['recording_url']) && !empty($existing['transcription'])) {
-                continue;
+            if (!$isActive && $existing !== null) {
+                $hasRec = !empty($existing['recording_url']);
+                $hasTrans = !empty($existing['transcription']);
+                if ($hasRec && $hasTrans) {
+                    continue;
+                }
+                if ($dur === 0 && strtolower((string) $existing['status']) === $st) {
+                    continue;
+                }
+                $startedTs = strtotime((string) ($existing['started_at'] ?? '1970-01-01') . ' UTC');
+                $updatedTs = strtotime((string) ($existing['updated_at'] ?? '1970-01-01') . ' UTC');
+                if ($updatedTs !== false && strtolower((string) $existing['status']) === $st
+                    && ((time() - $updatedTs) < 120 || ($startedTs !== false && ($updatedTs - $startedTs) > 300))
+                ) {
+                    continue;
+                }
             }
             $detail = $this->vozon->getCall($cid);
             $detailFetches++;
@@ -243,7 +392,7 @@ final class VozonSyncService
 
         $newCalls = 0;
         foreach ($allCalls as $call) {
-            $cid = (string) ($call['id'] ?? ($call['callId'] ?? ($call['_id'] ?? '')));
+            $cid = (string) ($call['id'] ?? ($call['callId'] ?? ($call['call_id'] ?? ($call['_id'] ?? ''))));
             $before = $cid !== '' ? $this->calls->findByProviderCallId($cid) : null;
             $res = $this->ingestSingleProviderCall($call, $agentMap, $deptByAgent);
             $callsSynced++;
@@ -266,18 +415,18 @@ final class VozonSyncService
             }
         }
 
-        foreach ($this->calls->activeProviderCallIds(25) as $activeCallId) {
+        foreach (array_keys($activeIdsMap) as $activeCallId) {
             if ((microtime(true) - $startedAt) >= $timeBudgetSeconds) {
                 break;
             }
             if (isset($seenIds[$activeCallId])) {
                 continue;
             }
-            $detail = $this->vozon->getCall($activeCallId);
+            $detail = $this->vozon->getCall((string) $activeCallId);
             if ($detail['success'] && !empty($detail['data'])) {
-                $before = $this->calls->findByProviderCallId($activeCallId);
+                $before = $this->calls->findByProviderCallId((string) $activeCallId);
                 $res = $this->ingestSingleProviderCall($detail['data'], $agentMap, $deptByAgent);
-                $after = $this->calls->findByProviderCallId($activeCallId);
+                $after = $this->calls->findByProviderCallId((string) $activeCallId);
                 if ($before !== null && $after !== null && ($before['status'] !== $after['status'] || $before['recording_url'] !== $after['recording_url'] || $before['transcription'] !== $after['transcription'])) {
                     $newCalls++;
                 }
@@ -308,7 +457,7 @@ final class VozonSyncService
         }
         $startedAt = microtime(true);
 
-        $agentsResp = $this->vozon->listAgents();
+        $agentsResp = $this->vozon->listAgents($fullHistory);
         if (!$agentsResp['success']) {
             return ['success' => false, 'active_refreshed' => 0, 'calls_synced' => 0, 'created_leads' => 0, 'updated_leads' => 0, 'error' => $agentsResp['error']];
         }
@@ -354,20 +503,27 @@ final class VozonSyncService
                 if (!$pageRes['success']) {
                     break;
                 }
+                $hitKnownTerminal = false;
                 foreach ($pageRes['calls'] as $item) {
                     if (isset($item['call']) && is_array($item['call'])) {
                         $item = $item['call'];
                     }
-                    $cid = (string) ($item['id'] ?? ($item['callId'] ?? ($item['_id'] ?? '')));
-                    $itemAgent = (string) ($item['agentId'] ?? ($item['assistantId'] ?? (is_array($item['agent'] ?? null) ? ($item['agent']['id'] ?? ($item['agent']['_id'] ?? $agentId)) : $agentId)));
+                    $cid = (string) ($item['id'] ?? ($item['callId'] ?? ($item['call_id'] ?? ($item['_id'] ?? ''))));
+                    $itemAgent = (string) ($item['agentId'] ?? ($item['agent_id'] ?? ($item['assistantId'] ?? (is_array($item['agent'] ?? null) ? ($item['agent']['id'] ?? ($item['agent']['_id'] ?? $agentId)) : $agentId))));
                     if ($cid !== '' && !isset($seenIds[$cid]) && ($itemAgent === $agentId || $itemAgent === '')) {
                         $seenIds[$cid] = true;
                         $item['_syncAgentId'] = $agentId;
                         $item['_syncAgentName'] = $agentName;
                         $allCalls[] = $item;
+                        if (!$fullHistory) {
+                            $existing = $this->calls->findByProviderCallId($cid);
+                            if ($existing !== null && CallClassifier::isTerminalStatus((string) ($existing['status'] ?? ''))) {
+                                $hitKnownTerminal = true;
+                            }
+                        }
                     }
                 }
-                if ($pageRes['calls'] === [] || $page >= $pageRes['total_pages']) {
+                if ($pageRes['calls'] === [] || $page >= $pageRes['total_pages'] || (!$fullHistory && $hitKnownTerminal)) {
                     break;
                 }
             }
@@ -460,7 +616,7 @@ final class VozonSyncService
      */
     private function ingestSingleProviderCall(array $call, array $agentMap, array $deptByAgent): array
     {
-        $callId = (string) ($call['id'] ?? ($call['callId'] ?? ($call['_id'] ?? '')));
+        $callId = (string) ($call['id'] ?? ($call['callId'] ?? ($call['call_id'] ?? ($call['_id'] ?? ''))));
         if ($callId === '') {
             return ['created' => false, 'updated' => false];
         }
@@ -468,8 +624,9 @@ final class VozonSyncService
         $existingCall = $this->calls->findByProviderCallId($callId);
         $existingAnalysis = json_decode((string) ($existingCall['analysis_json'] ?? ''), true);
         $existingAnalysis = is_array($existingAnalysis) ? $existingAnalysis : [];
-        $agentId = (string) ($call['_syncAgentId'] ?? ($call['agentId'] ?? ($existingCall['agent_id'] ?? '')));
-        $agentName = (string) ($call['_syncAgentName'] ?? ($call['agentName'] ?? ($agentMap[$agentId] ?? ($existingCall['agent_name'] ?? $agentId))));
+        $agentObj = isset($call['agent']) && is_array($call['agent']) ? $call['agent'] : [];
+        $agentId = trim((string) ($call['_syncAgentId'] ?? ($call['agentId'] ?? ($call['agent_id'] ?? ($call['assistantId'] ?? ($agentObj['id'] ?? ($agentObj['_id'] ?? ($existingCall['agent_id'] ?? ''))))))));
+        $agentName = trim((string) ($call['_syncAgentName'] ?? ($call['agentName'] ?? ($call['agent_name'] ?? ($agentObj['name'] ?? ($agentMap[$agentId] ?? ($existingCall['agent_name'] ?? $agentId)))))));
         $dept = $deptByAgent[$agentId] ?? $this->inferDepartmentFromAgentName($agentName);
         if ($existingCall !== null && !empty($existingCall['department_id'])) {
             $dept = $this->departments->findById((int) $existingCall['department_id']) ?? $dept;
@@ -481,9 +638,9 @@ final class VozonSyncService
         $duration = (int) ($call['durationSeconds'] ?? ($call['duration'] ?? ($existingCall['duration_sec'] ?? 0)));
         $direction = strtolower((string) ($call['direction'] ?? ($existingCall['direction'] ?? 'outbound')));
         $voip = isset($call['voip']) && is_array($call['voip']) ? $call['voip'] : [];
-        $fromPhone = (string) ($call['callerNumber'] ?? ($voip['from'] ?? ($existingCall['from_number'] ?? '')));
-        $toPhone = (string) ($call['calledNumber'] ?? ($voip['to'] ?? ($existingCall['to_number'] ?? '')));
-        $rawContactPhone = $direction === 'inbound' ? $fromPhone : $toPhone;
+        $fromPhone = (string) ($call['callerNumber'] ?? ($call['from_number'] ?? ($voip['from'] ?? ($existingCall['from_number'] ?? ''))));
+        $toPhone = (string) ($call['calledNumber'] ?? ($call['to_number'] ?? ($voip['to'] ?? ($existingCall['to_number'] ?? ''))));
+        $rawContactPhone = ($direction === 'inbound' || $direction === 'web') ? $fromPhone : $toPhone;
         if ($rawContactPhone === '') {
             $rawContactPhone = $toPhone !== '' ? $toPhone : $fromPhone;
         }
@@ -495,6 +652,20 @@ final class VozonSyncService
             ? $call['metadata'] : (is_array($existingAnalysis['metadata'] ?? null) ? $existingAnalysis['metadata'] : []);
         $structured = isset($call['structuredOutput']) && is_array($call['structuredOutput']) && $call['structuredOutput'] !== []
             ? $call['structuredOutput'] : (is_array($existingAnalysis['structuredOutput'] ?? null) ? $existingAnalysis['structuredOutput'] : []);
+
+        // Fast no-op exit when this provider call is already persisted with identical data
+        if ($existingCall !== null
+            && strtolower((string) ($existingCall['status'] ?? '')) === strtolower($status)
+            && (int) ($existingCall['duration_sec'] ?? 0) === $duration
+            && !self::recordingNeedsUpdate((string) ($existingCall['recording_url'] ?? ''), $recording)
+            && ($transcript === '' || (string) ($existingCall['transcription'] ?? '') === $transcript)
+            && ($structured === ($existingAnalysis['structuredOutput'] ?? []))
+            && (!empty($existingCall['department_id']) || $deptId === null)
+            && (!empty($existingCall['lead_id']) || $phoneE164 === null)
+        ) {
+            return ['created' => false, 'updated' => false];
+        }
+
         $classifierCall = $call;
         $classifierCall['structuredOutput'] = $structured;
         $classifierCall['status'] = $status;
@@ -540,8 +711,9 @@ final class VozonSyncService
         }
         $analysisJson = json_encode($analysisData, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
-        $startedUtc = isset($call['startedAt'])
-            ? Clock::parseProviderIsoToUtc((string) $call['startedAt'])
+        $rawStarted = $call['startedAt'] ?? ($call['start_time'] ?? ($call['createdAt'] ?? null));
+        $startedUtc = $rawStarted !== null && trim((string) $rawStarted) !== ''
+            ? Clock::parseProviderIsoToUtc((string) $rawStarted)
             : (string) ($existingCall['started_at'] ?? Clock::utcNow());
         $campaignId = isset($metadata['campaignId']) && (int) $metadata['campaignId'] > 0
             ? (int) $metadata['campaignId']
@@ -605,39 +777,58 @@ final class VozonSyncService
                 $isPlaceholder = CallClassifier::validContactName($existingName) === '';
                 $finalName = $isPlaceholder ? ($contactName !== '' ? $contactName : 'Name unavailable') : $existingName;
 
-                // IMPORTANT: Preserve original lead source attribution! Never overwrite source with 'Other Data'.
-                $shouldSyncStage = in_array($existingDeptName, ['HR Calling', 'Parcel'], true);
-                $newStage = $shouldSyncStage ? $mappedOutcome : (string) $existingLead['department_stage'];
+                // Never let an older call overwrite a newer call's status/recording on the lead.
+                $shouldUpdateLeadCall = true;
+                $prevLeadCallId = (string) ($existingLead['vozon_call_id'] ?? '');
+                if ($prevLeadCallId !== '' && $prevLeadCallId !== $callId) {
+                    $prevCallRow = $this->calls->findByProviderCallId($prevLeadCallId);
+                    if ($prevCallRow !== null && !empty($prevCallRow['started_at']) && (string) $prevCallRow['started_at'] > $startedUtc) {
+                        $shouldUpdateLeadCall = false;
+                    }
+                }
 
-                $stmt = $this->db->pdo()->prepare(
-                    'UPDATE `leads`
-                     SET `name` = ?, `vozon_call_id` = ?, `recording_url` = ?, `transcript` = ?, `call_duration` = ?,
-                         `call_status` = ?, `department_stage` = ?, `ai_notes` = ?, `interest_summary` = ?, `updated_at` = ?
-                     WHERE `id` = ?'
-                );
-                $stmt->execute([
-                    $finalName,
-                    $callId,
-                    $recording !== '' ? $recording : ($existingLead['recording_url'] ?? null),
-                    $transcript !== '' ? $transcript : ($existingLead['transcript'] ?? null),
-                    $duration > 0 ? $duration : (int) $existingLead['call_duration'],
-                    $mappedOutcome,
-                    $newStage,
-                    $notes,
-                    $notes,
-                    $now,
-                    $leadId,
-                ]);
-                $updated = true;
+                if ($shouldUpdateLeadCall) {
+                    // IMPORTANT: Preserve original lead source attribution! Never overwrite source with 'Other Data'.
+                    $shouldSyncStage = in_array($existingDeptName, ['HR Calling', 'Parcel'], true);
+                    $newStage = $shouldSyncStage ? $mappedOutcome : (string) $existingLead['department_stage'];
 
-                if ($mappedOutcome === 'Interview Interested' && $existingDeptName === 'HR Calling') {
-                    $this->routeToHrInterview($leadId);
+                    $stmt = $this->db->pdo()->prepare(
+                        'UPDATE `leads`
+                         SET `name` = ?, `vozon_call_id` = ?, `recording_url` = ?, `transcript` = ?, `call_duration` = ?,
+                             `call_status` = ?, `department_stage` = ?, `ai_notes` = ?, `interest_summary` = ?, `updated_at` = ?
+                         WHERE `id` = ?'
+                    );
+                    $stmt->execute([
+                        $finalName,
+                        $callId,
+                        $recording !== '' ? $recording : ($existingLead['recording_url'] ?? null),
+                        $transcript !== '' ? $transcript : ($existingLead['transcript'] ?? null),
+                        $duration > 0 ? $duration : (int) $existingLead['call_duration'],
+                        $mappedOutcome,
+                        $newStage,
+                        $notes,
+                        $notes,
+                        $now,
+                        $leadId,
+                    ]);
+                    $updated = true;
+
+                    if ($mappedOutcome === 'Interview Interested' && $existingDeptName === 'HR Calling') {
+                        $this->routeToHrInterview($leadId);
+                    }
+                } elseif ($isPlaceholder && $contactName !== '') {
+                    $this->db->pdo()->prepare('UPDATE `leads` SET `name` = ?, `updated_at` = ? WHERE `id` = ?')
+                        ->execute([$contactName, $now, $leadId]);
                 }
             } elseif ($deptId !== null) {
                 $displayName = $contactName !== '' ? $contactName : 'Name unavailable';
+                $rawMetaSource = trim((string) ($metadata['source'] ?? ''));
+                $leadSource = ($rawMetaSource === '' || strcasecmp($rawMetaSource, 'ai_voice_platform') === 0)
+                    ? SourceCatalog::SOURCE_OTHER
+                    : SourceCatalog::normalize($rawMetaSource);
                 $leadId = $this->leads->create([
                     'department_id' => $deptId,
-                    'source' => SourceCatalog::normalize((string) ($metadata['source'] ?? SourceCatalog::SOURCE_OTHER)),
+                    'source' => $leadSource,
                     'name' => $displayName,
                     'phone_raw' => $rawContactPhone,
                     'phone_e164' => $phoneE164,
@@ -683,8 +874,8 @@ final class VozonSyncService
         }
 
         if ($campaignId !== null && $leadId !== null) {
-            $terminal = in_array(strtolower($status), ['completed', 'ended', 'user-ended', 'agent-ended', 'success'], true);
-            $failed = in_array(strtolower($status), ['failed', 'no-answer', 'busy', 'missed', 'cancelled', 'canceled'], true);
+            $terminal = in_array(strtolower($status), CallClassifier::TERMINAL_SUCCESS_STATUSES, true);
+            $failed = in_array(strtolower($status), CallClassifier::TERMINAL_FAILURE_STATUSES, true);
             if ($terminal || $failed) {
                 $ccStatus = $terminal ? 'completed' : 'failed';
                 $this->db->pdo()->prepare(
@@ -694,7 +885,7 @@ final class VozonSyncService
             }
         }
 
-        if ($leadId !== null && in_array(strtolower($status), ['completed', 'ended', 'user-ended', 'agent-ended', 'failed', 'no-answer', 'busy'], true)) {
+        if ($leadId !== null && CallClassifier::isTerminalStatus($status)) {
             $chkLog = $this->db->pdo()->prepare('SELECT `id` FROM `call_logs` WHERE `provider_call_id` = ? LIMIT 1');
             $chkLog->execute([$callId]);
             $existingLogId = $chkLog->fetchColumn();
@@ -722,7 +913,7 @@ final class VozonSyncService
         }
 
         if ($this->crmWebhookEnabled && $this->crmWebhooks !== null && $leadId !== null
-            && in_array(strtolower($status), ['completed', 'ended', 'user-ended', 'agent-ended', 'failed', 'no-answer', 'not_answered', 'busy', 'missed', 'cancelled', 'canceled'], true)
+            && CallClassifier::isTerminalStatus($status)
         ) {
             $lead = $this->leads->findById($leadId);
             if ($lead !== null && !empty($lead['api_key_id']) && !empty($lead['external_id'])) {
@@ -887,6 +1078,25 @@ final class VozonSyncService
             }
         }
         return 'HR Calling';
+    }
+
+    private static function recordingNeedsUpdate(string $storedUrl, string $incomingUrl): bool
+    {
+        if ($incomingUrl === '') {
+            return false;
+        }
+        if ($storedUrl === '') {
+            return true;
+        }
+        $storedBase = (string) strtok($storedUrl, '?');
+        $incomingBase = (string) strtok($incomingUrl, '?');
+        if ($storedBase !== $incomingBase) {
+            return true;
+        }
+        if (preg_match('/[?&]expires=(\d+)/i', $storedUrl, $m)) {
+            return ((int) $m[1]) < (time() + 300);
+        }
+        return false;
     }
 
     /**

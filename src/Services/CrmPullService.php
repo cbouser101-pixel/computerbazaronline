@@ -447,6 +447,19 @@ final class CrmPullService
     }
 
     /**
+     * PHP 8.0-compatible check for 0-indexed list arrays.
+     *
+     * @param array<string|int, mixed> $arr
+     */
+    public static function isListArray(array $arr): bool
+    {
+        if (function_exists('array_is_list')) {
+            return array_is_list($arr);
+        }
+        return $arr === [] || array_keys($arr) === range(0, count($arr) - 1);
+    }
+
+    /**
      * @param array<string|int, mixed> $decoded
      * @return list<array<string, mixed>>
      */
@@ -455,18 +468,18 @@ final class CrmPullService
         if (trim($dataPath) !== '') {
             $target = self::getByDotPath($decoded, trim($dataPath));
             if (is_array($target)) {
-                return array_is_list($target) ? array_values(array_filter($target, 'is_array')) : [$target];
+                return self::isListArray($target) ? array_values(array_filter($target, 'is_array')) : [$target];
             }
             return [];
         }
 
-        if (array_is_list($decoded)) {
+        if (self::isListArray($decoded)) {
             return array_values(array_filter($decoded, 'is_array'));
         }
 
         foreach (['leads', 'data.leads', 'data.items', 'data.records', 'data', 'items', 'records', 'results', 'rows'] as $candidate) {
             $val = self::getByDotPath($decoded, $candidate);
-            if (is_array($val) && array_is_list($val)) {
+            if (is_array($val) && self::isListArray($val)) {
                 return array_values(array_filter($val, 'is_array'));
             }
         }

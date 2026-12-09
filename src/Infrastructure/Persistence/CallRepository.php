@@ -148,7 +148,7 @@ final class CallRepository
             $scopeParams[] = (string) $filters['group_key'];
         }
         $agStmt = $this->pdo->prepare(
-            'SELECT DISTINCT c.agent_id, c.agent_name FROM `calls` c LEFT JOIN `departments` d ON d.id = c.department_id WHERE ' . implode(' AND ', $scopeClauses) . ' ORDER BY c.agent_name ASC'
+            'SELECT c.agent_id, MAX(c.agent_name) AS agent_name FROM `calls` c LEFT JOIN `departments` d ON d.id = c.department_id WHERE ' . implode(' AND ', $scopeClauses) . ' GROUP BY c.agent_id ORDER BY agent_name ASC'
         );
         $agStmt->execute($scopeParams);
 
@@ -444,7 +444,7 @@ final class CallRepository
         $source = trim((string) ($filters['source'] ?? ''));
         if ($source !== '') {
             $clauses[] = 'l.source = ?';
-            $params[] = $source;
+            $params[] = \LeadOps\Domain\Lead\SourceCatalog::normalize($source);
         }
         $stage = trim((string) ($filters['stage'] ?? ''));
         if ($stage !== '') {
@@ -628,14 +628,101 @@ final class CallRepository
      */
     public function activeProviderCallIds(int $limit = 100): array
     {
+        $placeholders = implode(',', array_fill(0, count(\LeadOps\Domain\Call\CallClassifier::ACTIVE_STATUSES), '?'));
         $stmt = $this->pdo->prepare(
             "SELECT `provider_call_id` FROM `calls`
-             WHERE `deleted_at` IS NULL AND LOWER(`status`) IN ('queued', 'ringing', 'in-progress', 'ongoing', 'live')
+             WHERE `deleted_at` IS NULL AND LOWER(`status`) IN ($placeholders)
              ORDER BY `id` DESC LIMIT ?"
         );
-        $stmt->bindValue(1, $limit, PDO::PARAM_INT);
+        $idx = 1;
+        foreach (\LeadOps\Domain\Call\CallClassifier::ACTIVE_STATUSES as $st) {
+            $stmt->bindValue($idx++, $st);
+        }
+        $stmt->bindValue($idx, $limit, PDO::PARAM_INT);
         $stmt->execute();
         return array_map('strval', $stmt->fetchAll(PDO::FETCH_COLUMN) ?: []);
+    }
+
+    /**
+     * Lightweight activity signature for instant live UI change detection.
+     *
+     * @return array{version: string, total_calls: int, active_calls: int, latest_started_at: string, latest_updated_at: string}
+     */
+    public function liveActivitySignature(?int $departmentId = null, string $agentId = ''): array
+    {
+        $where = ['`deleted_at` IS NULL'];
+        $params = [];
+        if ($departmentId !== null && $departmentId > 0) {
+            $where[] = '`department_id` = ?';
+            $params[] = $departmentId;
+        }
+        if ($agentId !== '') {
+            $where[] = '`agent_id` = ?';
+            $params[] = $agentId;
+        }
+        $activeList = implode("','", \LeadOps\Domain\Call\CallClassifier::ACTIVE_STATUSES);
+        $sql = "SELECT COUNT(*) AS total_calls,
+                       COALESCE(MAX(`id`), 0) AS max_id,
+                       COALESCE(MAX(`updated_at`), '') AS max_updated_at,
+                       COALESCE(MAX(`started_at`), '') AS max_started_at,
+                       SUM(CASE WHEN LOWER(`status`) IN ('{$activeList}') THEN 1 ELSE 0 END) AS active_calls
+                FROM `calls`
+                WHERE " . implode(' AND ', $where);
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
+        $total = (int) ($row['total_calls'] ?? 0);
+        $maxId = (int) ($row['max_id'] ?? 0);
+        $maxUpd = (string) ($row['max_updated_at'] ?? '');
+        $maxStart = (string) ($row['max_started_at'] ?? '');
+        $active = (int) ($row['active_calls'] ?? 0);
+        return [
+            'version' => $total . ':' . $maxId . ':' . $maxUpd . ':' . $active,
+            'total_calls' => $total,
+            'active_calls' => $active,
+            'latest_started_at' => $maxStart,
+            'latest_updated_at' => $maxUpd,
+        ];
+    }
+
+    /**
+     * Distinct lead sources for calls in a department scope.
+     *
+     * @return list<string>
+     */
+    public function distinctSourcesForDepartment(int $departmentId): array
+    {
+        $stmt = $this->pdo->prepare(
+            "SELECT DISTINCT l.source
+             FROM `calls` c
+             INNER JOIN `leads` l ON l.id = c.lead_id AND l.deleted_at IS NULL
+             WHERE c.deleted_at IS NULL AND c.department_id = ? AND l.source <> ''
+             ORDER BY l.source ASC"
+        );
+        $stmt->execute([$departmentId]);
+        return array_map('strval', $stmt->fetchAll(PDO::FETCH_COLUMN) ?: []);
+    }
+
+    /**
+     * Distinct Vozon agents recorded for a department (for filter dropdowns).
+     *
+     * @return list<array{agent_id: string, agent_name: string}>
+     */
+    public function distinctAgentsForScope(?int $departmentId = null): array
+    {
+        $where = ['`deleted_at` IS NULL', "`agent_id` != ''"];
+        $params = [];
+        if ($departmentId !== null && $departmentId > 0) {
+            $where[] = '`department_id` = ?';
+            $params[] = $departmentId;
+        }
+        $stmt = $this->pdo->prepare(
+            'SELECT `agent_id`, MAX(`agent_name`) AS agent_name FROM `calls` WHERE '
+            . implode(' AND ', $where)
+            . ' GROUP BY `agent_id` ORDER BY agent_name ASC'
+        );
+        $stmt->execute($params);
+        return $stmt->fetchAll(PDO::FETCH_ASSOC) ?: [];
     }
 
     /**

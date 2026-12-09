@@ -5,6 +5,33 @@ namespace LeadOps\Domain\Call;
 
 final class CallClassifier
 {
+    /** @var list<string> */
+    public const ACTIVE_STATUSES = [
+        'queued', 'ringing', 'in-progress', 'in_progress', 'ongoing', 'live',
+        'started', 'initiated', 'connecting', 'connected', 'answered', 'dialing', 'calling', 'active', 'pending',
+    ];
+
+    /** @var list<string> */
+    public const TERMINAL_SUCCESS_STATUSES = [
+        'completed', 'ended', 'user-ended', 'agent-ended', 'success',
+    ];
+
+    /** @var list<string> */
+    public const TERMINAL_FAILURE_STATUSES = [
+        'failed', 'no-answer', 'not_answered', 'busy', 'missed', 'cancelled', 'canceled', 'error',
+    ];
+
+    public static function isActiveStatus(string $status): bool
+    {
+        return in_array(strtolower(trim($status)), self::ACTIVE_STATUSES, true);
+    }
+
+    public static function isTerminalStatus(string $status): bool
+    {
+        $st = strtolower(trim($status));
+        return in_array($st, self::TERMINAL_SUCCESS_STATUSES, true) || in_array($st, self::TERMINAL_FAILURE_STATUSES, true);
+    }
+
     /**
      * @param array<string, mixed> $call
      */
@@ -114,10 +141,10 @@ final class CallClassifier
             }
         }
 
-        if (in_array($status, ['completed', 'ended', 'user-ended', 'agent-ended', 'success'], true) && $duration > 0) {
+        if (in_array($status, self::TERMINAL_SUCCESS_STATUSES, true) && $duration > 0) {
             return 'Call Received';
         }
-        if (in_array($status, ['queued', 'ringing', 'in-progress', 'ongoing', 'live'], true)) {
+        if (in_array($status, self::ACTIVE_STATUSES, true)) {
             return 'Pending Call';
         }
         return 'Call Failed';

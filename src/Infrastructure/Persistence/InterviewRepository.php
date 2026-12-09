@@ -55,6 +55,32 @@ final class InterviewRepository
         return $stmt->rowCount() === 1;
     }
 
+    /**
+     * Enriches an interview row with AI-analyzed call summary and optional scheduled slot.
+     */
+    public function updateFromCallAnalysis(int $leadId, string $notes, ?string $date = null, ?string $time = null): void
+    {
+        $cleanNotes = trim($notes);
+        if ($cleanNotes !== '') {
+            $stmt = $this->pdo->prepare(
+                "UPDATE `interviews`
+                 SET `interview_notes` = ?, `updated_at` = ?
+                 WHERE `lead_id` = ?
+                   AND (`interview_notes` IS NULL
+                        OR TRIM(`interview_notes`) = ''
+                        OR `interview_notes` LIKE 'Candidate expressed interview interest%'
+                        OR `interview_notes` LIKE 'Identified Interview Interested%'
+                        OR `interview_notes` LIKE 'Sent to HR Interview%'
+                        OR `interview_notes` LIKE 'Created from HR Interview%'
+                        OR `interview_notes` LIKE 'Agreed interview slot%')"
+            );
+            $stmt->execute([mb_substr($cleanNotes, 0, 1500), Clock::utcNow(), $leadId]);
+        }
+        if ($date !== null && $time !== null && $date !== '' && $time !== '') {
+            $this->scheduleFromEvidence($leadId, $date, $time, $cleanNotes !== '' ? $cleanNotes : 'Agreed interview slot from analyzed call.');
+        }
+    }
+
     public function syncStageFromLead(int $leadId, string $hrInterviewDeptStage): void
     {
         $boardStage = StageCatalog::mapHrInterviewStageToInterviewBoard($hrInterviewDeptStage);
@@ -343,8 +369,14 @@ final class InterviewRepository
                 INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL";
         $clauses = [];
         $params = [];
-        if ($stageFilter === 'Scheduled' || $stageFilter === 'Today Total') {
+        if ($stageFilter === 'Scheduled') {
             $clauses[] = "i.scheduled_date IS NOT NULL AND i.stage = 'Scheduled'";
+        } elseif ($stageFilter === 'Today Total') {
+            $clauses[] = "i.scheduled_date IS NOT NULL AND i.stage IN ('Scheduled', 'Today Final Confirmed')";
+            if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $scheduledDate)) {
+                $clauses[] = 'i.scheduled_date = ?';
+                $params[] = Clock::istTodayDate();
+            }
         } elseif ($stageFilter === 'Today Final Confirmed') {
             $clauses[] = "i.stage = 'Today Final Confirmed'";
             if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $scheduledDate)) {
@@ -373,8 +405,10 @@ final class InterviewRepository
             [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
             $receivedCond = CallRepository::outcomeStageCondition('Call Received', 'cf');
             $pendingCond = CallRepository::outcomeStageCondition('Pending Call', 'cf');
+            $receivedExistsCond = CallRepository::outcomeStageCondition('Call Received', 'cr');
             $clauses[] = "EXISTS (SELECT 1 FROM `calls` cf WHERE cf.lead_id = i.lead_id AND cf.deleted_at IS NULL AND cf.started_at BETWEEN ? AND ? AND NOT ({$receivedCond}) AND NOT ({$pendingCond}))";
-            array_push($params, $todayStartUtc, $todayEndUtc);
+            $clauses[] = "NOT EXISTS (SELECT 1 FROM `calls` cr WHERE cr.lead_id = i.lead_id AND cr.deleted_at IS NULL AND cr.started_at BETWEEN ? AND ? AND {$receivedExistsCond})";
+            array_push($params, $todayStartUtc, $todayEndUtc, $todayStartUtc, $todayEndUtc);
         }
         $search = trim($search);
         if ($search !== '') {
@@ -530,6 +564,21 @@ final class InterviewRepository
             }
         }
         return $out;
+    }
+
+    /**
+     * Distinct lead sources present across all interview pipeline records.
+     *
+     * @return list<string>
+     */
+    public function distinctSources(): array
+    {
+        $stmt = $this->pdo->query(
+            "SELECT DISTINCT l.source FROM `interviews` i
+             INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL
+             WHERE l.source <> '' ORDER BY l.source ASC"
+        );
+        return array_map('strval', $stmt->fetchAll(PDO::FETCH_COLUMN) ?: []);
     }
 
     /** @param list<string> $where @param list<mixed> $params */

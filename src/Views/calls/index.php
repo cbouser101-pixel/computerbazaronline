@@ -54,7 +54,7 @@ $deptName = $selectedDept ? (string) $selectedDept['name'] : '';
             </div>
             <div class="field">
                 <label for="callAgent">Agent</label>
-                <select id="callAgent" name="agent_id" class="form-control">
+                <select id="callAgent" name="agent_id" class="form-control" data-auto-submit="1">
                     <option value="">All Agents</option>
                     <?php foreach ($agents as $ag): ?>
                         <option value="<?= $e((string) $ag['agent_id']) ?>" <?= $filters['agent_id'] === $ag['agent_id'] ? 'selected' : '' ?>><?= $e((string) ($ag['agent_name'] ?: $ag['agent_id'])) ?></option>
@@ -63,19 +63,20 @@ $deptName = $selectedDept ? (string) $selectedDept['name'] : '';
             </div>
             <div class="field">
                 <label for="callStatus">Status</label>
-                <select id="callStatus" name="status" class="form-control">
+                <select id="callStatus" name="status" class="form-control" data-auto-submit="1">
                     <option value="">All Status</option>
-                    <?php foreach (['completed', 'agent-ended', 'user-ended', 'missed', 'no-answer', 'failed', 'queued'] as $stOpt): ?>
+                    <?php foreach (['completed', 'in-progress', 'ringing', 'ended', 'agent-ended', 'user-ended', 'missed', 'no-answer', 'busy', 'cancelled', 'failed', 'queued'] as $stOpt): ?>
                         <option value="<?= $stOpt ?>" <?= strtolower((string) $filters['status']) === $stOpt ? 'selected' : '' ?>><?= ucfirst($stOpt) ?></option>
                     <?php endforeach; ?>
                 </select>
             </div>
             <div class="field">
                 <label for="callDir">Direction</label>
-                <select id="callDir" name="direction" class="form-control">
+                <select id="callDir" name="direction" class="form-control" data-auto-submit="1">
                     <option value="">All</option>
                     <option value="inbound" <?= strtolower((string) $filters['direction']) === 'inbound' ? 'selected' : '' ?>>Inbound</option>
                     <option value="outbound" <?= strtolower((string) $filters['direction']) === 'outbound' ? 'selected' : '' ?>>Outbound</option>
+                    <option value="web" <?= strtolower((string) $filters['direction']) === 'web' ? 'selected' : '' ?>>Web</option>
                 </select>
             </div>
             <div class="field">
@@ -94,7 +95,15 @@ $deptName = $selectedDept ? (string) $selectedDept['name'] : '';
     </search>
 </section>
 
-<section class="software-card flush">
+<section
+    class="software-card flush"
+    data-live-calls-root="1"
+    data-version="<?= $e((string) ($liveSig['version'] ?? '')) ?>"
+    data-dept="<?= $e($deptName) ?>"
+    data-agent-id="<?= $e((string) $filters['agent_id']) ?>"
+    data-sync-due="<?= !empty($syncStatus['due']) ? '1' : '0' ?>"
+    data-can-sync="<?= $canSync ? '1' : '0' ?>"
+>
     <div class="pagination">
         <span>Showing <strong><?= $total === 0 ? 0 : (($page - 1) * $perPage + 1) ?>–<?= min($page * $perPage, $total) ?></strong> of <strong><?= $total ?></strong> calls</span>
     </div>

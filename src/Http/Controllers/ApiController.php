@@ -109,10 +109,10 @@ final class ApiController
         // Detect bulk payload: { "leads": [...] } or a JSON list of objects
         $isBulk = false;
         $rows = [];
-        if (isset($payload['leads']) && is_array($payload['leads']) && array_is_list($payload['leads'])) {
+        if (isset($payload['leads']) && is_array($payload['leads']) && CrmPullService::isListArray($payload['leads'])) {
             $isBulk = true;
             $rows = $payload['leads'];
-        } elseif (array_is_list($payload) && $payload !== [] && is_array($payload[0])) {
+        } elseif (CrmPullService::isListArray($payload) && $payload !== [] && is_array($payload[0])) {
             $isBulk = true;
             $rows = $payload;
         }
@@ -232,45 +232,67 @@ final class ApiController
 
     public function vozonWebhook(Request $req): Response
     {
-        $secret = $this->c->settingsRepo->get(
+        $secret = trim($this->c->settingsRepo->get(
             'vozon_webhook_secret',
             (string) $this->c->appConfig->get('vozon.webhook_secret', '')
-        );
+        ));
         if ($secret === '') {
             return Response::json(['success' => false, 'error' => 'Webhook secret is not configured.'], 503);
         }
 
         $rawBody = $req->rawBody();
-        $signatureHeaderName = 'X-AI-Voice-Signature';
-        $sigHeader = $req->header('X-AI-Voice-Signature');
-        if ($sigHeader === '') {
-            $signatureHeaderName = 'X-Vozon-Signature';
-            $sigHeader = $req->header('X-Vozon-Signature');
-        }
-        if ($sigHeader === '') {
-            $signatureHeaderName = 'X-Webhook-Signature';
-            $sigHeader = $req->header('X-Webhook-Signature');
-        }
-        $secretHeader = $req->header('X-Webhook-Secret');
-
-        $expectedHmac = hash_hmac('sha256', $rawBody, $secret);
-        if (str_starts_with($sigHeader, 'sha256=')) {
-            $sigNormalized = substr($sigHeader, 7);
-        } elseif (str_starts_with($sigHeader, 'v1=')) {
-            $sigNormalized = substr($sigHeader, 3);
-        } else {
-            $sigNormalized = $sigHeader;
+        $signatureHeaderName = '';
+        $sigHeader = '';
+        foreach (['X-AI-Voice-Signature', 'X-Vozon-Signature', 'X-Webhook-Signature', 'Webhook-Signature', 'X-Signature'] as $hdrName) {
+            $val = $req->header($hdrName);
+            if ($val !== '') {
+                $signatureHeaderName = $hdrName;
+                $sigHeader = $val;
+                break;
+            }
         }
 
-        $sigOk = ($sigNormalized !== '' && hash_equals($expectedHmac, strtolower($sigNormalized)))
-            || ($secretHeader !== '' && hash_equals($secret, $secretHeader));
+        $secretHeader = '';
+        foreach (['X-Webhook-Secret', 'X-Vozon-Secret', 'X-AI-Voice-Secret'] as $secHdr) {
+            $val = $req->header($secHdr);
+            if ($val !== '') {
+                $secretHeader = $val;
+                break;
+            }
+        }
+
+        $timestampHeader = '';
+        foreach (['X-AI-Voice-Timestamp', 'X-Vozon-Timestamp', 'X-Webhook-Timestamp', 'Webhook-Timestamp'] as $tsHdr) {
+            $val = $req->header($tsHdr);
+            if ($val !== '') {
+                $timestampHeader = $val;
+                break;
+            }
+        }
+        $webhookIdHeader = '';
+        foreach (['Webhook-Id', 'X-Webhook-Id', 'X-AI-Voice-Delivery', 'X-Vozon-Delivery'] as $idHdr) {
+            $val = $req->header($idHdr);
+            if ($val !== '') {
+                $webhookIdHeader = $val;
+                break;
+            }
+        }
+
+        $sigOk = ($secretHeader !== '' && hash_equals($secret, $secretHeader))
+            || self::verifyWebhookHmacSignature($rawBody, $sigHeader, $secret, $timestampHeader, $webhookIdHeader);
 
         if (!$sigOk) {
+            $sigPreview = $sigHeader;
+            if (str_starts_with($sigHeader, 'sha256=')) {
+                $sigPreview = substr($sigHeader, 7);
+            } elseif (str_starts_with($sigHeader, 'v1=')) {
+                $sigPreview = substr($sigHeader, 3);
+            }
             $this->c->logger->warning('Rejected Vozon webhook due to invalid signature', [
                 'ip' => $req->ip(),
-                'signature_header' => $sigHeader === '' ? 'missing' : $signatureHeaderName,
+                'signature_header' => $signatureHeaderName === '' ? 'missing' : $signatureHeaderName,
                 'signature_format' => $sigHeader === '' ? 'missing' : (str_starts_with($sigHeader, 'v1=') ? 'v1' : (str_starts_with($sigHeader, 'sha256=') ? 'sha256' : 'plain')),
-                'signature_length_valid' => strlen($sigNormalized) === 64,
+                'signature_length_valid' => strlen($sigPreview) === 64,
                 'legacy_auth_header_present' => $secretHeader !== '',
                 'body_bytes' => strlen($rawBody),
             ]);
@@ -282,8 +304,105 @@ final class ApiController
             return Response::json(['success' => false, 'error' => 'Invalid JSON body.'], 400);
         }
 
-        $res = $this->c->syncService->processWebhook($payload, $rawBody);
-        return Response::json(['success' => true, 'duplicate' => $res['duplicate'], 'call_id' => $res['call_id'] ?? '']);
+        $res = $this->c->syncService->processWebhook($payload, $rawBody, $webhookIdHeader);
+        if ($this->c->rootPath !== '') {
+            @file_put_contents(
+                $this->c->rootPath . '/storage/vozon_sync.stamp',
+                (string) json_encode(['ts' => time(), 'error' => '', 'source' => 'webhook'])
+            );
+        }
+        return Response::json([
+            'success' => true,
+            'duplicate' => $res['duplicate'],
+            'call_id' => $res['call_id'] ?? '',
+        ]);
+    }
+
+    /**
+     * Verifies HMAC-SHA256 signatures across hex, base64, timestamped, and Standard Webhooks (whsec_) formats.
+     */
+    private static function verifyWebhookHmacSignature(
+        string $rawBody,
+        string $sigHeader,
+        string $secret,
+        string $timestampHeader = '',
+        string $webhookIdHeader = ''
+    ): bool {
+        if ($sigHeader === '' || $secret === '') {
+            return false;
+        }
+
+        $candidateSecrets = [$secret];
+        if (str_starts_with($secret, 'whsec_')) {
+            $b64 = strtr(substr($secret, 6), '-_', '+/');
+            $pad = strlen($b64) % 4;
+            if ($pad > 0) {
+                $b64 .= str_repeat('=', 4 - $pad);
+            }
+            $decoded = base64_decode($b64, true);
+            if ($decoded !== false && $decoded !== '') {
+                $candidateSecrets[] = $decoded;
+            }
+        }
+
+        $timestamps = [];
+        if ($timestampHeader !== '') {
+            $timestamps[] = trim($timestampHeader);
+        }
+
+        $candidateSigs = [];
+        $tokens = preg_split('/[\s,]+/', trim($sigHeader)) ?: [];
+        foreach ($tokens as $tok) {
+            if ($tok === '') {
+                continue;
+            }
+            if (preg_match('/^t=(.+)$/i', $tok, $m)) {
+                $timestamps[] = trim($m[1]);
+                continue;
+            }
+            if (preg_match('/^(?:sha256|v1)=(.+)$/i', $tok, $m)) {
+                $candidateSigs[] = trim($m[1]);
+                continue;
+            }
+            if (preg_match('/^v1$/i', $tok)) {
+                continue;
+            }
+            $candidateSigs[] = trim($tok);
+        }
+        // Also handle standard comma-separated "v1,<base64>" where split already separated v1 and <base64>
+        if ($candidateSigs === []) {
+            $candidateSigs[] = trim($sigHeader);
+        }
+
+        $messages = [$rawBody];
+        foreach (array_unique(array_filter($timestamps, static fn (string $v): bool => $v !== '')) as $ts) {
+            $messages[] = $ts . '.' . $rawBody;
+            if ($webhookIdHeader !== '') {
+                $messages[] = $webhookIdHeader . '.' . $ts . '.' . $rawBody;
+            }
+        }
+
+        foreach ($candidateSecrets as $key) {
+            foreach ($messages as $msg) {
+                $rawMac = hash_hmac('sha256', $msg, $key, true);
+                $hexMac = bin2hex($rawMac);
+                $b64Mac = base64_encode($rawMac);
+                $b64UrlMac = rtrim(strtr($b64Mac, '+/', '-_'), '=');
+                foreach ($candidateSigs as $sig) {
+                    if ($sig === '') {
+                        continue;
+                    }
+                    if (hash_equals($hexMac, strtolower($sig))
+                        || hash_equals($b64Mac, $sig)
+                        || hash_equals($b64UrlMac, rtrim($sig, '='))
+                    ) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
     }
 
     public function vozonAgents(Request $req): Response

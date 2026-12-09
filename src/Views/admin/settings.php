@@ -144,7 +144,25 @@ $csrf = CsrfGuard::token();
 <section class="software-card">
     <h2 class="card-title-clean mb-12">Webhook Integration Reference</h2>
     <p class="mb-12"><strong>Lead Ingestion:</strong> <code>POST <?= $e($baseUrl) ?>/api/v1/leads</code> with header <code>Authorization: Bearer &lt;API_KEY&gt;</code></p>
-    <p><strong>Vozon Call Webhook:</strong> <code>POST <?= $e($baseUrl) ?>/api/v1/webhooks/vozon</code> signed with <code>X-AI-Voice-Signature: v1=&lt;HMAC&gt;</code></p>
+    <p class="mb-12">
+        <strong>Vozon Call Webhook:</strong> <code>POST <?= $e($baseUrl) ?>/api/v1/webhooks/vozon</code>
+        (supports <code>X-AI-Voice-Signature</code>, <code>X-Vozon-Signature</code>, <code>X-Webhook-Signature</code>, or <code>X-Webhook-Secret</code>)
+    </p>
+    <?php
+    $whTotal = (int) ($webhookStats['total'] ?? 0);
+    $whLastAt = $webhookStats['last_received_at'] ?? null;
+    $whLastType = (string) ($webhookStats['last_event_type'] ?? '');
+    $isLocalHost = str_contains($baseUrl, 'localhost') || str_contains($baseUrl, '127.0.0.1');
+    ?>
+    <p class="mb-12">
+        <strong>Webhook Status:</strong>
+        <span class="badge <?= $whTotal > 0 ? 'badge-success' : 'badge-neutral' ?>">
+            <?= $whTotal > 0 ? ($whTotal . ' event(s) received · Last: ' . Clock::formatUtcToIst((string) $whLastAt) . ' IST' . ($whLastType !== '' ? ' (' . $whLastType . ')' : '')) : 'No webhook events received yet' ?>
+        </span>
+        <?php if ($isLocalHost): ?>
+            <span class="text-muted"> · Running locally on <code><?= $e($baseUrl) ?></code>: Vozon cloud requires a public HTTPS domain or tunnel (e.g. Cloudflare Tunnel / ngrok) for push webhooks; automatic live polling syncs calls every few seconds in the meantime.</span>
+        <?php endif; ?>
+    </p>
     <p><strong>CRM Result Callback:</strong> Set <code>CRM_RESULT_WEBHOOK_URL</code> and <code>CRM_RESULT_WEBHOOK_SECRET</code> in <code>.env</code>; delivery uses signed <code>lead.call_result.updated</code> events.</p>
     <p class="text-muted mt-12">Active database driver: <strong><?= $e(strtoupper($dbDriver)) ?></strong>. DB credentials are managed strictly via <code>.env</code> outside the web root.</p>
 </section>

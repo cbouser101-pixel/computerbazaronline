@@ -32,10 +32,14 @@ $recentCalls = $recentCalls ?? [];
 $callHistory = $callHistory ?? [];
 $showRecentCalls = !empty($showRecentCalls);
 
+$agentFilter = (string) ($agentFilter ?? '');
+$callAgents = $callAgents ?? [];
+$liveSig = $liveSig ?? ['version' => '', 'active_calls' => 0];
 $currentParams = array_filter([
     'name' => $deptName,
     'stage' => $stageFilter,
     'source' => $sourceFilter,
+    'agent_id' => $agentFilter,
     'date_preset' => $datePreset,
     'date_from' => $dateFrom,
     'date_to' => $dateTo,
@@ -58,7 +62,7 @@ $stageFilterUrl = static function (string $targetStage) use ($currentParams, $de
 $dateFilterUrl = static function (string $preset) use ($currentParams, $deptName): string {
     $params = $currentParams;
     $params['name'] = $deptName;
-    unset($params['stage'], $params['date_from'], $params['date_to'], $params['date_preset'], $params['call_page']);
+    unset($params['date_from'], $params['date_to'], $params['date_preset'], $params['call_page']);
     if ($preset !== '') {
         $params['date_preset'] = $preset;
     }
@@ -206,13 +210,24 @@ $stageDotClass = static function (string $st): string {
                 <span class="text-muted">to</span>
                 <input id="deptDateTo" name="date_to" type="date" value="<?= $e($dateTo) ?>" class="form-control" aria-label="To date">
             </div>
-            <select id="deptSourceSel" name="source" class="form-control" aria-label="Source Channel">
+            <?php if ($isHrCalling && $callAgents !== []): ?>
+                <select id="deptAgentFilterSel" name="agent_id" class="form-control" data-auto-submit="1" aria-label="Filter calls by Vozon agent">
+                    <option value="">All HR Agents</option>
+                    <?php foreach ($callAgents as $ca):
+                        $caId = (string) ($ca['agent_id'] ?? '');
+                        $caName = (string) ($ca['agent_name'] ?: $caId);
+                        ?>
+                        <option value="<?= $e($caId) ?>" <?= $agentFilter === $caId ? 'selected' : '' ?>><?= $e($caName) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            <?php endif; ?>
+            <select id="deptSourceSel" name="source" class="form-control" data-auto-submit="1" aria-label="Source Channel">
                 <option value="">All Sources</option>
                 <?php foreach ($sources as $src): ?>
                     <option value="<?= $e($src) ?>" <?= $sourceFilter === $src ? 'selected' : '' ?>><?= $e($src) ?></option>
                 <?php endforeach; ?>
             </select>
-            <select id="deptSortSel" name="sort" class="form-control" aria-label="Sort order">
+            <select id="deptSortSel" name="sort" class="form-control" data-auto-submit="1" aria-label="Sort order">
                 <option value="latest_call" <?= $sort === 'latest_call' ? 'selected' : '' ?>>Sort: Latest activity</option>
                 <option value="id_desc" <?= $sort === 'id_desc' ? 'selected' : '' ?>>Sort: Newest lead</option>
                 <option value="duration_desc" <?= $sort === 'duration_desc' ? 'selected' : '' ?>>Sort: Longest call</option>
@@ -222,7 +237,7 @@ $stageDotClass = static function (string $st): string {
             <?php if (!$isHrCalling): ?>
                 <a href="<?= $e($calToggleUrl) ?>" class="btn btn-secondary btn-sm"><?= $showCalendar ? 'Hide Calendar' : 'Calendar' ?></a>
             <?php endif; ?>
-            <?php if ($stageFilter !== '' || $sourceFilter !== '' || $datePreset !== '' || $dateFrom !== '' || $dateTo !== '' || $search !== ''): ?>
+            <?php if ($stageFilter !== '' || $sourceFilter !== '' || $agentFilter !== '' || $datePreset !== '' || $dateFrom !== '' || $dateTo !== '' || $search !== ''): ?>
                 <a href="/department?name=<?= rawurlencode($deptName) ?>" class="btn btn-secondary btn-sm">Reset</a>
             <?php endif; ?>
         </form>
@@ -249,17 +264,22 @@ $stageDotClass = static function (string $st): string {
     $hasDateScope = $datePreset !== '' || $dateFrom !== '' || $dateTo !== '';
     $periodCalls = (int) ($boardScope['total'] ?? 0);
     $periodAnswered = (int) ($boardScope['Call Received'] ?? 0);
-    $periodUnanswered = max(0, $periodCalls - $periodAnswered - (int) ($boardScope['Pending Call'] ?? 0));
+    $periodNotReceived = (int) ($boardScope['Not Received'] ?? 0);
+    $todayNotReceived = (int) ($boardToday['Not Received'] ?? 0);
     $boardPeriodLabel = $hasDateScope ? $periodLabel : 'Today';
+    $todayNotReceivedParams = array_merge($currentParams, ['name' => $deptName, 'date_preset' => 'today', 'stage' => 'Not Received']);
+    unset($todayNotReceivedParams['date_from'], $todayNotReceivedParams['date_to'], $todayNotReceivedParams['call_page']);
+    $todayNotReceivedUrl = '/department?' . http_build_query($todayNotReceivedParams);
+    $followupParams = array_filter(['name' => 'HR Interview', 'stage' => 'Pending Scheduling', 'source' => $sourceFilter, 'q' => $search], static fn (string $v): bool => $v !== '');
     $boardMetrics = [
         ['Total HR Data', $hasDateScope || $stageFilter !== '' ? (int) ($hrCallingBoard['leads_in_calls'] ?? 0) : (int) ($boardLeads['total_data'] ?? 0), $hasDateScope || $stageFilter !== '' ? 'Unique contacts in selected calls' : 'Live HR leads · ' . (int) ($boardLeads['today_data'] ?? 0) . ' newly added today', 'blue', $stageFilterUrl(''), false],
         [$hasDateScope ? 'Total Calls in View' : 'Today Total Call', $hasDateScope ? $periodCalls : (int) ($boardToday['total'] ?? 0), $hasDateScope ? $boardPeriodLabel . ' · saved attempts' : 'Calls started today · IST', 'green', $hasDateScope ? $stageFilterUrl('') : $dateFilterUrl('today'), false],
         ['Call Received', ['left_label' => 'Calls made', 'left' => $periodCalls, 'right_label' => 'Picked up', 'right' => $periodAnswered], $periodLabel . ' · saved call attempts', 'cyan', $stageFilterUrl('Call Received'), $stageFilter === 'Call Received'],
-        [$hasDateScope ? 'Calls Not Received in View' : 'Today Call Not Received', ['left_label' => 'Calls', 'left' => $hasDateScope ? $periodCalls : (int) ($boardToday['total'] ?? 0), 'right_label' => 'Not picked up', 'right' => $hasDateScope ? $periodUnanswered : max(0, (int) ($boardToday['total'] ?? 0) - (int) ($boardToday['Call Received'] ?? 0) - (int) ($boardToday['Pending Call'] ?? 0))], $boardPeriodLabel . ' · finished calls not answered', 'yellow', $hasDateScope ? $stageFilterUrl('Not Received') : '/department?name=HR+Calling&date_preset=today&stage=Not+Received', $stageFilter === 'Not Received'],
+        [$hasDateScope ? 'Calls Not Received in View' : 'Today Call Not Received', ['left_label' => 'Calls', 'left' => $hasDateScope ? $periodCalls : (int) ($boardToday['total'] ?? 0), 'right_label' => 'Not picked up', 'right' => $hasDateScope ? $periodNotReceived : $todayNotReceived], $boardPeriodLabel . ' · calls not answered', 'yellow', $hasDateScope ? $stageFilterUrl('Not Received') : $todayNotReceivedUrl, $stageFilter === 'Not Received'],
         ['Interview Interested', (int) ($boardScope['interested_people'] ?? 0), (int) ($boardScope['Interview Interested'] ?? 0) . ' interested call results · ' . (int) ($boardInterviews['upcoming_interested'] ?? 0) . ' upcoming interviews dated', 'lime', $stageFilterUrl('Interview Interested'), $stageFilter === 'Interview Interested'],
         ['Not Interested Call', (int) ($boardScope['Not Interested'] ?? 0), $periodLabel . ' · saved not interested outcomes', 'indigo', $stageFilterUrl('Not Interested'), $stageFilter === 'Not Interested'],
         ['Wrong Number', (int) ($boardScope['Wrong Number'] ?? 0), $periodLabel . ' · saved wrong number outcomes', 'red', $stageFilterUrl('Wrong Number'), $stageFilter === 'Wrong Number'],
-        ['Old Data Followup', (int) ($boardInterviews['old_interested_followup'] ?? 0), 'Older interested candidates in selected calls', 'magenta', '/department?name=HR+Interview&stage=Pending+Scheduling', false],
+        ['Old Data Followup', (int) ($boardInterviews['old_interested_followup'] ?? 0), 'Older interested candidates in selected calls', 'magenta', '/department?' . http_build_query($followupParams), false],
     ];
     ?>
 <section class="hr-report-grid" aria-label="HR Calling report">
@@ -365,7 +385,16 @@ $stageDotClass = static function (string $st): string {
 endif; ?>
 
 <!-- Analyzed Leads & All Calls Table (Single Page) -->
-<section class="software-card flush" data-live-sync-section>
+<section
+    class="software-card flush"
+    data-live-sync-section
+    data-live-calls-root="1"
+    data-version="<?= $e((string) ($liveSig['version'] ?? '')) ?>"
+    data-dept="<?= $e($deptName) ?>"
+    data-agent-id="<?= $e($agentFilter) ?>"
+    data-sync-due="<?= !empty($syncStatus['due']) ? '1' : '0' ?>"
+    data-can-sync="<?= $canCall ? '1' : '0' ?>"
+>
     <div class="pagination">
         <div class="inline-form">
             <?php if ($isHrCalling): ?>
@@ -377,7 +406,7 @@ endif; ?>
                 <a href="<?= $e($contactsUrl) ?>" class="btn btn-sm <?= !$showRecentCalls ? 'btn-primary' : 'btn-secondary' ?>">Contacts (<?= (int) $totalMatching ?>)</a>
             <?php endif; ?>
         </div>
-        <span class="text-muted"><span id="liveSyncStatusBadge"><?= !empty($syncStatus['success']) ? 'Recent provider calls checked' : 'Showing saved call records' ?></span></span>
+        <span class="text-muted"><span id="liveSyncStatusBadge"><?= (int) ($liveSig['active_calls'] ?? 0) > 0 ? ('Live · ' . (int) $liveSig['active_calls'] . ' active call(s)') : (!empty($syncStatus['success']) ? 'Live Vozon sync active' : 'Syncing latest Vozon calls...') ?></span></span>
     </div>
 
     <?php if ($showRecentCalls): ?>

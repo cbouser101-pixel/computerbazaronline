@@ -28,11 +28,7 @@ final class InterviewController
         $dept = $this->c->deptRepo->findByName('HR Interview');
         $deptId = $dept ? (int) $dept['id'] : 0;
         $stageFilter = $req->query('stage');
-        $legacyTodayFilter = $stageFilter === 'Today Total';
-        if ($legacyTodayFilter) {
-            $stageFilter = '';
-        }
-        if ($stageFilter !== '' && !in_array($stageFilter, StageCatalog::INTERVIEW_STAGES, true)) {
+        if ($stageFilter !== '' && $stageFilter !== 'Today Total' && !in_array($stageFilter, StageCatalog::INTERVIEW_STAGES, true)) {
             $stageFilter = '';
         }
         $sourceFilter = trim($req->query('source'));
@@ -43,7 +39,7 @@ final class InterviewController
         if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $scheduledDate)) {
             $scheduledDate = '';
         }
-        if ($legacyTodayFilter && $scheduledDate === '') {
+        if ($stageFilter === 'Today Total' && $scheduledDate === '') {
             $scheduledDate = \LeadOps\Core\Clock::istTodayDate();
         }
         if ($stageFilter === 'Pending Scheduling') {
@@ -74,6 +70,10 @@ final class InterviewController
         $campaigns = $deptId > 0 ? $this->c->campaignRepo->listAll($deptId, 'all', '') : [];
         $recentCalls = $deptId > 0 ? $this->c->callRepo->recentWithLeads($deptId, 15) : [];
 
+        $ivSources = $this->c->interviewRepo->distinctSources();
+        if ($ivSources === []) {
+            $ivSources = SourceCatalog::CANONICAL_SOURCES;
+        }
         return Response::html($this->c->view->render('departments/hr_interview', [
             'pageTitle' => 'HR Interview Pipeline',
             'activeNav' => 'dept:hr-interview',
@@ -94,7 +94,7 @@ final class InterviewController
             'interviews' => $rows,
             'recentCalls' => $recentCalls,
             'stages' => StageCatalog::INTERVIEW_STAGES,
-            'sources' => SourceCatalog::CANONICAL_SOURCES,
+            'sources' => $ivSources,
             'campaigns' => $campaigns,
             'stats' => $deptId > 0 ? $this->c->leadRepo->departmentStats($deptId) : ['total' => 0, 'added_today' => 0, 'today_calls' => 0, 'yesterday_calls' => 0, 'pending' => 0],
             'user' => $this->c->auth->user(),

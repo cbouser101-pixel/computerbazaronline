@@ -137,19 +137,25 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
     <search>
         <form method="GET" action="/department" class="la-search-row">
             <input type="hidden" name="name" value="HR Interview">
+            <?php if ($callFilter !== ''): ?>
+                <input type="hidden" name="call_filter" value="<?= $e($callFilter) ?>">
+            <?php endif; ?>
             <div class="la-search-input-wrap">
                 <input id="ivSearchQ" name="q" type="search" value="<?= $e($search) ?>" class="form-control" placeholder="Search candidate, phone, city, notes...">
             </div>
             <input id="ivScheduledDate" name="scheduled_date" type="date" value="<?= $e($scheduledDate) ?>" class="form-control" aria-label="Interview scheduled date" title="Scheduled date">
             <input name="interest_date" type="date" value="<?= $e($interestDate) ?>" class="form-control" aria-label="Interested call date" title="Interested call date">
-            <select id="ivSourceSel" name="source" class="form-control" aria-label="Source">
+            <select id="ivSourceSel" name="source" class="form-control" data-auto-submit="1" aria-label="Source">
                 <option value="">All Sources</option>
                 <?php foreach ($sources as $src): ?>
                     <option value="<?= $e($src) ?>" <?= $sourceFilter === $src ? 'selected' : '' ?>><?= $e($src) ?></option>
                 <?php endforeach; ?>
             </select>
-            <select id="ivStageSel" name="stage" class="form-control" aria-label="Stage">
+            <select id="ivStageSel" name="stage" class="form-control" data-auto-submit="1" aria-label="Stage">
                 <option value="">All Stages</option>
+                <?php if ($stageFilter === 'Today Total'): ?>
+                    <option value="Today Total" selected>Scheduled &amp; Confirmed</option>
+                <?php endif; ?>
                 <?php foreach ($stages as $st): ?>
                     <option value="<?= $e($st) ?>" <?= $stageFilter === $st ? 'selected' : '' ?>><?= $e($st) ?></option>
                 <?php endforeach; ?>
@@ -168,12 +174,13 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
 <?php endif; ?>
 
 <?php
-$todayMissedCalls = max(0, (int) ($interviewCallToday['total'] ?? 0) - (int) ($interviewCallToday['Call Received'] ?? 0) - (int) ($interviewCallToday['Pending Call'] ?? 0));
+$todayMissedCalls = (int) ($interviewCallToday['Not Received'] ?? 0);
+$targetSchedDate = $scheduledDate !== '' ? $scheduledDate : $todayIstDate;
 $interviewMetrics = [
     ['Total Interested Interview Candidates', (int) ($interviewBoard['interested'] ?? 0), 'Interested candidates in selected view', 'rose', $filterUrl([], ['stage', 'call_filter', 'scheduled_date']), $stageFilter === '' && $callFilter === '' && $scheduledDate === ''],
     ['Call Received', (int) ($interviewCallAll['Call Received'] ?? 0), 'Received calls for selected candidates', 'cyan', $filterUrl(['call_filter' => 'received'], ['stage']), $callFilter === 'received'],
-    ['Today Call Not Received', $todayMissedCalls, 'Finished calls today not answered · IST', 'yellow', $filterUrl(['call_filter' => 'today_not_received'], ['stage']), $callFilter === 'today_not_received'],
-    [$scheduledDate !== '' ? 'Interviews on Selected Date' : 'Today Total Interview', (int) ($interviewBoard['scheduled'] ?? 0), ($scheduledDate !== '' ? $scheduledDate : $todayIstDate) . ' · scheduled interviews', 'indigo', $filterUrl(['scheduled_date' => $scheduledDate !== '' ? $scheduledDate : $todayIstDate], ['stage', 'call_filter']), $stageFilter === '' && $callFilter === '' && $scheduledDate !== ''],
+    ['Today Call Not Received', $todayMissedCalls, 'Unanswered calls today · IST', 'yellow', $filterUrl(['call_filter' => 'today_not_received'], ['stage']), $callFilter === 'today_not_received'],
+    [$scheduledDate !== '' ? 'Interviews on Selected Date' : 'Today Total Interview', (int) ($interviewBoard['scheduled'] ?? 0), $targetSchedDate . ' · scheduled & confirmed', 'indigo', $filterUrl(['stage' => 'Today Total', 'scheduled_date' => $targetSchedDate], ['call_filter']), $stageFilter === 'Today Total' && $scheduledDate === $targetSchedDate],
     [$scheduledDate !== '' ? 'Confirmed on Selected Date' : 'Today Final Confirmation Interview', (int) ($interviewBoard['confirmed'] ?? 0), 'Confirmed interviews in selected view', 'amber', $filterUrl(['stage' => 'Today Final Confirmed'], ['scheduled_date', 'call_filter']), $stageFilter === 'Today Final Confirmed'],
     ['Cancel Interview', (int) ($interviewBoard['cancelled'] ?? 0), 'Cancelled interviews in selected view', 'pink', $filterUrl(['stage' => 'Cancelled'], ['scheduled_date', 'call_filter']), $stageFilter === 'Cancelled'],
     ['Old Pending Interview', (int) ($interviewBoard['old_pending'] ?? 0), 'Old pending in selected view', 'yellow', $filterUrl(['stage' => 'Old Pending'], ['scheduled_date', 'call_filter']), $stageFilter === 'Old Pending'],
@@ -195,7 +202,7 @@ $interviewMetrics = [
 <section class="la-kpi-strip interview-schedule-kpis hr-compact-kpis" aria-label="Interview schedule summary">
     <?php foreach ([
         ['value' => $counts['Total Interview'], 'label' => 'IN INTERVIEW PIPELINE', 'meta' => 'routed interview records', 'color' => 'blue', 'href' => $filterUrl([], ['stage', 'call_filter', 'scheduled_date']), 'active' => $stageFilter === '' && $callFilter === '' && $scheduledDate === ''],
-        ['value' => $counts['Today Total'], 'label' => 'SCHEDULED TODAY', 'meta' => $todayIstDate . ' · IST', 'color' => 'cyan', 'href' => $filterUrl(['stage' => 'Scheduled', 'scheduled_date' => $todayIstDate], ['call_filter']), 'active' => $stageFilter === 'Scheduled' && $scheduledDate === $todayIstDate],
+        ['value' => $counts['Today Total'], 'label' => 'SCHEDULED TODAY', 'meta' => $todayIstDate . ' · IST', 'color' => 'cyan', 'href' => $filterUrl(['stage' => 'Today Total', 'scheduled_date' => $todayIstDate], ['call_filter']), 'active' => $stageFilter === 'Today Total' && $scheduledDate === $todayIstDate],
         ['value' => $counts['Pending Scheduling'], 'label' => 'NEEDS SCHEDULING', 'meta' => 'no interview slot saved', 'color' => 'amber', 'href' => $filterUrl(['stage' => 'Pending Scheduling'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Pending Scheduling'],
         ['value' => $counts['Today Final Confirmed'], 'label' => 'CONFIRMED TODAY', 'meta' => 'confirmed interview stage', 'color' => 'emerald', 'href' => $filterUrl(['stage' => 'Today Final Confirmed'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Today Final Confirmed'],
         ['value' => $counts['Next Followup'], 'label' => 'NEXT FOLLOW-UP', 'meta' => 'needs another contact', 'color' => 'cyan', 'href' => $filterUrl(['stage' => 'Next Followup'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Next Followup'],
@@ -209,7 +216,7 @@ $interviewMetrics = [
     <?php endforeach; ?>
 </section>
 
-<section class="software-card flush">
+<section class="software-card flush" id="interviewLiveRoot" data-version="<?= $e((string) ($activityVersion ?? '')) ?>">
     <div class="pagination">
         <div class="inline-form">
             <strong>HR Interview · <?= count($interviews) ?> record(s)</strong>

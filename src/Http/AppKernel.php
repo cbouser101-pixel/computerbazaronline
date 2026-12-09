@@ -147,6 +147,7 @@ final class AppKernel
         // Calls & Audio Proxy
         $r->get('/calls', [$callCtrl, 'index'], $auth('calls.view'));
         $r->get('/calls.php', [$callCtrl, 'index'], $auth('calls.view'));
+        $r->get('/calls/live-status', [$callCtrl, 'liveStatus'], $auth('calls.view'));
         $r->post('/calls/sync', [$callCtrl, 'syncNow'], $auth('leads.call'));
         $r->post('/calls/delete', [$callCtrl, 'delete'], $auth('calls.delete'));
         $r->post('/calls/outcome', [$callCtrl, 'saveOutcome'], $auth('leads.edit'));
@@ -193,6 +194,8 @@ final class AppKernel
         $r->post('/api/v1/crm/{department_code}', [$apiCtrl, 'ingestDepartmentCrm'], [MiddlewareStack::requireApiKey($c, 'leads:ingest')]);
         $r->post('/api/leads.php', [$apiCtrl, 'ingestLead'], [MiddlewareStack::requireApiKey($c, 'leads:ingest')]);
         $r->post('/api/v1/webhooks/vozon', [$apiCtrl, 'vozonWebhook']);
+        $r->post('/api/webhooks/vozon', [$apiCtrl, 'vozonWebhook']);
+        $r->post('/webhooks/vozon', [$apiCtrl, 'vozonWebhook']);
 
         // Worker endpoints (Worker Token or Admin+CSRF)
         $r->post('/api/v1/worker/dispatch', [$apiCtrl, 'dispatchWorker'], [MiddlewareStack::requireWorkerOrAdmin($c)]);

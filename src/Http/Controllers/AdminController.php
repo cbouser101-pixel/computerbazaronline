@@ -133,6 +133,19 @@ final class AdminController
         $effectiveVozonKey = $storedVozonKey !== '' ? $storedVozonKey : $backendVozonKey;
         $webhookSecret = $this->c->settingsRepo->get('vozon_webhook_secret', (string) $this->c->appConfig->get('vozon.webhook_secret', ''));
 
+        $configuredBaseUrl = (string) $this->c->appConfig->get('base_url');
+        $hostHeader = $req->header('Host');
+        $effectiveBaseUrl = $configuredBaseUrl;
+        if (($configuredBaseUrl === '' || str_contains($configuredBaseUrl, 'your-domain.example')) && $hostHeader !== '') {
+            $effectiveBaseUrl = ($req->isHttps() ? 'https://' : 'http://') . $hostHeader;
+        }
+        $whStats = $this->c->db->pdo()->query(
+            "SELECT COUNT(*) AS total_events, MAX(`received_at`) AS last_received_at FROM `webhook_events` WHERE `provider` = 'vozon'"
+        )->fetch(\PDO::FETCH_ASSOC) ?: ['total_events' => 0, 'last_received_at' => null];
+        $whLastEvent = $this->c->db->pdo()->query(
+            "SELECT `event_type`, `received_at` FROM `webhook_events` WHERE `provider` = 'vozon' ORDER BY `id` DESC LIMIT 1"
+        )->fetch(\PDO::FETCH_ASSOC) ?: null;
+
         return Response::html($this->c->view->render('admin/settings', [
             'pageTitle' => 'System Settings & API Keys',
             'activeNav' => 'settings',
@@ -143,7 +156,12 @@ final class AdminController
             'apiKeys' => $this->c->apiKeyRepo->listAll(),
             'newPlainApiKey' => $newPlainApiKey,
             'sources' => SourceCatalog::CANONICAL_SOURCES,
-            'baseUrl' => (string) $this->c->appConfig->get('base_url'),
+            'baseUrl' => $effectiveBaseUrl,
+            'webhookStats' => [
+                'total' => (int) ($whStats['total_events'] ?? 0),
+                'last_received_at' => $whStats['last_received_at'] ?? null,
+                'last_event_type' => $whLastEvent['event_type'] ?? '',
+            ],
             'dbDriver' => $this->c->db->driver(),
             'user' => $this->c->auth->user(),
             'departments' => $this->c->deptRepo->allEnabledWithCounts(),

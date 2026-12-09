@@ -15,7 +15,7 @@ $proxies = $container->securityConfig->get('trusted_proxies', []);
 $request = Request::fromGlobals(is_array($proxies) ? $proxies : []);
 
 // Start hardened session only for non-external API routes (prevents empty session proliferation on bot/webhook hits)
-$isExternalEndpoint = in_array($request->path(), ['/health', '/api/v1/leads', '/api/leads.php', '/api/v1/webhooks/vozon'], true);
+$isExternalEndpoint = in_array($request->path(), ['/health', '/api/v1/leads', '/api/leads.php', '/api/v1/webhooks/vozon', '/api/webhooks/vozon', '/webhooks/vozon'], true);
 if (!$isExternalEndpoint) {
     $container->auth->startSession($request, $root . '/storage/sessions');
 }
