@@ -86,6 +86,9 @@ final class AnalyticsService
         $interestedCondition = CallRepository::outcomeStageCondition('Interview Interested');
         $notInterestedCondition = CallRepository::outcomeStageCondition('Not Interested');
         $wrongNumberCondition = CallRepository::outcomeStageCondition('Wrong Number');
+        $hrBoundAgent = trim((string) ($this->pdo->query("SELECT `vozon_agent_id` FROM `departments` WHERE `name` = 'HR Calling' LIMIT 1")->fetchColumn() ?: ''));
+        $hrAgentSql = $hrBoundAgent !== '' ? ' AND c.agent_id = ?' : '';
+        $hrAgentParams = $hrBoundAgent !== '' ? [$hrBoundAgent] : [];
         $callSql = "SELECT c.department_id, COALESCE(NULLIF(TRIM(l.source), ''), 'Unattributed') AS source,
                     COUNT(*) AS calls,
                     SUM(CASE WHEN $receivedCondition THEN 1 ELSE 0 END) AS completed,
@@ -100,10 +103,10 @@ final class AnalyticsService
                     FROM `calls` c LEFT JOIN `leads` l ON l.id = c.lead_id AND LOWER(TRIM(l.name)) <> 'name unavailable' AND l.deleted_at IS NULL
                     AND SUBSTR(l.phone_e164, -10) = SUBSTR($contactNumber, -10)
                     WHERE c.deleted_at IS NULL
-                      AND c.department_id IN (SELECT id FROM `departments` WHERE name = 'HR Calling') $callTime
+                      AND c.department_id IN (SELECT id FROM `departments` WHERE name = 'HR Calling') $hrAgentSql $callTime
                     GROUP BY c.department_id, COALESCE(NULLIF(TRIM(l.source), ''), 'Unattributed')";
         $stmt = $this->pdo->prepare($callSql);
-        $stmt->execute($params);
+        $stmt->execute(array_merge($hrAgentParams, $params));
         $unassignedCalls = 0;
         $unassignedTotals = ['completed' => 0, 'failed' => 0, 'no_answer' => 0, 'recorded' => 0,
             'pending_calls' => 0, 'interested_calls' => 0, 'not_interested_calls' => 0, 'wrong_number_calls' => 0];
@@ -299,6 +302,9 @@ final class AnalyticsService
         $notInterested = CallRepository::outcomeStageCondition('Not Interested');
         $wrongNumber = CallRepository::outcomeStageCondition('Wrong Number');
         $contactNumber = "CASE WHEN c.direction = 'inbound' THEN c.from_number ELSE c.to_number END";
+        $hrBoundAgent = trim((string) ($this->pdo->query("SELECT `vozon_agent_id` FROM `departments` WHERE `name` = 'HR Calling' LIMIT 1")->fetchColumn() ?: ''));
+        $hrAgentSql = $hrBoundAgent !== '' ? ' AND c.agent_id = ?' : '';
+        $hrAgentParams = $hrBoundAgent !== '' ? [$hrBoundAgent] : [];
         $callSql = "SELECT COALESCE(NULLIF(TRIM(l.source), ''), 'Other Data') AS source,
                           COUNT(*) AS total_calls,
                           SUM(CASE WHEN c.started_at BETWEEN ? AND ? THEN 1 ELSE 0 END) AS today_calls,
@@ -314,10 +320,10 @@ final class AnalyticsService
                     LEFT JOIN `leads` l ON l.id = c.lead_id AND l.deleted_at IS NULL
                       AND SUBSTR(l.phone_e164, -10) = SUBSTR($contactNumber, -10)
                     WHERE c.deleted_at IS NULL AND c.department_id IN
-                      (SELECT id FROM departments WHERE name = 'HR Calling') $callWhereTime
+                      (SELECT id FROM departments WHERE name = 'HR Calling') $hrAgentSql $callWhereTime
                     GROUP BY COALESCE(NULLIF(TRIM(l.source), ''), 'Other Data')";
         $stmt = $this->pdo->prepare($callSql);
-        $stmt->execute(array_merge([$todayStartUtc, $todayEndUtc, $todayStartUtc, $todayEndUtc], $params));
+        $stmt->execute(array_merge([$todayStartUtc, $todayEndUtc, $todayStartUtc, $todayEndUtc], $hrAgentParams, $params));
         foreach ($stmt->fetchAll() as $row) {
             $src = SourceCatalog::normalize((string) $row['source']);
             $callMatrix[$src] ??= $totalsCall;

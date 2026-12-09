@@ -39,7 +39,7 @@ $currentParams = array_filter([
     'name' => $deptName,
     'stage' => $stageFilter,
     'source' => $sourceFilter,
-    'agent_id' => $agentFilter,
+    'agent_id' => trim((string) ($dept['vozon_agent_id'] ?? '')) === '' ? $agentFilter : '',
     'date_preset' => $datePreset,
     'date_from' => $dateFrom,
     'date_to' => $dateTo,
@@ -95,6 +95,19 @@ $dialRate = $isHrCalling
     : ($totalLeads > 0 ? (int) round(($calledCount / $totalLeads) * 100) : 0);
 
 $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
+$boundAgentObj = null;
+$phoneEnabledAgents = [];
+foreach ($vozonAgents as $va) {
+    $vaPhone = trim((string) ($va['phone'] ?? ''));
+    if ($vaPhone !== '') {
+        $phoneEnabledAgents[] = (string) ($va['name'] ?? $va['id']) . ' (' . $vaPhone . ')';
+    }
+    if ((string) ($va['id'] ?? '') === $boundAgentId) {
+        $boundAgentObj = $va;
+    }
+}
+$boundAgentNoPhone = $boundAgentId !== '' && $boundAgentObj !== null && trim((string) ($boundAgentObj['phone'] ?? '')) === '';
+$boundAgentLabel = $boundAgentObj !== null ? (string) ($boundAgentObj['name'] ?? $boundAgentId) : '';
 
 $stageDotClass = static function (string $st): string {
     return match ($st) {
@@ -164,9 +177,11 @@ $stageDotClass = static function (string $st): string {
                             $aid = (string) ($va['id'] ?? '');
                             $aname = (string) ($va['name'] ?? $aid);
                             $astatus = (string) ($va['status'] ?? '');
+                            $aphone = trim((string) ($va['phone'] ?? ''));
+                            $metaParts = array_filter([$astatus, $aphone !== '' ? $aphone : ($astatus !== '' && stripos($astatus, 'draft') === false ? 'No phone' : '')]);
                             ?>
                             <option value="<?= $e($aid) ?>" <?= $boundAgentId === $aid ? 'selected' : '' ?>>
-                                <?= $e($aname . ($astatus !== '' ? ' (' . $astatus . ')' : '')) ?>
+                                <?= $e($aname . ($metaParts !== [] ? ' (' . implode(' · ', $metaParts) . ')' : '')) ?>
                             </option>
                         <?php endforeach; ?>
                         <?php if ($boundAgentId !== '' && !array_filter($vozonAgents, static fn (array $a): bool => (string) ($a['id'] ?? '') === $boundAgentId)): ?>
@@ -210,17 +225,6 @@ $stageDotClass = static function (string $st): string {
                 <span class="text-muted">to</span>
                 <input id="deptDateTo" name="date_to" type="date" value="<?= $e($dateTo) ?>" class="form-control" aria-label="To date">
             </div>
-            <?php if ($isHrCalling && $callAgents !== []): ?>
-                <select id="deptAgentFilterSel" name="agent_id" class="form-control" data-auto-submit="1" aria-label="Filter calls by Vozon agent">
-                    <option value="">All HR Agents</option>
-                    <?php foreach ($callAgents as $ca):
-                        $caId = (string) ($ca['agent_id'] ?? '');
-                        $caName = (string) ($ca['agent_name'] ?: $caId);
-                        ?>
-                        <option value="<?= $e($caId) ?>" <?= $agentFilter === $caId ? 'selected' : '' ?>><?= $e($caName) ?></option>
-                    <?php endforeach; ?>
-                </select>
-            <?php endif; ?>
             <select id="deptSourceSel" name="source" class="form-control" data-auto-submit="1" aria-label="Source Channel">
                 <option value="">All Sources</option>
                 <?php foreach ($sources as $src): ?>
@@ -246,6 +250,11 @@ $stageDotClass = static function (string $st): string {
 
 <?php require __DIR__ . '/_campaign_banner.php'; ?>
 
+<?php if ($boundAgentNoPhone): ?>
+    <div class="hr-sync-warning" role="status">
+        Connected Vozon agent <strong><?= $e($boundAgentLabel) ?></strong> has no Outbound/Both phone number linked in Vozon — outbound calls will fail until you link a number to <strong><?= $e($boundAgentLabel) ?></strong> in Vozon Dashboard → Phone Numbers<?= $phoneEnabledAgents !== [] ? (' (currently linked to: ' . $e(implode(', ', $phoneEnabledAgents)) . ')') : '' ?>.
+    </div>
+<?php endif; ?>
 <?php if ($isHrCalling): ?>
     <div class="hr-scope-bar" role="status">
         <span><strong><?= $e($periodLabel) ?> (IST)</strong> · <?php if ($stageFilter !== ''): ?><?= (int) $totalCallsCount ?> matching <?= (int) $totalCallsCount === 1 ? 'call' : 'calls' ?> of <?= $allAgentCallsCount ?> · <?= $e($stageFilter) ?><?php else: ?><?= $allAgentCallsCount ?> <?= $allAgentCallsCount === 1 ? 'call' : 'calls' ?><?php endif; ?></span>
@@ -398,7 +407,7 @@ endif; ?>
     <div class="pagination">
         <div class="inline-form">
             <?php if ($isHrCalling): ?>
-                <strong>HR Calling · All Calls</strong>
+                <strong><?= $e($boundAgentLabel !== '' ? ('HR Calling · ' . $boundAgentLabel . ' Calls') : 'HR Calling · All Calls') ?></strong>
                 <label class="inline-form text-muted"><input type="checkbox" id="selectVisibleContacts" aria-label="Select all visible calls"> Select all callable</label>
                 <span class="text-muted"><?= (int) ($totalCallsCount ?? count($recentCalls)) ?> calls</span>
             <?php else: ?>

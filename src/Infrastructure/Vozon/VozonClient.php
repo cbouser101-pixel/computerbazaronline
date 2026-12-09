@@ -13,10 +13,13 @@ final class VozonClient implements VozonClientInterface
     private int $timeoutSeconds;
     private SettingsRepository $settings;
     private Logger $logger;
-    private const AGENTS_CACHE_TTL_SECONDS = 900;
+    private const AGENTS_CACHE_TTL_SECONDS = 60;
 
-    /** @var array{fetched_at: int, agents: list<array{id: string, name: string, status: string}>}|null */
+    /** @var array{fetched_at: int, agents: list<array{id: string, name: string, status: string, phone: string}>}|null */
     private ?array $agentsCache = null;
+
+    /** @var array{fetched_at: int, numbers: list<array{id: string, number: string, direction: string, agent_id: string, agent_name: string, status: string}>}|null */
+    private ?array $phoneNumbersCache = null;
 
     public function __construct(
         string $baseUrl,
@@ -78,12 +81,49 @@ final class VozonClient implements VozonClientInterface
                 'id' => $id,
                 'name' => (string) ($item['name'] ?? ($item['agentName'] ?? $id)),
                 'status' => (string) ($item['status'] ?? ($item['deploymentStatus'] ?? '')),
+                'phone' => trim((string) ($item['phone'] ?? ($item['phoneNumber'] ?? ''))),
             ];
         }
 
         $this->agentsCache = ['fetched_at' => time(), 'agents' => $agents];
         $this->writeSharedAgentsCache($this->agentsCache);
         return ['success' => true, 'agents' => $agents, 'error' => '', 'http_code' => 200];
+    }
+
+    /**
+     * @return array{success: bool, numbers: list<array{id: string, number: string, direction: string, agent_id: string, agent_name: string, status: string}>, error: string, http_code: int}
+     */
+    public function listPhoneNumbers(bool $bypassCache = false): array
+    {
+        if (!$bypassCache && $this->phoneNumbersCache !== null && (time() - $this->phoneNumbersCache['fetched_at']) < 300) {
+            return ['success' => true, 'numbers' => $this->phoneNumbersCache['numbers'], 'error' => '', 'http_code' => 200];
+        }
+        $res = $this->request('GET', 'phone-numbers');
+        if (!$res['success']) {
+            return ['success' => false, 'numbers' => [], 'error' => $res['error'], 'http_code' => $res['http_code']];
+        }
+        $rawItems = self::extractItems($res['data'], ['numbers', 'phoneNumbers', 'data', 'results']);
+        $numbers = [];
+        foreach ($rawItems as $item) {
+            if (!is_array($item)) {
+                continue;
+            }
+            $agentObj = isset($item['agentId']) && is_array($item['agentId'])
+                ? $item['agentId']
+                : (isset($item['agent']) && is_array($item['agent']) ? $item['agent'] : []);
+            $agentId = (string) ($agentObj['_id'] ?? ($agentObj['id'] ?? (is_string($item['agentId'] ?? null) ? $item['agentId'] : '')));
+            $agentName = (string) ($agentObj['name'] ?? '');
+            $numbers[] = [
+                'id' => (string) ($item['_id'] ?? ($item['id'] ?? '')),
+                'number' => trim((string) ($item['number'] ?? ($item['phoneNumber'] ?? ''))),
+                'direction' => trim((string) ($item['direction'] ?? '')),
+                'agent_id' => $agentId,
+                'agent_name' => $agentName,
+                'status' => trim((string) ($item['status'] ?? ($item['lifecycle'] ?? ''))),
+            ];
+        }
+        $this->phoneNumbersCache = ['fetched_at' => time(), 'numbers' => $numbers];
+        return ['success' => true, 'numbers' => $numbers, 'error' => '', 'http_code' => 200];
     }
 
     /** Non-blocking cache lookup for interactive page renders. */
@@ -100,7 +140,7 @@ final class VozonClient implements VozonClientInterface
         return null;
     }
 
-    /** @return array{fetched_at: int, agents: list<array{id: string, name: string, status: string}>}|null */
+    /** @return array{fetched_at: int, agents: list<array{id: string, name: string, status: string, phone: string}>}|null */
     private function readSharedAgentsCache(bool $allowStale = false): ?array
     {
         $path = $this->sharedAgentsCachePath();
@@ -112,6 +152,9 @@ final class VozonClient implements VozonClientInterface
         if (!is_array($cached) || !is_array($cached['agents'] ?? null)) {
             return null;
         }
+        if (!$allowStale && !empty($cached['agents']) && !array_key_exists('phone', $cached['agents'][0])) {
+            return null;
+        }
         $fetchedAt = (int) ($cached['fetched_at'] ?? 0);
         if ($fetchedAt <= 0 || (!$allowStale && (time() - $fetchedAt) >= self::AGENTS_CACHE_TTL_SECONDS)) {
             return null;
@@ -119,7 +162,7 @@ final class VozonClient implements VozonClientInterface
         return ['fetched_at' => $fetchedAt, 'agents' => $cached['agents']];
     }
 
-    /** @param array{fetched_at: int, agents: list<array{id: string, name: string, status: string}>} $cache */
+    /** @param array{fetched_at: int, agents: list<array{id: string, name: string, status: string, phone: string}>} $cache */
     private function writeSharedAgentsCache(array $cache): void
     {
         $path = $this->sharedAgentsCachePath();

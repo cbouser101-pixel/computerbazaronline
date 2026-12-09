@@ -62,6 +62,19 @@ $defaultCampName = 'HR Interview Follow-up'
     . ($stageFilter !== '' ? ' · ' . $stageFilter : '')
     . ' · ' . Clock::formatUtcToIst(Clock::utcNow(), 'd M H:i');
 $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
+$vozonAgents = $vozonAgents ?? [];
+$boundAgentObj = null;
+$phoneEnabledAgents = [];
+foreach ($vozonAgents as $va) {
+    $vaPhone = trim((string) ($va['phone'] ?? ''));
+    if ($vaPhone !== '') {
+        $phoneEnabledAgents[] = (string) ($va['name'] ?? $va['id']) . ' (' . $vaPhone . ')';
+    }
+    if ((string) ($va['id'] ?? '') === $boundAgentId) {
+        $boundAgentObj = $va;
+    }
+}
+$boundAgentNoPhone = $boundAgentId !== '' && $boundAgentObj !== null && trim((string) ($boundAgentObj['phone'] ?? '')) === '';
 ?>
 <div class="la-header">
     <div>
@@ -70,6 +83,31 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
         <p class="la-subtitle">Track candidate interviews, update statuses directly, and manage scheduled appointments.</p>
     </div>
     <div class="header-actions">
+        <?php if ($canManageCampaigns): ?>
+            <form method="POST" action="/department/bind-agent" class="inline-form" id="bindDeptAgentForm">
+                <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                <input type="hidden" name="department" value="HR Interview">
+                <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+                <label for="deptConnectedAgentSelect" class="hr-agent-label">Agent</label>
+                <select name="vozon_agent_id" id="deptConnectedAgentSelect" class="form-control la-agent-select" aria-label="Connected Vozon agent for HR Interview">
+                    <option value="">Connect Vozon Agent...</option>
+                    <?php foreach ($vozonAgents as $va):
+                        $aid = (string) ($va['id'] ?? '');
+                        $aname = (string) ($va['name'] ?? $aid);
+                        $astatus = (string) ($va['status'] ?? '');
+                        $aphone = trim((string) ($va['phone'] ?? ''));
+                        $metaParts = array_filter([$astatus, $aphone !== '' ? $aphone : ($astatus !== '' && stripos($astatus, 'draft') === false ? 'No phone' : '')]);
+                        ?>
+                        <option value="<?= $e($aid) ?>" <?= $boundAgentId === $aid ? 'selected' : '' ?>>
+                            <?= $e($aname . ($metaParts !== [] ? ' (' . implode(' · ', $metaParts) . ')' : '')) ?>
+                        </option>
+                    <?php endforeach; ?>
+                    <?php if ($boundAgentId !== '' && !array_filter($vozonAgents, static fn (array $a): bool => (string) ($a['id'] ?? '') === $boundAgentId)): ?>
+                        <option value="<?= $e($boundAgentId) ?>" selected><?= $e('Configured agent · ' . substr($boundAgentId, -6)) ?></option>
+                    <?php endif; ?>
+                </select>
+            </form>
+        <?php endif; ?>
         <a href="/department?name=HR+Calling" class="btn btn-secondary">← HR Calling</a>
         <a href="/" class="btn btn-secondary">Performance Matrices</a>
         <button type="button" class="btn btn-secondary" data-open-dialog="deptCampaignDrawer">Campaigns (<?= count($campaigns) ?>)</button>
@@ -84,6 +122,11 @@ $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
 
 <?php if (!empty($syncStatus['error'])): ?>
     <p class="hr-sync-warning" role="status">Call sync unavailable; interview counts show saved records.</p>
+<?php endif; ?>
+<?php if ($boundAgentNoPhone): ?>
+    <p class="hr-sync-warning" role="status">
+        Connected Vozon agent <strong><?= $e((string) ($boundAgentObj['name'] ?? $boundAgentId)) ?></strong> has no Outbound/Both phone number linked in Vozon — outbound calls will fail until you link a number to it in Vozon Phone Numbers<?= $phoneEnabledAgents !== [] ? (' (currently linked to: ' . $e(implode(', ', $phoneEnabledAgents)) . ')') : '' ?>.
+    </p>
 <?php endif; ?>
 
 <?php require __DIR__ . '/_campaign_banner.php'; ?>

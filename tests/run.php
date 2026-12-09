@@ -38,10 +38,11 @@ final class FakeVozonClient implements VozonClientInterface
     public bool $failNextOutbound = false;
     public int $nextHttpCode = 200;
     public bool $nextTimeout = false;
+    public string $nextError = '';
     /** @var list<array<string, mixed>> */
     public array $agents = [
-        ['id' => 'agent_hr_live', 'name' => 'HR-CBO Live', 'status' => 'Live'],
-        ['id' => 'agent_draft', 'name' => 'Draft Agent', 'status' => 'Draft'],
+        ['id' => 'agent_hr_live', 'name' => 'HR-CBO Live', 'status' => 'Live', 'phone' => '+918071583001'],
+        ['id' => 'agent_draft', 'name' => 'Draft Agent', 'status' => 'Draft', 'phone' => ''],
     ];
 
     public function isConfigured(): bool { return true; }
@@ -63,7 +64,9 @@ final class FakeVozonClient implements VozonClientInterface
                 'http_code' => $this->nextHttpCode,
                 'call_id' => '',
                 'data' => [],
-                'error' => $this->nextTimeout ? 'Operation timed out' : ('Upstream error ' . $this->nextHttpCode),
+                'error' => $this->nextTimeout
+                    ? 'Operation timed out'
+                    : ($this->nextError !== '' ? $this->nextError : ('Upstream error ' . $this->nextHttpCode)),
             ];
         }
         $cid = 'vz_call_' . $this->outboundCalls;
@@ -1856,17 +1859,19 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $t->assertTrue(count($logs) >= 4, 'Sync logs must record both push and pull activity');
 });
 
-$t->run('Live Vozon webhooks (hex/base64/timestamp/whsec_), live status, and multi-agent HR Calling work together', function () use ($root, $t): void {
+$t->run('Live Vozon webhooks (hex/base64/timestamp/whsec_), live status, and strict connected-agent scoping work together', function () use ($root, $t): void {
     $vozon = new FakeVozonClient();
     $vozon->agents = [
-        ['id' => 'agent_hr_live', 'name' => 'HR-CBO Live', 'status' => 'Live'],
-        ['id' => 'agent_ai_hr', 'name' => 'AI HR CALLING', 'status' => 'Live'],
+        ['id' => 'agent_hr_live', 'name' => 'HR-CBO Live', 'status' => 'Live', 'phone' => ''],
+        ['id' => 'agent_ai_hr', 'name' => 'AI HR CALLING', 'status' => 'Live', 'phone' => '+918071583001'],
+        ['id' => 'agent_hold', 'name' => 'HOLD', 'status' => 'Live', 'phone' => ''],
     ];
     [$c] = makeTestContainer($root, $vozon);
     $_SESSION = [];
     $c->userRepo->create('live_admin', 'live@test.local', 'Live Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
     $c->auth->attemptLogin('live_admin', 'VeryStrongPass123!', '127.0.0.1');
     $kernel = new AppKernel($c);
+    $csrf = CsrfGuard::token();
 
     $rawKeyBytes = random_bytes(32);
     $whsec = 'whsec_' . rtrim(strtr(base64_encode($rawKeyBytes), '+/', '-_'), '=');
@@ -1877,8 +1882,8 @@ $t->run('Live Vozon webhooks (hex/base64/timestamp/whsec_), live status, and mul
         'event' => 'call.started',
         'data' => [
             'id' => 'vz_live_multi_1',
-            'agent_id' => 'agent_ai_hr',
-            'agent' => ['id' => 'agent_ai_hr', 'name' => 'AI HR CALLING'],
+            'agent_id' => 'agent_hr_live',
+            'agent' => ['id' => 'agent_hr_live', 'name' => 'HR-CBO Live'],
             'direction' => 'inbound',
             'status' => 'in-progress',
             'callerNumber' => '+919810055551',
@@ -1908,8 +1913,8 @@ $t->run('Live Vozon webhooks (hex/base64/timestamp/whsec_), live status, and mul
         'data' => [
             'call' => [
                 'id' => 'vz_live_multi_1',
-                'agentId' => 'agent_ai_hr',
-                'agentName' => 'AI HR CALLING',
+                'agentId' => 'agent_hr_live',
+                'agentName' => 'HR-CBO Live',
                 'direction' => 'inbound',
                 'status' => 'completed',
                 'durationSeconds' => 58,
@@ -1964,15 +1969,79 @@ $t->run('Live Vozon webhooks (hex/base64/timestamp/whsec_), live status, and mul
     $t->assertSame('vz_live_multi_1', $leadAfterOld['vozon_call_id']);
     $t->assertSame('Interview Interested', $leadAfterOld['call_status']);
 
-    // HR Calling page shows BOTH agents' calls by default, and filters when agent_id is given
-    $hrAllAgents = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
-    $t->assertSame(200, $hrAllAgents->status());
-    $t->assertTrue(str_contains($hrAllAgents->body(), 'vz_live_multi_1'));
-    $t->assertTrue(str_contains($hrAllAgents->body(), 'vz_old_cbo_1'));
+    // 4. Webhooks for other/unrelated agents (AI HR CALLING, HOLD) must NOT mix into HR Calling while HR-CBO is connected
+    $otherAgentBody = json_encode([
+        'event' => 'call.completed',
+        'call' => [
+            'id' => 'vz_ai_only_1',
+            'agentId' => 'agent_ai_hr',
+            'agentName' => 'AI HR CALLING',
+            'direction' => 'inbound',
+            'status' => 'completed',
+            'durationSeconds' => 44,
+            'callerNumber' => '+919810066661',
+            'calledNumber' => '+918071583001',
+            'startedAt' => gmdate('c'),
+        ],
+    ]);
+    $t->assertSame(200, $kernel->handle(new Request('POST', '/api/v1/webhooks/vozon', [], [], [], [
+        'HTTP_X_VOZON_SIGNATURE' => 'sha256=' . hash_hmac('sha256', $otherAgentBody, $whsec),
+    ], $otherAgentBody))->status());
 
-    $hrOnlyAiHr = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'agent_id' => 'agent_ai_hr'], [], [], []));
-    $t->assertTrue(str_contains($hrOnlyAiHr->body(), 'vz_live_multi_1'));
-    $t->assertTrue(!str_contains($hrOnlyAiHr->body(), 'vz_old_cbo_1'));
+    $holdBody = json_encode([
+        'event' => 'call.completed',
+        'call' => [
+            'id' => 'vz_hold_only_1',
+            'agentId' => 'agent_hold',
+            'agentName' => 'HOLD',
+            'direction' => 'web',
+            'status' => 'completed',
+            'durationSeconds' => 12,
+            'startedAt' => gmdate('c'),
+        ],
+    ]);
+    $t->assertSame(200, $kernel->handle(new Request('POST', '/api/v1/webhooks/vozon', [], [], [], [
+        'HTTP_X_VOZON_SIGNATURE' => 'sha256=' . hash_hmac('sha256', $holdBody, $whsec),
+    ], $holdBody))->status());
+
+    $holdCallRow = $c->callRepo->findByProviderCallId('vz_hold_only_1');
+    $t->assertSame(null, $holdCallRow['department_id'], 'Unknown agent HOLD must not be dumped into HR Calling');
+
+    // HR Calling page shows ONLY HR-CBO (connected agent) calls and removes extra agent mixer
+    $hrConnectedOnly = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
+    $t->assertSame(200, $hrConnectedOnly->status());
+    $t->assertTrue(str_contains($hrConnectedOnly->body(), 'vz_live_multi_1'));
+    $t->assertTrue(str_contains($hrConnectedOnly->body(), 'vz_old_cbo_1'));
+    $t->assertTrue(!str_contains($hrConnectedOnly->body(), 'vz_ai_only_1'), 'HR Calling must not mix AI HR CALLING calls while HR-CBO is connected');
+    $t->assertTrue(!str_contains($hrConnectedOnly->body(), 'vz_hold_only_1'), 'HR Calling must not show HOLD agent calls');
+    $t->assertTrue(!str_contains($hrConnectedOnly->body(), 'deptAgentFilterSel'), 'HR Calling must not show extra agent mixer dropdown');
+    $t->assertTrue(str_contains($hrConnectedOnly->body(), 'no Outbound/Both phone number linked in Vozon'), 'Must warn when connected agent has no phone in Vozon');
+
+    // Manual outbound call rejection explains missing phone number + which Vozon agent owns it
+    $vozon->failNextOutbound = true;
+    $vozon->nextHttpCode = 400;
+    $vozon->nextError = 'Import or buy a phone number with Outbound or Both direction before starting outbound calls.';
+    $failTrig = $kernel->handle(new Request('POST', '/calls/trigger', [], [
+        '_csrf' => $csrf,
+        'lead_id' => (string) $doneCall['lead_id'],
+        'department' => 'HR Calling',
+    ], [], []));
+    $failJson = json_decode($failTrig->body(), true);
+    $t->assertTrue(str_contains((string) ($failJson['telecom_error'] ?? ''), 'AI HR CALLING (+918071583001)'), 'Outbound error must pinpoint which Vozon agent owns the phone number');
+    $vozon->failNextOutbound = false;
+
+    // Switching connected agent to AI HR CALLING shows ONLY AI HR CALLING calls
+    $bindResp = $kernel->handle(new Request('POST', '/department/bind-agent', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Calling',
+        'vozon_agent_id' => 'agent_ai_hr',
+    ], [], []));
+    $t->assertSame(302, $bindResp->status());
+
+    $hrOnlyAiHr = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
+    $t->assertSame(200, $hrOnlyAiHr->status());
+    $t->assertTrue(str_contains($hrOnlyAiHr->body(), 'vz_ai_only_1'), 'Switching connected agent must show its calls immediately');
+    $t->assertTrue(!str_contains($hrOnlyAiHr->body(), 'vz_old_cbo_1'), 'Must not show previous HR-CBO calls after connecting AI HR CALLING');
 });
 
 $t->run('All filters on HR Calling, HR Interview, Calls, and AI call-to-interview enrichment work end-to-end', function () use ($root, $t): void {

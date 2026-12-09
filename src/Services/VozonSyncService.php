@@ -992,7 +992,7 @@ final class VozonSyncService
     /**
      * Bind live Vozon agents (e.g. HR/HBO -> HR Calling, Parcel -> Parcel) when unassigned or stale.
      *
-     * @param list<array{id: string, name: string, status: string}> $agents
+     * @param list<array{id: string, name: string, status: string, phone?: string}> $agents
      */
     private function bindDiscoveredAgentsToDepartments(array $agents): void
     {
@@ -1000,12 +1000,18 @@ final class VozonSyncService
             return;
         }
         $liveIds = [];
-        $sortedAgents = $agents;
-        usort($sortedAgents, static function (array $a, array $b): int {
+        $sortFn = static function (array $a, array $b): int {
             $aLive = \LeadOps\Domain\Call\VozonAgentStatus::isUsable((string) ($a['status'] ?? '')) ? 0 : 1;
             $bLive = \LeadOps\Domain\Call\VozonAgentStatus::isUsable((string) ($b['status'] ?? '')) ? 0 : 1;
-            return $aLive <=> $bLive;
-        });
+            if ($aLive !== $bLive) {
+                return $aLive <=> $bLive;
+            }
+            $aHasPhone = trim((string) ($a['phone'] ?? '')) !== '' ? 0 : 1;
+            $bHasPhone = trim((string) ($b['phone'] ?? '')) !== '' ? 0 : 1;
+            return $aHasPhone <=> $bHasPhone;
+        };
+        $sortedAgents = $agents;
+        usort($sortedAgents, $sortFn);
         foreach ($sortedAgents as $agent) {
             $liveIds[(string) $agent['id']] = true;
         }
@@ -1019,12 +1025,6 @@ final class VozonSyncService
                 $boundAgentIds[$curId] = true;
             }
         }
-        $sortedAgents = $agents;
-        usort($sortedAgents, static function (array $a, array $b): int {
-            $aLive = \LeadOps\Domain\Call\VozonAgentStatus::isUsable((string) ($a['status'] ?? '')) ? 0 : 1;
-            $bLive = \LeadOps\Domain\Call\VozonAgentStatus::isUsable((string) ($b['status'] ?? '')) ? 0 : 1;
-            return $aLive <=> $bLive;
-        });
         foreach ($sortedAgents as $agent) {
             $aid = trim((string) ($agent['id'] ?? ''));
             $aname = trim((string) ($agent['name'] ?? ''));
@@ -1032,6 +1032,9 @@ final class VozonSyncService
                 continue;
             }
             $targetDeptName = $this->inferDepartmentNameFromAgentName($aname);
+            if ($targetDeptName === '') {
+                continue;
+            }
             $deptRow = $byName[$targetDeptName] ?? null;
             if ($deptRow === null) {
                 continue;
@@ -1077,7 +1080,7 @@ final class VozonSyncService
                 return $deptName;
             }
         }
-        return 'HR Calling';
+        return '';
     }
 
     private static function recordingNeedsUpdate(string $storedUrl, string $incomingUrl): bool
@@ -1104,6 +1107,14 @@ final class VozonSyncService
      */
     private function inferDepartmentFromAgentName(string $agentName): ?array
     {
-        return $this->departments->findByName($this->inferDepartmentNameFromAgentName($agentName));
+        $name = $this->inferDepartmentNameFromAgentName($agentName);
+        if ($name === '') {
+            return null;
+        }
+        $dept = $this->departments->findByName($name);
+        if ($dept !== null && trim((string) ($dept['vozon_agent_id'] ?? '')) !== '') {
+            return null;
+        }
+        return $dept;
     }
 }

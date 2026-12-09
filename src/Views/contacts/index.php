@@ -51,6 +51,7 @@ $canCamp = RbacPolicy::can($user, 'campaigns.manage');
 <section class="software-card">
     <search>
         <form method="GET" action="/contacts" class="filter-bar">
+            <?php if (RbacPolicy::isAdmin($user)): ?>
             <div class="field">
                 <label for="fDept">Department</label>
                 <select id="fDept" name="department" class="form-control">
@@ -60,6 +61,9 @@ $canCamp = RbacPolicy::can($user, 'campaigns.manage');
                     <?php endforeach; ?>
                 </select>
             </div>
+            <?php else: ?>
+                <input type="hidden" name="department" value="<?= $e($deptParam) ?>">
+            <?php endif; ?>
             <div class="field">
                 <label for="fQ">Search</label>
                 <input id="fQ" name="q" type="search" value="<?= $e((string) $filters['q']) ?>" class="form-control" placeholder="Name, phone, email..." spellcheck="false">

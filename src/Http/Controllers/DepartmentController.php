@@ -116,7 +116,18 @@ final class DepartmentController
             $interviewCallToday = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters + ['date_preset' => 'today']);
             $interviews = $this->c->interviewRepo->listFiltered($ivStage, 500, $sourceFilter, $q, $scheduledDate, $interestDate, $callFilter);
             $campaigns = $this->c->campaignRepo->listAll($deptId, 'all', '');
-            $recentCalls = $this->c->callRepo->recentWithLeads($deptId, 15);
+            $recentCalls = $this->c->callRepo->recentWithLeads(
+                $deptId,
+                15,
+                !empty($dept['vozon_agent_id']) ? ['agent_id' => (string) $dept['vozon_agent_id']] : []
+            );
+            $ivVozonAgents = [];
+            if ($this->c->vozon->isConfigured()) {
+                $ivAgentRes = method_exists($this->c->vozon, 'cachedAgentsResult')
+                    ? $this->c->vozon->cachedAgentsResult()
+                    : $this->c->vozon->listAgents();
+                $ivVozonAgents = $ivAgentRes['agents'] ?? [];
+            }
 
             $ivSources = array_values(array_unique(array_merge(
                 $this->c->interviewRepo->distinctSources(),
@@ -127,6 +138,7 @@ final class DepartmentController
                 'pageTitle' => 'HR Interview Pipeline',
                 'activeNav' => 'dept:' . $dept['slug'],
                 'dept' => $dept,
+                'vozonAgents' => $ivVozonAgents,
                 'stageFilter' => $ivStage,
                 'sourceFilter' => $sourceFilter,
                 'scheduledDate' => $scheduledDate,
@@ -198,9 +210,9 @@ final class DepartmentController
         $callHistory = $showRecentCalls ? [] : $this->c->callRepo->historyForLeads($leadIds, $deptId);
         $interviewMap = $deptName === 'HR Calling' && !$showRecentCalls ? $this->c->leadRepo->interviewMapForLeads($leadIds) : [];
 
-        $selectedAgentFilter = $deptName === 'HR Calling' ? trim($req->query('agent_id')) : '';
-        $callScopeDeptId = $deptName === 'HR Calling' && $selectedAgentFilter !== '' && RbacPolicy::isAdmin($user)
-            ? null : $deptId;
+        $boundAgentId = trim((string) ($dept['vozon_agent_id'] ?? ''));
+        $selectedAgentFilter = $boundAgentId !== '' ? $boundAgentId : trim($req->query('agent_id'));
+        $callScopeDeptId = $deptId;
         $stats = $this->c->leadRepo->departmentStats($deptId);
         $stageCounts = $this->c->leadRepo->stageCounts($deptId);
         $agentCallSummary = null;
@@ -271,7 +283,7 @@ final class DepartmentController
             $latestCallStartedAt = $this->c->callRepo->latestStartedAt($callScopeDeptId, $selectedAgentFilter);
         }
         $liveSig = $this->c->callRepo->liveActivitySignature($callScopeDeptId, $selectedAgentFilter);
-        $callAgents = $deptName === 'HR Calling' ? $this->c->callRepo->distinctAgentsForScope($deptId) : [];
+        $callAgents = [];
         $callPageSize = 50;
         $callPage = max(1, min(10000, (int) $req->query('call_page', '1')));
         $totalCallsCount = ($deptName === 'HR Calling' && $agentCallSummary !== null)
@@ -368,9 +380,24 @@ final class DepartmentController
             $agentId,
             (int) $dept['auto_call_enabled'] === 1
         );
+        if ($agentId !== '') {
+            $this->c->db->pdo()->prepare(
+                'UPDATE `calls` SET `department_id` = ? WHERE `agent_id` = ? AND (`department_id` IS NULL OR `department_id` = 0)'
+            )->execute([(int) $dept['id'], $agentId]);
+        }
+        $boundLabel = $agentId;
+        if ($this->c->vozon->isConfigured() && PHP_SAPI !== 'cli') {
+            $agentsRes = $this->c->vozon->listAgents(true);
+            foreach ($agentsRes['agents'] ?? [] as $ag) {
+                if ((string) ($ag['id'] ?? '') === $agentId) {
+                    $boundLabel = (string) ($ag['name'] ?? $agentId);
+                    break;
+                }
+            }
+        }
         $this->c->auditRepo->log((int) $user['id'], (string) $user['username'], 'department_agent_bound', 'department', (string) $dept['id'], ['department' => $deptName, 'agent_id' => $agentId], $req->ip());
         $_SESSION['flash_msg'] = $agentId !== ''
-            ? "Connected Vozon agent ({$agentId}) to {$deptName}."
+            ? "Connected Vozon agent ({$boundLabel}) to {$deptName}."
             : "Cleared default Vozon agent for {$deptName}.";
 
         return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode($deptName)));

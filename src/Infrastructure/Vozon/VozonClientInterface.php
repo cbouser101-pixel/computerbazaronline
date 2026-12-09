@@ -8,7 +8,7 @@ interface VozonClientInterface
     public function isConfigured(): bool;
 
     /**
-     * @return array{success: bool, agents: list<array{id: string, name: string, status: string}>, error: string, http_code: int}
+     * @return array{success: bool, agents: list<array{id: string, name: string, status: string, phone?: string}>, error: string, http_code: int}
      */
     public function listAgents(bool $bypassCache = false): array;
 

@@ -569,6 +569,10 @@
         })
             .then(function (r) { return r.json(); })
             .then(function (data) {
+                if (data.agent_name) {
+                    var agentMeta = ' · Agent: ' + data.agent_name + (data.agent_phone ? ' (' + data.agent_phone + ')' : ' (No phone in Vozon)');
+                    document.getElementById('aiCallPhone').textContent = leadPhone + agentMeta;
+                }
                 document.getElementById('aiCallStatus').textContent = data.success
                     ? (data.status || 'Queued')
                     : ('Rejected: ' + (data.telecom_error || data.error || 'Call failed'));
@@ -658,7 +662,12 @@
                     var opt = document.createElement('option');
                     opt.value = agent.id;
                     var st = String(agent.status || '');
-                    opt.textContent = agent.name + (st ? ' (' + st + ')' : '');
+                    var ph = String(agent.phone || '').trim();
+                    var parts = [];
+                    if (st) parts.push(st);
+                    if (ph) parts.push(ph);
+                    else if (st && !/^(draft|inactive|paused|disabled|archived|deleted)$/i.test(st)) parts.push('No phone');
+                    opt.textContent = agent.name + (parts.length ? ' (' + parts.join(' · ') + ')' : '');
                     if (st && /^(draft|inactive|paused|disabled|archived|deleted)$/i.test(st)) opt.disabled = true;
                     if (selectedVal && String(selectedVal) === String(agent.id)) opt.selected = true;
                     selectEl.appendChild(opt);
@@ -685,7 +694,12 @@
                 data.agents.forEach(function (a) {
                     var opt = document.createElement('option');
                     opt.value = a.id;
-                    opt.textContent = a.name + (a.status ? ' (' + a.status + ')' : '');
+                    var ph = String(a.phone || '').trim();
+                    var parts = [];
+                    if (a.status) parts.push(a.status);
+                    if (ph) parts.push(ph);
+                    else if (a.status && !/^(draft|inactive|paused|disabled|archived|deleted)$/i.test(a.status)) parts.push('No phone');
+                    opt.textContent = a.name + (parts.length ? ' (' + parts.join(' · ') + ')' : '');
                     if (selected === String(a.id)) opt.selected = true;
                     sel.appendChild(opt);
                 });

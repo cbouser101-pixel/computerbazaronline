@@ -307,9 +307,10 @@ final class CallController
             if ($dept === null || $user === null || !RbacPolicy::canAccessDepartment($user, (int) $dept['id'])) {
                 return Response::json(['success' => false, 'error' => 'Forbidden.'], 403);
             }
-            $deptId = ($deptName === 'HR Calling' && $agentId !== '' && RbacPolicy::isAdmin($user))
-                ? null
-                : (int) $dept['id'];
+            $deptId = (int) $dept['id'];
+            if ($agentId === '' && trim((string) ($dept['vozon_agent_id'] ?? '')) !== '') {
+                $agentId = trim((string) $dept['vozon_agent_id']);
+            }
         } elseif ($user !== null && !RbacPolicy::isAdmin($user) && !empty($user['department_id'])) {
             $deptId = (int) $user['department_id'];
         }

@@ -79,9 +79,12 @@ final class CallDispatchService
             return $result;
         }
         $liveAgents = [];
+        $agentPhones = [];
         foreach ($agentsResp['agents'] as $agent) {
             if (VozonAgentStatus::isUsable((string) ($agent['status'] ?? ''))) {
-                $liveAgents[(string) $agent['id']] = (string) $agent['name'];
+                $id = (string) $agent['id'];
+                $liveAgents[$id] = (string) $agent['name'];
+                $agentPhones[$id] = trim((string) ($agent['phone'] ?? ''));
             }
         }
 
@@ -188,9 +191,10 @@ final class CallDispatchService
             );
 
             if (!$callRes['success']) {
-                $result['last_error'] = $callRes['uncertain_timeout']
+                $errText = $callRes['uncertain_timeout']
                     ? 'Vozon timed out; verify its call history before retrying this contact.'
-                    : $callRes['error'];
+                    : $this->enrichPhoneNumberError((string) $callRes['error'], $agentName, $agentPhones[$agentId] ?? '', $agentsResp['agents']);
+                $result['last_error'] = $errText;
                 if ($callRes['uncertain_timeout']) {
                     $this->jobs->markFailedOrRetry($jobId, 'uncertain', 'Provider timeout; verify Vozon history before retry.');
                     $this->updateCampaignContact($campaignId, $leadId, 'failed', 'Timeout - uncertain state');
@@ -205,12 +209,12 @@ final class CallDispatchService
 
                 if ($attemptNumber < $maxAttempts && $isRetryableHttp) {
                     $nextAt = Clock::utcAfterSeconds($retryHours * 3600);
-                    $this->jobs->markFailedOrRetry($jobId, 'queued', $callRes['error'], $nextAt);
-                    $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $callRes['error'], $nextAt);
+                    $this->jobs->markFailedOrRetry($jobId, 'queued', $errText, $nextAt);
+                    $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $errText, $nextAt);
                     $result['waiting']++;
                 } else {
-                    $this->jobs->markFailedOrRetry($jobId, 'failed', $callRes['error']);
-                    $this->updateCampaignContact($campaignId, $leadId, 'failed', $callRes['error']);
+                    $this->jobs->markFailedOrRetry($jobId, 'failed', $errText);
+                    $this->updateCampaignContact($campaignId, $leadId, 'failed', $errText);
                     $result['failed']++;
                 }
                 continue;
@@ -288,6 +292,7 @@ final class CallDispatchService
         }
         $deptName = (string) ($callingDepartment['name'] ?? $lead['department_name'] ?? '');
         $agentName = $agentId;
+        $agentPhone = '';
         $agentIsLive = false;
         $matchedConfigured = false;
         if ($agentId !== '') {
@@ -295,6 +300,7 @@ final class CallDispatchService
                 if ((string) $agent['id'] === $agentId) {
                     $matchedConfigured = true;
                     $agentName = (string) $agent['name'];
+                    $agentPhone = trim((string) ($agent['phone'] ?? ''));
                     $agentIsLive = VozonAgentStatus::isUsable((string) ($agent['status'] ?? ''));
                     break;
                 }
@@ -308,6 +314,7 @@ final class CallDispatchService
                 if (self::agentMatchesDepartment((string) $agent['name'], $deptName)) {
                     $agentId = (string) $agent['id'];
                     $agentName = (string) $agent['name'];
+                    $agentPhone = trim((string) ($agent['phone'] ?? ''));
                     $agentIsLive = true;
                     break;
                 }
@@ -333,11 +340,12 @@ final class CallDispatchService
         ], $idemKey);
 
         if (!$callRes['success']) {
+            $errText = $this->enrichPhoneNumberError((string) $callRes['error'], $agentName, $agentPhone, $agentsResp['agents']);
             $this->db->pdo()->prepare(
                 "UPDATE `leads` SET `call_status` = 'Call Failed', `ai_notes` = ?, `updated_at` = ? WHERE `id` = ?"
-            )->execute(['Vozon call failed: ' . $callRes['error'], Clock::utcNow(), $leadId]);
+            )->execute(['Vozon call failed: ' . $errText, Clock::utcNow(), $leadId]);
 
-            $this->audit->log($actorUserId, $actorName, 'manual_call_failed', 'lead', (string) $leadId, ['error' => $callRes['error']], $ip);
+            $this->audit->log($actorUserId, $actorName, 'manual_call_failed', 'lead', (string) $leadId, ['error' => $errText], $ip);
 
             return [
                 'success' => false,
@@ -345,9 +353,12 @@ final class CallDispatchService
                 'lead_id' => $leadId,
                 'name' => $lead['name'],
                 'phone' => $phone,
+                'agent_id' => $agentId,
+                'agent_name' => $agentName,
+                'agent_phone' => $agentPhone,
                 'status' => 'Call Failed',
-                'telecom_error' => $callRes['error'],
-                'ai_notes' => 'Vozon call request failed: ' . $callRes['error'],
+                'telecom_error' => $errText,
+                'ai_notes' => 'Vozon call request failed: ' . $errText,
                 'transcript' => '',
             ];
         }
@@ -393,6 +404,9 @@ final class CallDispatchService
             'lead_id' => $leadId,
             'name' => $lead['name'],
             'phone' => $phone,
+            'agent_id' => $agentId,
+            'agent_name' => $agentName,
+            'agent_phone' => $agentPhone,
             'status' => 'Queued (' . $providerStatus . ')',
             'ai_notes' => 'Outbound call accepted by Vozon (' . $agentName . '). Outcomes sync automatically when the call ends.',
             'transcript' => 'Call accepted by Vozon telephony gateway (ID: ' . ($callId ?: 'pending') . ').',
@@ -419,6 +433,31 @@ final class CallDispatchService
             return $nowHm >= $startHm && $nowHm <= $endHm;
         }
         return $nowHm >= $startHm || $nowHm <= $endHm;
+    }
+
+    /**
+     * @param list<array{id: string, name: string, status: string, phone?: string}> $agents
+     */
+    private function enrichPhoneNumberError(string $rawError, string $agentName, string $agentPhone, array $agents): string
+    {
+        if (stripos($rawError, 'Outbound or Both') === false && stripos($rawError, 'phone number') === false) {
+            return $rawError;
+        }
+        $linkedOwners = [];
+        foreach ($agents as $ag) {
+            $p = trim((string) ($ag['phone'] ?? ''));
+            if ($p !== '') {
+                $linkedOwners[] = (string) ($ag['name'] ?? $ag['id']) . ' (' . $p . ')';
+            }
+        }
+        if ($agentPhone === '') {
+            $hint = " Connected agent '{$agentName}' currently has no phone number assigned in Vozon.";
+            if ($linkedOwners !== []) {
+                $hint .= ' In Vozon, phone number is assigned to: ' . implode(', ', $linkedOwners) . '. Link an Outbound/Both number to "' . $agentName . '" in Vozon Phone Numbers or select "' . trim((string) explode(' (', $linkedOwners[0])[0]) . '" here.';
+            }
+            return $rawError . $hint;
+        }
+        return $rawError . " (Check Vozon Phone Numbers: '{$agentPhone}' on '{$agentName}' must have Outbound or Both direction enabled.)";
     }
 
     private static function agentMatchesDepartment(string $agentName, string $departmentName): bool

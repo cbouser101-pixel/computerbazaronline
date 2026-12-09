@@ -433,13 +433,16 @@ final class CallRepository
             $clauses[] = 'c.lead_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')';
             array_push($params, ...$ids);
         }
-        if ($departmentId !== null && $departmentId > 0) {
-            $clauses[] = 'c.department_id = ?';
-            $params[] = $departmentId;
-        }
         if (!empty($filters['agent_id'])) {
             $clauses[] = 'c.agent_id = ?';
             $params[] = (string) $filters['agent_id'];
+            if ($departmentId !== null && $departmentId > 0) {
+                $clauses[] = '(c.department_id = ? OR c.department_id IS NULL)';
+                $params[] = $departmentId;
+            }
+        } elseif ($departmentId !== null && $departmentId > 0) {
+            $clauses[] = 'c.department_id = ?';
+            $params[] = $departmentId;
         }
         $source = trim((string) ($filters['source'] ?? ''));
         if ($source !== '') {
