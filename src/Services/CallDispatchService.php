@@ -183,11 +183,16 @@ final class CallDispatchService
             $metadata['agentId'] = $agentId;
             $metadata['agentName'] = $agentName;
 
+            $resolvedPhone = method_exists($this->vozon, 'resolveOutboundPhoneNumber')
+                ? $this->vozon->resolveOutboundPhoneNumber($agentId)
+                : ['id' => '', 'number' => $agentPhones[$agentId] ?? ''];
+            $phoneNumberId = (string) ($resolvedPhone['id'] ?? '');
             $callRes = $this->vozon->triggerOutboundCall(
                 $agentId,
                 $phone,
                 $metadata,
-                (string) $job['idempotency_key']
+                (string) $job['idempotency_key'],
+                $phoneNumberId
             );
 
             if (!$callRes['success']) {
@@ -330,6 +335,12 @@ final class CallDispatchService
             ];
         }
 
+        $resolvedPhone = method_exists($this->vozon, 'resolveOutboundPhoneNumber')
+            ? $this->vozon->resolveOutboundPhoneNumber($agentId)
+            : ['id' => '', 'number' => $agentPhone];
+        $phoneNumberId = (string) ($resolvedPhone['id'] ?? '');
+        $effectivePhone = $agentPhone !== '' ? $agentPhone : (string) ($resolvedPhone['number'] ?? '');
+
         $idemKey = 'manual:lead:' . $leadId . ':' . gmdate('YmdHi') . ':' . bin2hex(random_bytes(3));
         $callRes = $this->vozon->triggerOutboundCall($agentId, $phone, [
             'leadId' => (string) $leadId,
@@ -337,10 +348,10 @@ final class CallDispatchService
             'department' => $deptName,
             'source' => (string) $lead['source'],
             'trigger' => 'manual_dashboard',
-        ], $idemKey);
+        ], $idemKey, $phoneNumberId);
 
         if (!$callRes['success']) {
-            $errText = $this->enrichPhoneNumberError((string) $callRes['error'], $agentName, $agentPhone, $agentsResp['agents']);
+            $errText = $this->enrichPhoneNumberError((string) $callRes['error'], $agentName, $effectivePhone, $agentsResp['agents']);
             $this->db->pdo()->prepare(
                 "UPDATE `leads` SET `call_status` = 'Call Failed', `ai_notes` = ?, `updated_at` = ? WHERE `id` = ?"
             )->execute(['Vozon call failed: ' . $errText, Clock::utcNow(), $leadId]);
@@ -355,7 +366,7 @@ final class CallDispatchService
                 'phone' => $phone,
                 'agent_id' => $agentId,
                 'agent_name' => $agentName,
-                'agent_phone' => $agentPhone,
+                'agent_phone' => $effectivePhone,
                 'status' => 'Call Failed',
                 'telecom_error' => $errText,
                 'ai_notes' => 'Vozon call request failed: ' . $errText,
@@ -376,7 +387,7 @@ final class CallDispatchService
                 'department_id' => (int) ($callingDepartment['id'] ?? $lead['department_id']),
                 'agent_id' => $agentId,
                 'agent_name' => $agentName,
-                'from_number' => (string) ($data['callerNumber'] ?? ''),
+                'from_number' => (string) ($data['callerNumber'] ?? $effectivePhone),
                 'to_number' => (string) ($data['calledNumber'] ?? $phone),
                 'direction' => 'outbound',
                 'status' => $providerStatus,
@@ -406,7 +417,7 @@ final class CallDispatchService
             'phone' => $phone,
             'agent_id' => $agentId,
             'agent_name' => $agentName,
-            'agent_phone' => $agentPhone,
+            'agent_phone' => $effectivePhone,
             'status' => 'Queued (' . $providerStatus . ')',
             'ai_notes' => 'Outbound call accepted by Vozon (' . $agentName . '). Outcomes sync automatically when the call ends.',
             'transcript' => 'Call accepted by Vozon telephony gateway (ID: ' . ($callId ?: 'pending') . ').',

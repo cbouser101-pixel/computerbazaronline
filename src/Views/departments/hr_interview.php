@@ -62,6 +62,7 @@ $defaultCampName = 'HR Interview Follow-up'
     . ($stageFilter !== '' ? ' · ' . $stageFilter : '')
     . ' · ' . Clock::formatUtcToIst(Clock::utcNow(), 'd M H:i');
 $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
+$sharedOutboundPhone = trim((string) ($sharedOutboundPhone ?? ''));
 $vozonAgents = $vozonAgents ?? [];
 $boundAgentObj = null;
 $phoneEnabledAgents = [];
@@ -69,12 +70,18 @@ foreach ($vozonAgents as $va) {
     $vaPhone = trim((string) ($va['phone'] ?? ''));
     if ($vaPhone !== '') {
         $phoneEnabledAgents[] = (string) ($va['name'] ?? $va['id']) . ' (' . $vaPhone . ')';
+        if ($sharedOutboundPhone === '') {
+            $sharedOutboundPhone = $vaPhone;
+        }
     }
     if ((string) ($va['id'] ?? '') === $boundAgentId) {
         $boundAgentObj = $va;
     }
 }
-$boundAgentNoPhone = $boundAgentId !== '' && $boundAgentObj !== null && trim((string) ($boundAgentObj['phone'] ?? '')) === '';
+$boundAgentLabel = $boundAgentObj !== null ? (string) ($boundAgentObj['name'] ?? $boundAgentId) : 'HR INTERVIEW CALLING';
+$boundAgentPhone = $boundAgentObj !== null ? trim((string) ($boundAgentObj['phone'] ?? '')) : '';
+$effectiveDisplayPhone = $boundAgentPhone !== '' ? $boundAgentPhone : $sharedOutboundPhone;
+$boundAgentNoPhone = $boundAgentId !== '' && $boundAgentObj !== null && $effectiveDisplayPhone === '';
 ?>
 <div class="la-header">
     <div>
@@ -83,31 +90,10 @@ $boundAgentNoPhone = $boundAgentId !== '' && $boundAgentObj !== null && trim((st
         <p class="la-subtitle">Track candidate interviews, update statuses directly, and manage scheduled appointments.</p>
     </div>
     <div class="header-actions">
-        <?php if ($canManageCampaigns): ?>
-            <form method="POST" action="/department/bind-agent" class="inline-form" id="bindDeptAgentForm">
-                <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
-                <input type="hidden" name="department" value="HR Interview">
-                <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
-                <label for="deptConnectedAgentSelect" class="hr-agent-label">Agent</label>
-                <select name="vozon_agent_id" id="deptConnectedAgentSelect" class="form-control la-agent-select" aria-label="Connected Vozon agent for HR Interview">
-                    <option value="">Connect Vozon Agent...</option>
-                    <?php foreach ($vozonAgents as $va):
-                        $aid = (string) ($va['id'] ?? '');
-                        $aname = (string) ($va['name'] ?? $aid);
-                        $astatus = (string) ($va['status'] ?? '');
-                        $aphone = trim((string) ($va['phone'] ?? ''));
-                        $metaParts = array_filter([$astatus, $aphone !== '' ? $aphone : ($astatus !== '' && stripos($astatus, 'draft') === false ? 'No phone' : '')]);
-                        ?>
-                        <option value="<?= $e($aid) ?>" <?= $boundAgentId === $aid ? 'selected' : '' ?>>
-                            <?= $e($aname . ($metaParts !== [] ? ' (' . implode(' · ', $metaParts) . ')' : '')) ?>
-                        </option>
-                    <?php endforeach; ?>
-                    <?php if ($boundAgentId !== '' && !array_filter($vozonAgents, static fn (array $a): bool => (string) ($a['id'] ?? '') === $boundAgentId)): ?>
-                        <option value="<?= $e($boundAgentId) ?>" selected><?= $e('Configured agent · ' . substr($boundAgentId, -6)) ?></option>
-                    <?php endif; ?>
-                </select>
-            </form>
-        <?php endif; ?>
+        <span class="stage-pill pill-dot-info" title="Fixed HR Interview agent &amp; shared outbound number">
+            <i class="dot"></i>
+            <span>Agent: <strong><?= $e($boundAgentLabel) ?></strong><?= $effectiveDisplayPhone !== '' ? (' · ' . $e($effectiveDisplayPhone)) : '' ?></span>
+        </span>
         <a href="/department?name=HR+Calling" class="btn btn-secondary">← HR Calling</a>
         <a href="/" class="btn btn-secondary">Performance Matrices</a>
         <button type="button" class="btn btn-secondary" data-open-dialog="deptCampaignDrawer">Campaigns (<?= count($campaigns) ?>)</button>
@@ -172,7 +158,7 @@ $boundAgentNoPhone = $boundAgentId !== '' && $boundAgentObj !== null && trim((st
         <div class="la-pill-group" aria-label="Interested call date shortcuts">
             <span class="text-muted">Interested call:</span>
             <a href="<?= $e($filterUrl([], ['interest_date'])) ?>" class="la-pill <?= $interestDate === '' ? 'active' : '' ?>">All</a>
-            <a href="<?= $e($filterUrl(['interest_date' => $todayIstDate])) ?>" class="la-pill <?= $interestDate === $todayIstDate ? 'active' : '' ?>">Today</a>
+            <a href="<?= $e($filterUrl(['interest_date' => $todayIstDate])) ?>" class="la-pill <?= $interestDate === $todayIstDate ? 'active' : '' ?>">Today <span class="la-pill-cnt"><?= (int) ($interviewBoard['today_interested'] ?? 0) ?></span></a>
             <a href="<?= $e($filterUrl(['interest_date' => $yesterdayIst])) ?>" class="la-pill <?= $interestDate === $yesterdayIst ? 'active' : '' ?>">Yesterday</a>
         </div>
     </div>
@@ -220,7 +206,8 @@ $boundAgentNoPhone = $boundAgentId !== '' && $boundAgentObj !== null && trim((st
 $todayMissedCalls = (int) ($interviewCallToday['Not Received'] ?? 0);
 $targetSchedDate = $scheduledDate !== '' ? $scheduledDate : $todayIstDate;
 $interviewMetrics = [
-    ['Total Interested Interview Candidates', (int) ($interviewBoard['interested'] ?? 0), 'Interested candidates in selected view', 'rose', $filterUrl([], ['stage', 'call_filter', 'scheduled_date']), $stageFilter === '' && $callFilter === '' && $scheduledDate === ''],
+    ['Total Interested Interview Candidates', (int) ($interviewBoard['interested'] ?? 0), (int) ($interviewBoard['today_interested'] ?? 0) . ' interested from calls today · IST', 'rose', $filterUrl([], ['stage', 'call_filter', 'scheduled_date', 'interest_date']), $stageFilter === '' && $callFilter === '' && $scheduledDate === '' && $interestDate === ''],
+    ['Today Interested', (int) ($interviewBoard['today_interested'] ?? 0), 'Interested on today\'s calls (' . $todayIstDate . ')', 'lime', $filterUrl(['interest_date' => $todayIstDate], ['stage', 'call_filter', 'scheduled_date']), $interestDate === $todayIstDate],
     ['Call Received', (int) ($interviewCallAll['Call Received'] ?? 0), 'Received calls for selected candidates', 'cyan', $filterUrl(['call_filter' => 'received'], ['stage']), $callFilter === 'received'],
     ['Today Call Not Received', $todayMissedCalls, 'Unanswered calls today · IST', 'yellow', $filterUrl(['call_filter' => 'today_not_received'], ['stage']), $callFilter === 'today_not_received'],
     [$scheduledDate !== '' ? 'Interviews on Selected Date' : 'Today Total Interview', (int) ($interviewBoard['scheduled'] ?? 0), $targetSchedDate . ' · scheduled & confirmed', 'indigo', $filterUrl(['stage' => 'Today Total', 'scheduled_date' => $targetSchedDate], ['call_filter']), $stageFilter === 'Today Total' && $scheduledDate === $targetSchedDate],
@@ -516,9 +503,9 @@ $interviewMetrics = [
             </div>
             <div class="field">
                 <label for="cbAgentSelect">Vozon AI Voice Agent *</label>
-                <select id="cbAgentSelect" name="launch_agent_id" class="form-control department-agent-select" data-selected="<?= $e($boundAgentId) ?>">
-                    <option value="<?= $e($boundAgentId) ?>">Loading Vozon agents...</option>
-                </select>
+                <input type="hidden" name="launch_agent_id" value="<?= $e($boundAgentId) ?>">
+                <div class="form-control" aria-label="Fixed HR Interview Vozon agent"><?= $e($boundAgentLabel . ($effectiveDisplayPhone !== '' ? ' · ' . $effectiveDisplayPhone : '')) ?></div>
+                <span class="text-muted">Fixed agent &amp; shared outbound number for HR Interview.</span>
             </div>
             <div class="grid-2">
                 <div class="field">

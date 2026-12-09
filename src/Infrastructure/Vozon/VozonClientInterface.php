@@ -16,7 +16,7 @@ interface VozonClientInterface
      * @param array<string, mixed> $metadata
      * @return array{success: bool, uncertain_timeout: bool, http_code: int, call_id: string, data: array<string, mixed>, error: string}
      */
-    public function triggerOutboundCall(string $agentId, string $phoneE164, array $metadata = [], string $idempotencyKey = ''): array;
+    public function triggerOutboundCall(string $agentId, string $phoneE164, array $metadata = [], string $idempotencyKey = '', string $phoneNumberId = ''): array;
 
     /**
      * @return array{success: bool, http_code: int, data: array<string, mixed>, error: string}

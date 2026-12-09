@@ -305,6 +305,9 @@ final class ApiController
         }
 
         $res = $this->c->syncService->processWebhook($payload, $rawBody, $webhookIdHeader);
+        if (empty($res['duplicate']) && $this->c->callAnalysisService->pendingCount() > 0) {
+            $this->c->callAnalysisService->processPending(2);
+        }
         if ($this->c->rootPath !== '') {
             @file_put_contents(
                 $this->c->rootPath . '/storage/vozon_sync.stamp',

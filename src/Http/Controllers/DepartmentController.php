@@ -48,6 +48,9 @@ final class DepartmentController
         $syncStatus = null;
         if (PHP_SAPI !== 'cli' && in_array($deptName, ['HR Calling', 'HR Interview'], true)) {
             $syncStatus = $this->c->syncService->syncStampStatus(5, $this->c->rootPath . '/storage/vozon_sync.stamp');
+            if ($this->c->callAnalysisService->pendingCount() > 0) {
+                $this->c->callAnalysisService->processPending(3);
+            }
         }
         $sourceFilter = trim($req->query('source'));
         if ($sourceFilter !== '') {
@@ -122,11 +125,13 @@ final class DepartmentController
                 !empty($dept['vozon_agent_id']) ? ['agent_id' => (string) $dept['vozon_agent_id']] : []
             );
             $ivVozonAgents = [];
+            $sharedOutboundPhone = '';
             if ($this->c->vozon->isConfigured()) {
                 $ivAgentRes = method_exists($this->c->vozon, 'cachedAgentsResult')
                     ? $this->c->vozon->cachedAgentsResult()
                     : $this->c->vozon->listAgents();
                 $ivVozonAgents = $ivAgentRes['agents'] ?? [];
+                $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($ivVozonAgents);
             }
 
             $ivSources = array_values(array_unique(array_merge(
@@ -139,6 +144,7 @@ final class DepartmentController
                 'activeNav' => 'dept:' . $dept['slug'],
                 'dept' => $dept,
                 'vozonAgents' => $ivVozonAgents,
+                'sharedOutboundPhone' => $sharedOutboundPhone,
                 'stageFilter' => $ivStage,
                 'sourceFilter' => $sourceFilter,
                 'scheduledDate' => $scheduledDate,
@@ -172,6 +178,7 @@ final class DepartmentController
         }
         $vozonAgents = $vozonAgentResult['agents'] ?? [];
         $vozonKeyRejected = (int) ($vozonAgentResult['http_code'] ?? 0) === 401;
+        $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($vozonAgents);
 
         $allowedStages = StageCatalog::stagesFor($deptName);
         $stageFilter = $req->query('stage', $req->query('status'));
@@ -345,6 +352,7 @@ final class DepartmentController
             'recentCalls' => $recentCalls,
             'showRecentCalls' => $showRecentCalls,
             'vozonAgents' => $vozonAgents,
+            'sharedOutboundPhone' => $sharedOutboundPhone,
             'vozonKeyRejected' => $vozonKeyRejected,
             'agentFilter' => $selectedAgentFilter,
             'callAgents' => $callAgents,
@@ -509,7 +517,9 @@ final class DepartmentController
         }
 
         $campaignId = (int) $created['campaign_id'];
-        $agentId = trim($req->postString('launch_agent_id'));
+        $agentId = in_array($deptName, ['HR Calling', 'HR Interview'], true)
+            ? (trim((string) ($dept['vozon_agent_id'] ?? '')) ?: trim($req->postString('launch_agent_id')))
+            : trim($req->postString('launch_agent_id'));
         $launched = $this->c->campaignService->launchCampaign(
             $campaignId,
             $agentId,
@@ -797,5 +807,30 @@ final class DepartmentController
             return $target;
         }
         return $fallback;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $agents
+     */
+    private function resolveSharedPhoneDisplay(array $agents): string
+    {
+        if (method_exists($this->c->vozon, 'cachedPhoneNumbersResult')) {
+            $cachedPhones = $this->c->vozon->cachedPhoneNumbersResult();
+            foreach ($cachedPhones['numbers'] ?? [] as $num) {
+                $dir = strtolower(trim((string) ($num['direction'] ?? '')));
+                $st = strtolower(trim((string) ($num['status'] ?? '')));
+                $val = trim((string) ($num['number'] ?? ''));
+                if ($val !== '' && ($dir === '' || in_array($dir, ['outbound', 'both'], true)) && ($st === '' || in_array($st, ['ready', 'active'], true))) {
+                    return $val;
+                }
+            }
+        }
+        foreach ($agents as $ag) {
+            $p = trim((string) ($ag['phone'] ?? ''));
+            if ($p !== '') {
+                return $p;
+            }
+        }
+        return '';
     }
 }

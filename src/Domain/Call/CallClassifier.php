@@ -115,14 +115,15 @@ final class CallClassifier
                 return 'Not Interested';
             }
             if (preg_match('/\b(i am interested|i\'m interested|interested in (?:the|this|your) (?:job|role|position)|schedule (?:an )?interview|available for interview|please send (?:the )?details)\b/iu', $candidateText)
-                || preg_match('/(हाँ.*इंटरेस्टेड|इंटरव्यू.*(?:आ|दूँ|आऊँ|कब|कहाँ|लोकेशन)|मैं तैयार|इंटरेस्टेड हूँ|इंटरेस्टेड हूं|मेरे को जॉब|मुझे जॉब|जॉब के लिए अप्लाई|जॉब चाहिए|अभी आ रहा)/u', $candidateText)
+                || preg_match('/(हाँ.*इंटरेस्टेड|इंटरव्यू.*(?:आ|दूँ|आऊँ|कब|कहाँ|लोकेशन)|मैं तैयार|इंटरेस्टेड हूँ|इंटरेस्टेड हूं|मेरे को जॉब|मुझे जॉब|जॉब के लिए अप्लाई|जॉब चाहिए|अभी आ रहा|आ जाऊंगा|आ जाऊँगा|आ सकता हूँ|कल.*आऊंगा)/u', $candidateText)
             ) {
                 return 'Interview Interested';
             }
         }
 
         if (count($userParts) >= 2
-            && preg_match('/(इंटरव्यू अपॉइंटमेंट.*कंफर्म|इंटरव्यू रिक्वेस्ट नोट कर ली|interview request note कर ली)/iu', $fullText)
+            && (preg_match('/(इंटरव्यू अपॉइंटमेंट.*कंफर्म|इंटरव्यू रिक्वेस्ट नोट कर ली|interview request note कर ली)/iu', $fullText)
+                || preg_match('/(interview appointment booked|appointment booked|slot booked|qualified)/i', $endReason))
         ) {
             return 'Interview Interested';
         }

@@ -229,7 +229,7 @@ final class InterviewRepository
      */
     public function filteredBoardCounts(string $stage = '', string $source = '', string $search = '', string $date = '', ?array $leadIds = null, string $interestDate = ''): array
     {
-        $empty = ['total' => 0, 'interested' => 0, 'pending' => 0, 'scheduled' => 0, 'scheduled_all' => 0, 'confirmed' => 0, 'cancelled' => 0, 'completed' => 0, 'no_show' => 0, 'old_pending' => 0, 'next_followup' => 0, 'old_interested_followup' => 0, 'upcoming_interested' => 0, 'lead_ids' => []];
+        $empty = ['total' => 0, 'interested' => 0, 'today_interested' => 0, 'pending' => 0, 'scheduled' => 0, 'scheduled_all' => 0, 'confirmed' => 0, 'cancelled' => 0, 'completed' => 0, 'no_show' => 0, 'old_pending' => 0, 'next_followup' => 0, 'old_interested_followup' => 0, 'upcoming_interested' => 0, 'lead_ids' => []];
         $where = ['l.deleted_at IS NULL'];
         $params = [];
         if ($leadIds !== null) {
@@ -267,7 +267,7 @@ final class InterviewRepository
             $where[] = '(l.name LIKE ? OR l.phone_e164 LIKE ? OR l.city LIKE ? OR i.interview_notes LIKE ?)';
             array_push($params, $term, $term, $term, $term);
         }
-        $stmt = $this->pdo->prepare("SELECT i.lead_id, i.stage, i.scheduled_date, l.created_at,
+        $stmt = $this->pdo->prepare("SELECT i.lead_id, i.stage, i.scheduled_date, i.created_at AS interview_created_at, l.created_at, l.call_status,
             EXISTS (SELECT 1 FROM `calls` ec INNER JOIN `call_logs` el ON el.call_id = ec.id
                 WHERE ec.lead_id = i.lead_id AND ec.deleted_at IS NULL
                   AND el.id = (SELECT MAX(el2.id) FROM `call_logs` el2 WHERE el2.call_id = ec.id)
@@ -279,13 +279,18 @@ final class InterviewRepository
             FROM interviews i INNER JOIN leads l ON l.id = i.lead_id WHERE " . implode(' AND ', $where));
         $stmt->execute($params);
         $today = Clock::istTodayDate();
-        [$todayStartUtc] = Clock::istDayRangeUtc();
+        [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
         $activeDate = $date !== '' ? $date : $today;
         $result = $empty;
         foreach ($stmt->fetchAll() as $row) {
             $result['total']++;
             $result['lead_ids'][] = (int) $row['lead_id'];
-            $result['interested'] += (int) $row['has_interested'];
+            $hasInterested = (int) $row['has_interested'] === 1 || (string) ($row['call_status'] ?? '') === 'Interview Interested';
+            $result['interested'] += $hasInterested ? 1 : 0;
+            $latestInterestTs = (string) ($row['latest_interested_at'] ?: $row['interview_created_at'] ?: $row['created_at']);
+            if ($hasInterested && $latestInterestTs >= $todayStartUtc && $latestInterestTs <= $todayEndUtc) {
+                $result['today_interested']++;
+            }
             $result['pending'] += $row['stage'] === 'Pending Scheduling' ? 1 : 0;
             $result['scheduled'] += $row['scheduled_date'] === $activeDate && in_array($row['stage'], ['Scheduled', 'Today Final Confirmed'], true) ? 1 : 0;
             $result['scheduled_all'] += $row['scheduled_date'] !== null && $row['stage'] === 'Scheduled' ? 1 : 0;
@@ -295,9 +300,8 @@ final class InterviewRepository
             $result['no_show'] += $row['stage'] === 'No Show' ? 1 : 0;
             $result['old_pending'] += $row['stage'] === 'Old Pending' ? 1 : 0;
             $result['next_followup'] += $row['stage'] === 'Next Followup' ? 1 : 0;
-            $result['upcoming_interested'] += (int) $row['has_interested'] === 1 && $row['scheduled_date'] !== null && $row['scheduled_date'] >= $today && in_array($row['stage'], ['Scheduled', 'Today Final Confirmed'], true) ? 1 : 0;
-            $latestInterestTs = (string) ($row['latest_interested_at'] ?: $row['created_at']);
-            $result['old_interested_followup'] += (int) $row['has_interested'] === 1 && $latestInterestTs < $todayStartUtc && ($row['scheduled_date'] === null || $row['scheduled_date'] < $today) && !in_array($row['stage'], ['Cancelled', 'Today Final Confirmed', 'Completed'], true) ? 1 : 0;
+            $result['upcoming_interested'] += $hasInterested && $row['scheduled_date'] !== null && $row['scheduled_date'] >= $today && in_array($row['stage'], ['Scheduled', 'Today Final Confirmed'], true) ? 1 : 0;
+            $result['old_interested_followup'] += $hasInterested && $latestInterestTs < $todayStartUtc && ($row['scheduled_date'] === null || $row['scheduled_date'] < $today) && !in_array($row['stage'], ['Cancelled', 'Today Final Confirmed', 'Completed'], true) ? 1 : 0;
         }
         return $result;
     }
@@ -588,10 +592,11 @@ final class InterviewRepository
             return;
         }
         [$start, $end] = Clock::istDayRangeUtc($interestDate);
-        $where[] = "EXISTS (SELECT 1 FROM `calls` ic INNER JOIN `call_logs` il ON il.call_id = ic.id
+        $where[] = "(EXISTS (SELECT 1 FROM `calls` ic INNER JOIN `call_logs` il ON il.call_id = ic.id
             WHERE ic.lead_id = i.lead_id AND ic.deleted_at IS NULL AND ic.started_at BETWEEN ? AND ?
               AND il.id = (SELECT MAX(il2.id) FROM `call_logs` il2 WHERE il2.call_id = ic.id)
-              AND il.status_assigned = 'Interview Interested')";
-        array_push($params, $start, $end);
+              AND il.status_assigned = 'Interview Interested')
+            OR (l.call_status = 'Interview Interested' AND i.created_at BETWEEN ? AND ?))";
+        array_push($params, $start, $end, $start, $end);
     }
 }

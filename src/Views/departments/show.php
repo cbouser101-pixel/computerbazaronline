@@ -95,19 +95,25 @@ $dialRate = $isHrCalling
     : ($totalLeads > 0 ? (int) round(($calledCount / $totalLeads) * 100) : 0);
 
 $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
+$sharedOutboundPhone = trim((string) ($sharedOutboundPhone ?? ''));
 $boundAgentObj = null;
 $phoneEnabledAgents = [];
 foreach ($vozonAgents as $va) {
     $vaPhone = trim((string) ($va['phone'] ?? ''));
     if ($vaPhone !== '') {
         $phoneEnabledAgents[] = (string) ($va['name'] ?? $va['id']) . ' (' . $vaPhone . ')';
+        if ($sharedOutboundPhone === '') {
+            $sharedOutboundPhone = $vaPhone;
+        }
     }
     if ((string) ($va['id'] ?? '') === $boundAgentId) {
         $boundAgentObj = $va;
     }
 }
-$boundAgentNoPhone = $boundAgentId !== '' && $boundAgentObj !== null && trim((string) ($boundAgentObj['phone'] ?? '')) === '';
-$boundAgentLabel = $boundAgentObj !== null ? (string) ($boundAgentObj['name'] ?? $boundAgentId) : '';
+$boundAgentLabel = $boundAgentObj !== null ? (string) ($boundAgentObj['name'] ?? $boundAgentId) : ($boundAgentId !== '' ? ('Agent · ' . substr($boundAgentId, -6)) : 'Not assigned');
+$boundAgentPhone = $boundAgentObj !== null ? trim((string) ($boundAgentObj['phone'] ?? '')) : '';
+$effectiveDisplayPhone = $boundAgentPhone !== '' ? $boundAgentPhone : $sharedOutboundPhone;
+$boundAgentNoPhone = $boundAgentId !== '' && $boundAgentObj !== null && $effectiveDisplayPhone === '';
 
 $stageDotClass = static function (string $st): string {
     return match ($st) {
@@ -165,12 +171,16 @@ $stageDotClass = static function (string $st): string {
         <?php endif; ?>
 
         <div class="la-toolbar-right">
-            <?php if ($canManageCampaigns): ?>
+            <?php if ($isHrCalling): ?>
+                <span class="stage-pill pill-dot-info" title="Fixed HR Calling agent &amp; shared outbound number">
+                    <i class="dot"></i>
+                    <span>Agent: <strong><?= $e($boundAgentLabel) ?></strong><?= $effectiveDisplayPhone !== '' ? (' · ' . $e($effectiveDisplayPhone)) : '' ?></span>
+                </span>
+            <?php elseif ($canManageCampaigns): ?>
                 <form method="POST" action="/department/bind-agent" class="inline-form" id="bindDeptAgentForm">
                     <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
                     <input type="hidden" name="department" value="<?= $e($deptName) ?>">
                     <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
-                    <?php if ($isHrCalling): ?><label for="deptConnectedAgentSelect" class="hr-agent-label">Agent</label><?php endif; ?>
                     <select name="vozon_agent_id" id="deptConnectedAgentSelect" class="form-control la-agent-select" aria-label="Connected Vozon agent for <?= $e($deptName) ?>">
                         <option value="">Connect Vozon Agent...</option>
                         <?php foreach ($vozonAgents as $va):
@@ -654,10 +664,16 @@ endif; ?>
             </div>
             <div class="field">
                 <label for="cbAgentSelect">Vozon AI Voice Agent *</label>
-                <select id="cbAgentSelect" name="launch_agent_id" class="form-control department-agent-select" data-selected="<?= $e($boundAgentId) ?>">
-                    <option value="<?= $e($boundAgentId) ?>">Loading Vozon agents...</option>
-                </select>
-                <span class="text-muted">Only Live Vozon agents can place calls.</span>
+                <?php if ($isHrCalling): ?>
+                    <input type="hidden" name="launch_agent_id" value="<?= $e($boundAgentId) ?>">
+                    <div class="form-control" aria-label="Fixed Vozon agent"><?= $e($boundAgentLabel . ($effectiveDisplayPhone !== '' ? ' · ' . $effectiveDisplayPhone : '')) ?></div>
+                    <span class="text-muted">Fixed agent &amp; shared outbound number for HR Calling.</span>
+                <?php else: ?>
+                    <select id="cbAgentSelect" name="launch_agent_id" class="form-control department-agent-select" data-selected="<?= $e($boundAgentId) ?>">
+                        <option value="<?= $e($boundAgentId) ?>">Loading Vozon agents...</option>
+                    </select>
+                    <span class="text-muted">Only Live Vozon agents can place calls.</span>
+                <?php endif; ?>
             </div>
             <div class="grid-2">
                 <div class="field">
@@ -720,9 +736,14 @@ endif; ?>
             </label>
             <div class="field">
                 <label for="csvAgentSelect">Vozon AI Agent</label>
-                <select id="csvAgentSelect" name="launch_agent_id" class="form-control department-agent-select" data-selected="<?= $e($boundAgentId) ?>">
-                    <option value="<?= $e($boundAgentId) ?>">Default Department Agent</option>
-                </select>
+                <?php if ($isHrCalling): ?>
+                    <input type="hidden" name="launch_agent_id" value="<?= $e($boundAgentId) ?>">
+                    <div class="form-control" aria-label="Fixed Vozon agent"><?= $e($boundAgentLabel . ($effectiveDisplayPhone !== '' ? ' · ' . $effectiveDisplayPhone : '')) ?></div>
+                <?php else: ?>
+                    <select id="csvAgentSelect" name="launch_agent_id" class="form-control department-agent-select" data-selected="<?= $e($boundAgentId) ?>">
+                        <option value="<?= $e($boundAgentId) ?>">Default Department Agent</option>
+                    </select>
+                <?php endif; ?>
             </div>
             <div class="grid-2">
                 <div class="field">

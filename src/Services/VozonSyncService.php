@@ -1000,6 +1000,7 @@ final class VozonSyncService
             return;
         }
         $liveIds = [];
+        $agentById = [];
         $sortFn = static function (array $a, array $b): int {
             $aLive = \LeadOps\Domain\Call\VozonAgentStatus::isUsable((string) ($a['status'] ?? '')) ? 0 : 1;
             $bLive = \LeadOps\Domain\Call\VozonAgentStatus::isUsable((string) ($b['status'] ?? '')) ? 0 : 1;
@@ -1013,7 +1014,9 @@ final class VozonSyncService
         $sortedAgents = $agents;
         usort($sortedAgents, $sortFn);
         foreach ($sortedAgents as $agent) {
-            $liveIds[(string) $agent['id']] = true;
+            $id = (string) $agent['id'];
+            $liveIds[$id] = true;
+            $agentById[$id] = $agent;
         }
         $allDepts = $this->departments->allEnabledWithCounts();
         $byName = [];
@@ -1031,6 +1034,8 @@ final class VozonSyncService
             if ($aid === '' || isset($boundAgentIds[$aid])) {
                 continue;
             }
+            $isUsable = \LeadOps\Domain\Call\VozonAgentStatus::isUsable((string) ($agent['status'] ?? ''));
+            $hasPhone = trim((string) ($agent['phone'] ?? '')) !== '';
             $targetDeptName = $this->inferDepartmentNameFromAgentName($aname);
             if ($targetDeptName === '') {
                 continue;
@@ -1040,7 +1045,12 @@ final class VozonSyncService
                 continue;
             }
             $curAgent = trim((string) ($deptRow['vozon_agent_id'] ?? ''));
-            if ($curAgent === '' || !isset($liveIds[$curAgent])) {
+            $curAgentObj = $curAgent !== '' ? ($agentById[$curAgent] ?? null) : null;
+            $curHasPhone = $curAgentObj !== null && trim((string) ($curAgentObj['phone'] ?? '')) !== '';
+            $shouldUpgradeHrCalling = $targetDeptName === 'HR Calling' && $isUsable && $hasPhone && !$curHasPhone;
+            $shouldUpgradeHrInterview = $targetDeptName === 'HR Interview' && $isUsable && stripos($aname, 'interview') !== false
+                && ($curAgentObj === null || stripos((string) ($curAgentObj['name'] ?? ''), 'interview') === false);
+            if ($curAgent === '' || !isset($liveIds[$curAgent]) || $shouldUpgradeHrCalling || $shouldUpgradeHrInterview) {
                 $this->departments->updateSettings(
                     (int) $deptRow['id'],
                     (string) $deptRow['calling_start'],
@@ -1048,6 +1058,9 @@ final class VozonSyncService
                     $aid,
                     (int) $deptRow['auto_call_enabled'] === 1
                 );
+                if ($curAgent !== '') {
+                    unset($boundAgentIds[$curAgent]);
+                }
                 $boundAgentIds[$aid] = true;
                 $byName[$targetDeptName]['vozon_agent_id'] = $aid;
             }

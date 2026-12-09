@@ -270,8 +270,8 @@ final class CallController
                 );
             }
         }
-        if (!empty($res['success']) && (!$quick || (int) ($res['new_calls'] ?? 0) > 0)) {
-            $res['calls_analyzed'] = $this->c->callAnalysisService->processPending($quick ? 2 : 5);
+        if (!empty($res['success'])) {
+            $res['calls_analyzed'] = $this->c->callAnalysisService->processPending($quick ? 3 : 20);
         }
         if ($req->wantsJson()) {
             $sig = $this->c->callRepo->liveActivitySignature();
@@ -320,6 +320,15 @@ final class CallController
         $syncStatus = $this->c->syncService->syncStampStatus(5, $stampPath);
         $ts = (int) ($syncStatus['ts'] ?? 0);
 
+        $pendingAi = $this->c->callAnalysisService->pendingCount();
+        if ($pendingAi > 0 && PHP_SAPI !== 'cli') {
+            $analyzed = $this->c->callAnalysisService->processPending(2);
+            if ($analyzed > 0) {
+                $pendingAi = $this->c->callAnalysisService->pendingCount();
+                $sig = $this->c->callRepo->liveActivitySignature($deptId, $agentId);
+            }
+        }
+
         return Response::json([
             'success' => true,
             'version' => $sig['version'],
@@ -327,7 +336,8 @@ final class CallController
             'active_calls' => $sig['active_calls'],
             'latest_started_at' => $sig['latest_started_at'],
             'latest_started_ist' => $sig['latest_started_at'] !== '' ? Clock::formatUtcToIst($sig['latest_started_at'], 'j M Y, g:i A') : '-',
-            'sync_due' => !empty($syncStatus['due']),
+            'sync_due' => !empty($syncStatus['due']) || $pendingAi > 0,
+            'pending_ai' => $pendingAi,
             'sync_ok' => !empty($syncStatus['success']),
             'sync_error' => (string) ($syncStatus['error'] ?? ''),
             'last_sync_age_sec' => $ts > 0 ? max(0, time() - $ts) : null,

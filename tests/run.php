@@ -44,6 +44,10 @@ final class FakeVozonClient implements VozonClientInterface
         ['id' => 'agent_hr_live', 'name' => 'HR-CBO Live', 'status' => 'Live', 'phone' => '+918071583001'],
         ['id' => 'agent_draft', 'name' => 'Draft Agent', 'status' => 'Draft', 'phone' => ''],
     ];
+    /** @var list<array<string, mixed>> */
+    public array $phoneNumbers = [
+        ['id' => 'pn_shared_1', 'number' => '+918071583001', 'direction' => 'Both', 'agent_id' => 'agent_hr_live', 'agent_name' => 'HR-CBO Live', 'status' => 'Ready'],
+    ];
 
     public function isConfigured(): bool { return true; }
 
@@ -53,10 +57,29 @@ final class FakeVozonClient implements VozonClientInterface
         return ['success' => true, 'agents' => $this->agents, 'error' => '', 'http_code' => 200];
     }
 
-    public function triggerOutboundCall(string $agentId, string $phoneE164, array $metadata = [], string $idempotencyKey = ''): array
+    public function cachedPhoneNumbersResult(): array
+    {
+        return ['success' => true, 'numbers' => $this->phoneNumbers, 'error' => '', 'http_code' => 200];
+    }
+
+    /** @return array{id: string, number: string} */
+    public function resolveOutboundPhoneNumber(string $agentId = ''): array
+    {
+        if ($this->phoneNumbers === []) {
+            return ['id' => '', 'number' => ''];
+        }
+        foreach ($this->phoneNumbers as $num) {
+            if ($agentId !== '' && (string) ($num['agent_id'] ?? '') === $agentId) {
+                return ['id' => (string) $num['id'], 'number' => (string) $num['number']];
+            }
+        }
+        return ['id' => (string) $this->phoneNumbers[0]['id'], 'number' => (string) $this->phoneNumbers[0]['number']];
+    }
+
+    public function triggerOutboundCall(string $agentId, string $phoneE164, array $metadata = [], string $idempotencyKey = '', string $phoneNumberId = ''): array
     {
         $this->outboundCalls++;
-        $this->outboundRequests[] = ['agent_id' => $agentId, 'phone' => $phoneE164, 'metadata' => $metadata];
+        $this->outboundRequests[] = ['agent_id' => $agentId, 'phone' => $phoneE164, 'metadata' => $metadata, 'phone_number_id' => $phoneNumberId];
         if ($this->failNextOutbound) {
             return [
                 'success' => false,
@@ -1862,8 +1885,9 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
 $t->run('Live Vozon webhooks (hex/base64/timestamp/whsec_), live status, and strict connected-agent scoping work together', function () use ($root, $t): void {
     $vozon = new FakeVozonClient();
     $vozon->agents = [
-        ['id' => 'agent_hr_live', 'name' => 'HR-CBO Live', 'status' => 'Live', 'phone' => ''],
-        ['id' => 'agent_ai_hr', 'name' => 'AI HR CALLING', 'status' => 'Live', 'phone' => '+918071583001'],
+        ['id' => 'agent_hr_live', 'name' => 'AI HR CALLING', 'status' => 'Live', 'phone' => '+918071583001'],
+        ['id' => 'agent_iv_live', 'name' => 'HR INTERVIEW CALLING', 'status' => 'Live', 'phone' => ''],
+        ['id' => 'agent_cbo_other', 'name' => 'HR-CBO', 'status' => 'Live', 'phone' => ''],
         ['id' => 'agent_hold', 'name' => 'HOLD', 'status' => 'Live', 'phone' => ''],
     ];
     [$c] = makeTestContainer($root, $vozon);
@@ -1969,13 +1993,13 @@ $t->run('Live Vozon webhooks (hex/base64/timestamp/whsec_), live status, and str
     $t->assertSame('vz_live_multi_1', $leadAfterOld['vozon_call_id']);
     $t->assertSame('Interview Interested', $leadAfterOld['call_status']);
 
-    // 4. Webhooks for other/unrelated agents (AI HR CALLING, HOLD) must NOT mix into HR Calling while HR-CBO is connected
+    // 4. Webhooks for other/unrelated agents (HR-CBO, HOLD) must NOT mix into HR Calling when AI HR CALLING is fixed
     $otherAgentBody = json_encode([
         'event' => 'call.completed',
         'call' => [
-            'id' => 'vz_ai_only_1',
-            'agentId' => 'agent_ai_hr',
-            'agentName' => 'AI HR CALLING',
+            'id' => 'vz_other_cbo_1',
+            'agentId' => 'agent_cbo_other',
+            'agentName' => 'HR-CBO',
             'direction' => 'inbound',
             'status' => 'completed',
             'durationSeconds' => 44,
@@ -2007,41 +2031,45 @@ $t->run('Live Vozon webhooks (hex/base64/timestamp/whsec_), live status, and str
     $holdCallRow = $c->callRepo->findByProviderCallId('vz_hold_only_1');
     $t->assertSame(null, $holdCallRow['department_id'], 'Unknown agent HOLD must not be dumped into HR Calling');
 
-    // HR Calling page shows ONLY HR-CBO (connected agent) calls and removes extra agent mixer
+    // HR Interview auto-bound to HR INTERVIEW CALLING
+    $t->assertSame('agent_iv_live', $c->deptRepo->findByName('HR Interview')['vozon_agent_id'], 'HR Interview must auto-bind to HR INTERVIEW CALLING');
+
+    // HR Calling & HR Interview show fixed Agent badge (no selection dropdown) & shared +918071583001 number
     $hrConnectedOnly = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
     $t->assertSame(200, $hrConnectedOnly->status());
     $t->assertTrue(str_contains($hrConnectedOnly->body(), 'vz_live_multi_1'));
     $t->assertTrue(str_contains($hrConnectedOnly->body(), 'vz_old_cbo_1'));
-    $t->assertTrue(!str_contains($hrConnectedOnly->body(), 'vz_ai_only_1'), 'HR Calling must not mix AI HR CALLING calls while HR-CBO is connected');
+    $t->assertTrue(!str_contains($hrConnectedOnly->body(), 'vz_other_cbo_1'), 'HR Calling must not mix other agent calls');
     $t->assertTrue(!str_contains($hrConnectedOnly->body(), 'vz_hold_only_1'), 'HR Calling must not show HOLD agent calls');
     $t->assertTrue(!str_contains($hrConnectedOnly->body(), 'deptAgentFilterSel'), 'HR Calling must not show extra agent mixer dropdown');
-    $t->assertTrue(str_contains($hrConnectedOnly->body(), 'no Outbound/Both phone number linked in Vozon'), 'Must warn when connected agent has no phone in Vozon');
+    $t->assertTrue(!str_contains($hrConnectedOnly->body(), 'deptConnectedAgentSelect'), 'HR Calling must lock agent selection (no dropdown)');
 
-    // Manual outbound call rejection explains missing phone number + which Vozon agent owns it
-    $vozon->failNextOutbound = true;
-    $vozon->nextHttpCode = 400;
-    $vozon->nextError = 'Import or buy a phone number with Outbound or Both direction before starting outbound calls.';
-    $failTrig = $kernel->handle(new Request('POST', '/calls/trigger', [], [
+    $hrIvPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview'], [], [], []));
+    $t->assertSame(200, $hrIvPage->status());
+    $t->assertTrue(!str_contains($hrIvPage->body(), 'deptConnectedAgentSelect'), 'HR Interview must lock agent selection (no dropdown)');
+    $t->assertTrue(str_contains($hrIvPage->body(), 'HR INTERVIEW CALLING'), 'HR Interview must display fixed interview agent');
+    $t->assertTrue(str_contains($hrIvPage->body(), '+918071583001'), 'HR Interview must display shared outbound number');
+
+    // Manual outbound calls use separate agents with the SAME shared phoneNumberId (pn_shared_1)
+    $trigHr = $kernel->handle(new Request('POST', '/calls/trigger', [], [
         '_csrf' => $csrf,
         'lead_id' => (string) $doneCall['lead_id'],
         'department' => 'HR Calling',
     ], [], []));
-    $failJson = json_decode($failTrig->body(), true);
-    $t->assertTrue(str_contains((string) ($failJson['telecom_error'] ?? ''), 'AI HR CALLING (+918071583001)'), 'Outbound error must pinpoint which Vozon agent owns the phone number');
-    $vozon->failNextOutbound = false;
+    $t->assertSame(200, $trigHr->status());
+    $lastHrReq = $vozon->outboundRequests[count($vozon->outboundRequests) - 1];
+    $t->assertSame('agent_hr_live', $lastHrReq['agent_id']);
+    $t->assertSame('pn_shared_1', $lastHrReq['phone_number_id']);
 
-    // Switching connected agent to AI HR CALLING shows ONLY AI HR CALLING calls
-    $bindResp = $kernel->handle(new Request('POST', '/department/bind-agent', [], [
+    $trigIv = $kernel->handle(new Request('POST', '/calls/trigger', [], [
         '_csrf' => $csrf,
-        'department' => 'HR Calling',
-        'vozon_agent_id' => 'agent_ai_hr',
+        'lead_id' => (string) $doneCall['lead_id'],
+        'department' => 'HR Interview',
     ], [], []));
-    $t->assertSame(302, $bindResp->status());
-
-    $hrOnlyAiHr = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
-    $t->assertSame(200, $hrOnlyAiHr->status());
-    $t->assertTrue(str_contains($hrOnlyAiHr->body(), 'vz_ai_only_1'), 'Switching connected agent must show its calls immediately');
-    $t->assertTrue(!str_contains($hrOnlyAiHr->body(), 'vz_old_cbo_1'), 'Must not show previous HR-CBO calls after connecting AI HR CALLING');
+    $t->assertSame(200, $trigIv->status());
+    $lastIvReq = $vozon->outboundRequests[count($vozon->outboundRequests) - 1];
+    $t->assertSame('agent_iv_live', $lastIvReq['agent_id'], 'HR Interview calls must use HR INTERVIEW CALLING');
+    $t->assertSame('pn_shared_1', $lastIvReq['phone_number_id'], 'HR Interview calls must share the same Outbound/Both phoneNumberId');
 });
 
 $t->run('All filters on HR Calling, HR Interview, Calls, and AI call-to-interview enrichment work end-to-end', function () use ($root, $t): void {
@@ -2153,6 +2181,65 @@ $t->run('All filters on HR Calling, HR Interview, Calls, and AI call-to-intervie
     $callsFilter = $kernel->handle(new Request('GET', '/calls', ['status' => 'completed', 'direction' => 'inbound', 'search' => '9810077771'], [], [], []));
     $t->assertSame(200, $callsFilter->status());
     $t->assertTrue(str_contains($callsFilter->body(), 'vz_ai_enrich_1'));
+
+    // 6. Interested call today STILL routes & schedules (10:00 default for date window) even if a subsequent short call overwrote leads.vozon_call_id
+    $lead2Id = (int) $c->ingestionService->ingest([
+        'name' => 'Shivam Window',
+        'phone' => '9810077772',
+        'source' => 'WorkIndia Data',
+        'department' => 'HR Calling',
+    ], false)['lead_id'];
+    $hrDeptId = (int) $c->deptRepo->findByName('HR Calling')['id'];
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'vz_shivam_int',
+        'lead_id' => $lead2Id,
+        'department_id' => $hrDeptId,
+        'agent_id' => 'agent_hr_live',
+        'to_number' => '+919810077772',
+        'direction' => 'outbound',
+        'status' => 'completed',
+        'durationSeconds' => 110,
+        'duration_sec' => 110,
+        'transcription' => "Assistant: Aaj 10 se 5 baje aa sakte ho?\nUser: Haan aaj aa jaunga.",
+        'started_at' => gmdate('Y-m-d H:i:s', time() - 300),
+    ]);
+    // Newer 5-sec follow-up overwrites vozon_call_id before OpenAI finishes first call
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'vz_shivam_ping',
+        'lead_id' => $lead2Id,
+        'department_id' => $hrDeptId,
+        'agent_id' => 'agent_hr_live',
+        'to_number' => '+919810077772',
+        'direction' => 'outbound',
+        'status' => 'completed',
+        'duration_sec' => 5,
+        'started_at' => gmdate('Y-m-d H:i:s'),
+    ]);
+    $pdo->prepare("UPDATE `leads` SET `vozon_call_id` = 'vz_shivam_ping' WHERE `id` = ?")->execute([$lead2Id]);
+
+    $aiWindowService = new \LeadOps\Services\OpenAiCallAnalysisService($pdo, $c->logger, 'test-key', 'gpt-4.1-mini', static function () use ($todayIst): array {
+        return ['status' => 'completed', 'output' => [['content' => [['type' => 'output_text', 'text' => json_encode([
+            'summary' => 'Shivam agreed to come today between 10 AM and 5 PM.',
+            'interest' => 'interested',
+            'interview_ready' => 'yes',
+            'reason' => 'Candidate confirmed visit today.',
+            'candidate_name' => 'Shivam Kumar',
+            'city' => 'Bhilwara',
+            'interview_notes' => 'Daytime 10-5 window agreed for today.',
+            'slot_agreed' => false,
+            'interview_date' => $todayIst,
+            'interview_time' => '',
+        ])]]]]];
+    }, $c->interviewRepo);
+    $t->assertSame(1, $aiWindowService->processPending(5));
+    $t->assertSame('HR Interview', $c->leadRepo->findById($lead2Id)['department_name'], 'Interested lead must route to HR Interview even after newer short call');
+    $ivShivam = $pdo->query('SELECT * FROM interviews WHERE lead_id = ' . $lead2Id)->fetch(PDO::FETCH_ASSOC);
+    $t->assertSame('Scheduled', $ivShivam['stage']);
+    $t->assertSame($todayIst, $ivShivam['scheduled_date']);
+    $t->assertSame('10:00:00', $ivShivam['scheduled_time']);
+
+    $boardToday = $c->interviewRepo->filteredBoardCounts('', '', '', '');
+    $t->assertTrue(($boardToday['today_interested'] ?? 0) >= 2, 'HR Interview board must count Today Interested candidates');
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

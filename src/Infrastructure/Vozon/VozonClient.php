@@ -95,8 +95,15 @@ final class VozonClient implements VozonClientInterface
      */
     public function listPhoneNumbers(bool $bypassCache = false): array
     {
-        if (!$bypassCache && $this->phoneNumbersCache !== null && (time() - $this->phoneNumbersCache['fetched_at']) < 300) {
-            return ['success' => true, 'numbers' => $this->phoneNumbersCache['numbers'], 'error' => '', 'http_code' => 200];
+        if (!$bypassCache) {
+            if ($this->phoneNumbersCache !== null && (time() - $this->phoneNumbersCache['fetched_at']) < 300) {
+                return ['success' => true, 'numbers' => $this->phoneNumbersCache['numbers'], 'error' => '', 'http_code' => 200];
+            }
+            $cached = $this->readSharedJsonCache($this->sharedPhoneNumbersCachePath(), 300);
+            if ($cached !== null && is_array($cached['numbers'] ?? null)) {
+                $this->phoneNumbersCache = ['fetched_at' => (int) ($cached['fetched_at'] ?? time()), 'numbers' => $cached['numbers']];
+                return ['success' => true, 'numbers' => $cached['numbers'], 'error' => '', 'http_code' => 200];
+            }
         }
         $res = $this->request('GET', 'phone-numbers');
         if (!$res['success']) {
@@ -123,7 +130,63 @@ final class VozonClient implements VozonClientInterface
             ];
         }
         $this->phoneNumbersCache = ['fetched_at' => time(), 'numbers' => $numbers];
+        $this->writeSharedJsonCache($this->sharedPhoneNumbersCachePath(), $this->phoneNumbersCache);
         return ['success' => true, 'numbers' => $numbers, 'error' => '', 'http_code' => 200];
+    }
+
+    /** Non-blocking cache lookup for phone numbers during interactive page renders. */
+    public function cachedPhoneNumbersResult(): ?array
+    {
+        if ($this->phoneNumbersCache !== null) {
+            return ['success' => true, 'numbers' => $this->phoneNumbersCache['numbers'], 'error' => '', 'http_code' => 200];
+        }
+        $cached = $this->readSharedJsonCache($this->sharedPhoneNumbersCachePath(), 0, true);
+        if ($cached !== null && is_array($cached['numbers'] ?? null)) {
+            $this->phoneNumbersCache = ['fetched_at' => (int) ($cached['fetched_at'] ?? time()), 'numbers' => $cached['numbers']];
+            return ['success' => true, 'numbers' => $cached['numbers'], 'error' => '', 'http_code' => 200];
+        }
+        return null;
+    }
+
+    /**
+     * Resolves an Outbound/Both Ready phone number ID (preferring the target agent's own number,
+     * falling back to the organization's shared Outbound/Both number).
+     *
+     * @return array{id: string, number: string}
+     */
+    public function resolveOutboundPhoneNumber(string $agentId = ''): array
+    {
+        $res = $this->listPhoneNumbers(false);
+        if (!$res['success'] || $res['numbers'] === []) {
+            return ['id' => '', 'number' => ''];
+        }
+        $eligible = [];
+        foreach ($res['numbers'] as $num) {
+            $id = trim((string) ($num['id'] ?? ''));
+            if ($id === '') {
+                continue;
+            }
+            $dir = strtolower(trim((string) ($num['direction'] ?? '')));
+            if ($dir !== '' && !in_array($dir, ['outbound', 'both'], true)) {
+                continue;
+            }
+            $st = strtolower(trim((string) ($num['status'] ?? '')));
+            if ($st !== '' && !in_array($st, ['ready', 'active'], true)) {
+                continue;
+            }
+            $eligible[] = $num;
+        }
+        if ($eligible === []) {
+            return ['id' => '', 'number' => ''];
+        }
+        if ($agentId !== '') {
+            foreach ($eligible as $num) {
+                if ((string) ($num['agent_id'] ?? '') === $agentId) {
+                    return ['id' => (string) $num['id'], 'number' => (string) ($num['number'] ?? '')];
+                }
+            }
+        }
+        return ['id' => (string) $eligible[0]['id'], 'number' => (string) ($eligible[0]['number'] ?? '')];
     }
 
     /** Non-blocking cache lookup for interactive page renders. */
@@ -181,13 +244,52 @@ final class VozonClient implements VozonClientInterface
         return rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'leadops_agents_' . substr($scope, 0, 24) . '.json';
     }
 
-    public function triggerOutboundCall(string $agentId, string $phoneE164, array $metadata = [], string $idempotencyKey = ''): array
+    private function sharedPhoneNumbersCachePath(): string
+    {
+        $scope = hash('sha256', $this->baseUrl . '|' . $this->resolveApiKey());
+        return rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'leadops_phones_' . substr($scope, 0, 24) . '.json';
+    }
+
+    /** @return array<string, mixed>|null */
+    private function readSharedJsonCache(string $path, int $ttlSeconds, bool $allowStale = false): ?array
+    {
+        $raw = @file_get_contents($path);
+        if (!is_string($raw) || $raw === '') {
+            return null;
+        }
+        $cached = json_decode($raw, true);
+        if (!is_array($cached)) {
+            return null;
+        }
+        $fetchedAt = (int) ($cached['fetched_at'] ?? 0);
+        if ($fetchedAt <= 0 || (!$allowStale && $ttlSeconds > 0 && (time() - $fetchedAt) >= $ttlSeconds)) {
+            return null;
+        }
+        return $cached;
+    }
+
+    /** @param array<string, mixed> $cache */
+    private function writeSharedJsonCache(string $path, array $cache): void
+    {
+        $json = json_encode($cache, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+        if ($json === false) {
+            return;
+        }
+        if (@file_put_contents($path, $json, LOCK_EX) !== false) {
+            @chmod($path, 0600);
+        }
+    }
+
+    public function triggerOutboundCall(string $agentId, string $phoneE164, array $metadata = [], string $idempotencyKey = '', string $phoneNumberId = ''): array
     {
         $payload = [
             'agentId' => $agentId,
             'phoneNumber' => $phoneE164,
             'metadata' => $metadata,
         ];
+        if (trim($phoneNumberId) !== '') {
+            $payload['phoneNumberId'] = trim($phoneNumberId);
+        }
         $headers = [];
         if ($idempotencyKey !== '') {
             $headers[] = 'Idempotency-Key: ' . $idempotencyKey;
