@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 use LeadOps\Domain\Call\CallClassifier;
 use LeadOps\Domain\Department\StageCatalog;
+use LeadOps\Infrastructure\Persistence\CallRepository;
 use LeadOps\Security\CsrfGuard;
 use LeadOps\Security\RbacPolicy;
 use LeadOps\Security\Sanitizer;
@@ -13,6 +14,7 @@ $kpis = $result['kpis'];
 $rows = $result['rows'];
 $total = (int) $result['total'];
 $cities = $result['cities'];
+$phoneCallCounts = $phoneCallCounts ?? [];
 $canCreate = RbacPolicy::can($user, 'leads.create');
 $canEdit = RbacPolicy::can($user, 'leads.edit');
 $canDelete = RbacPolicy::can($user, 'leads.delete');
@@ -201,7 +203,14 @@ $canCamp = RbacPolicy::can($user, 'campaigns.manage');
                                         <button type="submit" class="btn btn-secondary btn-sm">Save</button>
                                     </form>
                                 <?php endif; ?>
-                                <div class="mono"><?= $e((string) $l['phone_e164']) ?></div>
+                                <?php
+                                $contactPhoneKey = CallRepository::phoneLookupKey((string) $l['phone_e164']);
+                                $contactPhoneCalls = $contactPhoneKey !== '' ? (int) ($phoneCallCounts[$contactPhoneKey] ?? 0) : 0;
+                                ?>
+                                <div class="phone-line-with-count">
+                                    <span class="mono"><?= $e((string) $l['phone_e164']) ?></span>
+                                    <span class="badge <?= $contactPhoneCalls > 0 ? 'badge-info' : 'badge-neutral' ?> call-count-badge" title="Total calls to this number"><?= $contactPhoneCalls ?> <?= $contactPhoneCalls === 1 ? 'call' : 'calls' ?></span>
+                                </div>
                                 <div class="text-muted"><?= $e((string) ($l['city'] ?: 'City not specified')) ?></div>
                                 <?php if ((int) $l['do_not_call'] === 1): ?>
                                     <span class="badge badge-danger">Do Not Call</span>

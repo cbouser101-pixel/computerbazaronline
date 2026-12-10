@@ -4,6 +4,7 @@ declare(strict_types=1);
 use LeadOps\Core\Clock;
 use LeadOps\Domain\Call\CallClassifier;
 use LeadOps\Domain\Lead\PhoneNormalizer;
+use LeadOps\Infrastructure\Persistence\CallRepository;
 use LeadOps\Security\CsrfGuard;
 use LeadOps\Security\RbacPolicy;
 use LeadOps\Security\Sanitizer;
@@ -23,6 +24,7 @@ $scheduledDate = (string) ($scheduledDate ?? '');
 $interestDate = (string) ($interestDate ?? '');
 $callFilter = (string) ($callFilter ?? '');
 $recentCalls = $recentCalls ?? [];
+$phoneCallCounts = $phoneCallCounts ?? [];
 $search = (string) ($search ?? '');
 
 $currentParams = array_filter([
@@ -324,8 +326,15 @@ $interviewMetrics = [
                             >
                         </label>
                         <div class="call-log-cell-copy">
+                            <?php
+                            $ivPhoneKey = CallRepository::phoneLookupKey((string) $iv['phone']);
+                            $ivPhoneCalls = $ivPhoneKey !== '' ? (int) ($phoneCallCounts[$ivPhoneKey] ?? 0) : 0;
+                            ?>
                             <span class="call-log-label">Candidate</span>
-                            <strong class="call-log-value mono"><?= $e((string) $iv['phone']) ?></strong>
+                            <div class="phone-line-with-count">
+                                <strong class="call-log-value mono"><?= $e((string) $iv['phone']) ?></strong>
+                                <span class="badge <?= $ivPhoneCalls > 0 ? 'badge-info' : 'badge-neutral' ?> call-count-badge" title="Total calls to this number"><?= $ivPhoneCalls ?> <?= $ivPhoneCalls === 1 ? 'call' : 'calls' ?></span>
+                            </div>
                             <span class="call-log-subvalue iv-subline" title="<?= $e($displayName . (!empty($iv['city']) ? ' · ' . (string) $iv['city'] : '')) ?>">
                                 <?= $e($displayName) ?><?= !empty($iv['city']) ? ' · ' . $e((string) $iv['city']) : '' ?>
                             </span>
@@ -473,7 +482,7 @@ $interviewMetrics = [
     <div class="dialog-header">
         <div>
             <h1 id="deptCallBatchTitle" class="dialog-title">Start Interview Follow-Up Calls</h1>
-            <div class="text-muted">HR Interview · Window <?= $e((string) ($dept['calling_start'] ?? '09:00')) ?>–<?= $e((string) ($dept['calling_end'] ?? '18:00')) ?> IST</div>
+            <div class="text-muted">HR Interview · Window <?= $e(Clock::formatHm12h((string) ($dept['calling_start'] ?? '09:00'))) ?>–<?= $e(Clock::formatHm12h((string) ($dept['calling_end'] ?? '18:00'))) ?> IST</div>
         </div>
         <button type="button" class="btn btn-secondary btn-sm" data-close-dialog>Close</button>
     </div>

@@ -42,7 +42,7 @@ final class AnalyticsService
         $params = $range ?? [];
 
         $departments = [];
-        foreach ($this->pdo->query("SELECT id, name, group_key FROM `departments` WHERE enabled = 1 AND name IN ('HR Calling', 'HR Interview') ORDER BY id")->fetchAll() as $department) {
+        foreach ($this->pdo->query("SELECT id, name, group_key FROM `departments` WHERE enabled = 1 ORDER BY id")->fetchAll() as $department) {
             $id = (int) $department['id'];
             $departments[$id] = ['id' => $id, 'name' => (string) $department['name'],
                 'group' => (string) $department['group_key'], 'leads' => 0,
@@ -86,9 +86,11 @@ final class AnalyticsService
         $interestedCondition = CallRepository::outcomeStageCondition('Interview Interested');
         $notInterestedCondition = CallRepository::outcomeStageCondition('Not Interested');
         $wrongNumberCondition = CallRepository::outcomeStageCondition('Wrong Number');
-        $hrBoundAgent = trim((string) ($this->pdo->query("SELECT `vozon_agent_id` FROM `departments` WHERE `name` = 'HR Calling' LIMIT 1")->fetchColumn() ?: ''));
-        $hrAgentSql = $hrBoundAgent !== '' ? ' AND c.agent_id = ?' : '';
-        $hrAgentParams = $hrBoundAgent !== '' ? [$hrBoundAgent] : [];
+        $hrDeptRow = $this->pdo->query("SELECT `id`, `vozon_agent_id` FROM `departments` WHERE `name` = 'HR Calling' LIMIT 1")->fetch(PDO::FETCH_ASSOC) ?: [];
+        $hrDeptId = (int) ($hrDeptRow['id'] ?? 0);
+        $hrBoundAgent = trim((string) ($hrDeptRow['vozon_agent_id'] ?? ''));
+        $hrAgentSql = ($hrDeptId > 0 && $hrBoundAgent !== '') ? ' AND (c.department_id <> ? OR c.agent_id = ?)' : '';
+        $hrAgentParams = ($hrDeptId > 0 && $hrBoundAgent !== '') ? [$hrDeptId, $hrBoundAgent] : [];
         $callSql = "SELECT c.department_id, COALESCE(NULLIF(TRIM(l.source), ''), 'Unattributed') AS source,
                     COUNT(*) AS calls,
                     SUM(CASE WHEN $receivedCondition THEN 1 ELSE 0 END) AS completed,
@@ -103,7 +105,7 @@ final class AnalyticsService
                     FROM `calls` c LEFT JOIN `leads` l ON l.id = c.lead_id AND LOWER(TRIM(l.name)) <> 'name unavailable' AND l.deleted_at IS NULL
                     AND SUBSTR(l.phone_e164, -10) = SUBSTR($contactNumber, -10)
                     WHERE c.deleted_at IS NULL
-                      AND c.department_id IN (SELECT id FROM `departments` WHERE name = 'HR Calling') $hrAgentSql $callTime
+                      AND c.department_id IN (SELECT id FROM `departments` WHERE enabled = 1) $hrAgentSql $callTime
                     GROUP BY c.department_id, COALESCE(NULLIF(TRIM(l.source), ''), 'Unattributed')";
         $stmt = $this->pdo->prepare($callSql);
         $stmt->execute(array_merge($hrAgentParams, $params));
@@ -411,37 +413,119 @@ final class AnalyticsService
             'next_followup' => $intCounts['Next Followup'],
         ];
 
-        // Department overview
+        // Department overview (all enabled departments)
         [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
-        $deptStmt = $this->pdo->prepare(
-            "SELECT d.id, d.name, d.group_key,
+        $deptBaseRows = $this->pdo->query(
+            'SELECT id, name, group_key FROM `departments` WHERE enabled = 1 ORDER BY id ASC'
+        )->fetchAll(PDO::FETCH_ASSOC);
+
+        $deptOverviewMap = [];
+        $hrCallingDeptId = 0;
+        foreach ($deptBaseRows as $dBase) {
+            $did = (int) $dBase['id'];
+            if ((string) $dBase['name'] === 'HR Calling') {
+                $hrCallingDeptId = $did;
+            }
+            $deptOverviewMap[$did] = [
+                'id' => $did,
+                'name' => (string) $dBase['name'],
+                'group_key' => (string) $dBase['group_key'],
+                'total_contacts' => 0,
+                'period_contacts' => 0,
+                'pending_calls' => 0,
+                'added_today' => 0,
+                'calls_total' => 0,
+                'calls_today' => 0,
+                'call_received' => 0,
+                'not_received' => 0,
+                'today_not_received' => 0,
+                'call_failed' => 0,
+                'interested' => 0,
+                'not_interested' => 0,
+                'wrong_number' => 0,
+            ];
+        }
+
+        $deptLeadStmt = $this->pdo->prepare(
+            "SELECT l.department_id,
                     COUNT(l.id) AS total_contacts,
                     SUM(CASE WHEN l.call_status = 'Pending Call' THEN 1 ELSE 0 END) AS pending_calls,
-                    SUM(CASE WHEN l.call_status = 'Call Failed' OR l.department_stage = 'Call Failed' THEN 1 ELSE 0 END) AS call_failed,
-                    SUM(CASE WHEN l.call_status = 'Interview Interested' THEN 1 ELSE 0 END) AS interested,
-                    SUM(CASE WHEN l.call_status = 'Call Received' THEN 1 ELSE 0 END) AS call_received,
-                    SUM(CASE WHEN l.call_status = 'Not Received' THEN 1 ELSE 0 END) AS not_received,
                     SUM(CASE WHEN l.created_at BETWEEN ? AND ? THEN 1 ELSE 0 END) AS added_today
-             FROM `departments` d
-             LEFT JOIN `leads` l ON l.department_id = d.id AND LOWER(TRIM(l.name)) <> 'name unavailable'
-                  AND l.deleted_at IS NULL
-             WHERE d.enabled = 1 AND d.name IN ('HR Calling', 'HR Interview')
-             GROUP BY d.id, d.name, d.group_key
-             ORDER BY d.id ASC"
+             FROM `leads` l
+             WHERE l.deleted_at IS NULL AND LOWER(TRIM(l.name)) <> 'name unavailable' $whereTime
+             GROUP BY l.department_id"
         );
-        $deptStmt->execute([$todayStartUtc, $todayEndUtc]);
-        $deptRows = $deptStmt->fetchAll();
+        $deptLeadStmt->execute(array_merge([$todayStartUtc, $todayEndUtc], $params));
+        foreach ($deptLeadStmt->fetchAll(PDO::FETCH_ASSOC) as $lr) {
+            $did = (int) ($lr['department_id'] ?? 0);
+            if (!isset($deptOverviewMap[$did])) {
+                continue;
+            }
+            $deptOverviewMap[$did]['total_contacts'] = (int) ($lr['total_contacts'] ?? 0);
+            $deptOverviewMap[$did]['period_contacts'] = (int) ($lr['total_contacts'] ?? 0);
+            $deptOverviewMap[$did]['pending_calls'] = (int) ($lr['pending_calls'] ?? 0);
+            $deptOverviewMap[$did]['added_today'] = (int) ($lr['added_today'] ?? 0);
+        }
 
+        $deptHrAgentSql = ($hrCallingDeptId > 0 && $hrBoundAgent !== '') ? ' AND (c.department_id <> ? OR c.agent_id = ?)' : '';
+        $deptHrAgentParams = ($hrCallingDeptId > 0 && $hrBoundAgent !== '') ? [$hrCallingDeptId, $hrBoundAgent] : [];
+        $deptCallStmt = $this->pdo->prepare(
+            "SELECT c.department_id,
+                    COUNT(*) AS calls_total,
+                    SUM(CASE WHEN c.started_at BETWEEN ? AND ? THEN 1 ELSE 0 END) AS calls_today,
+                    SUM(CASE WHEN $received THEN 1 ELSE 0 END) AS call_received,
+                    SUM(CASE WHEN $notReceived THEN 1 ELSE 0 END) AS not_received,
+                    SUM(CASE WHEN c.started_at BETWEEN ? AND ? AND NOT ($received) AND NOT ($pending) THEN 1 ELSE 0 END) AS today_not_received,
+                    SUM(CASE WHEN $failed THEN 1 ELSE 0 END) AS call_failed,
+                    SUM(CASE WHEN $interested THEN 1 ELSE 0 END) AS interested,
+                    SUM(CASE WHEN $notInterested THEN 1 ELSE 0 END) AS not_interested,
+                    SUM(CASE WHEN $wrongNumber THEN 1 ELSE 0 END) AS wrong_number
+             FROM `calls` c
+             WHERE c.deleted_at IS NULL AND c.department_id IS NOT NULL $deptHrAgentSql $callWhereTime
+             GROUP BY c.department_id"
+        );
+        $deptCallStmt->execute(array_merge([$todayStartUtc, $todayEndUtc, $todayStartUtc, $todayEndUtc], $deptHrAgentParams, $params));
+        foreach ($deptCallStmt->fetchAll(PDO::FETCH_ASSOC) as $cr) {
+            $did = (int) ($cr['department_id'] ?? 0);
+            if (!isset($deptOverviewMap[$did])) {
+                continue;
+            }
+            $deptOverviewMap[$did]['calls_total'] = (int) ($cr['calls_total'] ?? 0);
+            $deptOverviewMap[$did]['calls_today'] = (int) ($cr['calls_today'] ?? 0);
+            $deptOverviewMap[$did]['call_received'] = (int) ($cr['call_received'] ?? 0);
+            $deptOverviewMap[$did]['not_received'] = (int) ($cr['not_received'] ?? 0);
+            $deptOverviewMap[$did]['today_not_received'] = (int) ($cr['today_not_received'] ?? 0);
+            $deptOverviewMap[$did]['call_failed'] = (int) ($cr['call_failed'] ?? 0);
+            $deptOverviewMap[$did]['interested'] = (int) ($cr['interested'] ?? 0);
+            $deptOverviewMap[$did]['not_interested'] = (int) ($cr['not_interested'] ?? 0);
+            $deptOverviewMap[$did]['wrong_number'] = (int) ($cr['wrong_number'] ?? 0);
+        }
+
+        $deptRows = array_values($deptOverviewMap);
+        $departmentTotals = [
+            'total_contacts' => 0,
+            'pending_calls' => 0,
+            'added_today' => 0,
+            'calls_total' => 0,
+            'calls_today' => 0,
+            'call_received' => 0,
+            'not_received' => 0,
+            'today_not_received' => 0,
+            'call_failed' => 0,
+            'interested' => 0,
+            'not_interested' => 0,
+            'wrong_number' => 0,
+        ];
         $byName = [];
         foreach ($deptRows as $dr) {
             $byName[(string) $dr['name']] = $dr;
+            foreach (array_keys($departmentTotals) as $tk) {
+                $departmentTotals[$tk] += (int) ($dr[$tk] ?? 0);
+            }
         }
 
         $businessOverview = [];
         foreach (StageCatalog::GROUPS as $groupKey => $group) {
-            if ($groupKey !== 'hr') {
-                continue;
-            }
             $summary = [
                 'key' => $groupKey,
                 'label' => $group['label'],
@@ -562,6 +646,7 @@ final class AnalyticsService
             'interview_sheet' => $interviewSheet,
             'interview_matrix' => $interviewMatrix,
             'department_overview' => $deptRows,
+            'department_totals' => $departmentTotals,
             'business_overview' => $businessOverview,
             'daily_trend' => $dailyTrend,
             'today_calls' => $todayCalls,

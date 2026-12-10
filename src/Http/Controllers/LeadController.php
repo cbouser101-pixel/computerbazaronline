@@ -93,6 +93,10 @@ final class LeadController
         $page = max(1, (int) $req->query('page', '1'));
         $result = $this->c->leadRepo->searchDirectory($filters, $page, $perPage);
         $totalPages = max(1, (int) ceil($result['total'] / $perPage));
+        $phoneCallCounts = $this->c->callRepo->countByPhones(array_map(
+            static fn (array $r): string => (string) ($r['phone_e164'] ?? ''),
+            $result['rows']
+        ));
 
         return Response::html($this->c->view->render('contacts/index', [
             'pageTitle' => $deptLabel . ' Directory',
@@ -104,6 +108,7 @@ final class LeadController
             'page' => min($page, $totalPages),
             'totalPages' => $totalPages,
             'result' => $result,
+            'phoneCallCounts' => $phoneCallCounts,
             'sources' => SourceCatalog::CANONICAL_SOURCES,
             'user' => $user,
             'departments' => $depts,

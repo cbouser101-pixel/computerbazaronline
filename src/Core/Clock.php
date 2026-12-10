@@ -97,4 +97,80 @@ final class Clock
             return $utcDateTime;
         }
     }
+
+    /**
+     * Format a 24-hour HH:MM (or HH:MM:SS) string as 12-hour "hh:mm AM/PM".
+     */
+    public static function formatHm12h(?string $hm): string
+    {
+        $parts = self::splitHm12h($hm);
+        if ($parts === null) {
+            return $hm !== null && trim($hm) !== '' ? trim($hm) : '-';
+        }
+        return $parts['hour'] . ':' . $parts['minute'] . ' ' . $parts['ampm'];
+    }
+
+    /**
+     * Split a 24-hour HH:MM (or HH:MM:SS) string into 12-hour parts.
+     *
+     * @return array{hour: string, minute: string, ampm: string}|null
+     */
+    public static function splitHm12h(?string $hm): ?array
+    {
+        $raw = trim((string) $hm);
+        if (!preg_match('/^([01]?[0-9]|2[0-3]):([0-5][0-9])(?::[0-5][0-9])?$/', $raw, $m)) {
+            return null;
+        }
+        $h24 = (int) $m[1];
+        $min = $m[2];
+        $ampm = $h24 >= 12 ? 'PM' : 'AM';
+        $h12 = $h24 % 12;
+        if ($h12 === 0) {
+            $h12 = 12;
+        }
+        return [
+            'hour' => str_pad((string) $h12, 2, '0', STR_PAD_LEFT),
+            'minute' => $min,
+            'ampm' => $ampm,
+        ];
+    }
+
+    /**
+     * Convert 12-hour components (hour 1-12, minute 0-59, AM/PM) into 24-hour "HH:MM".
+     */
+    public static function to24hHm(string $hour12, string $minute, string $ampm): ?string
+    {
+        $hRaw = trim($hour12);
+        $mRaw = trim($minute);
+        $ap = strtoupper(trim($ampm));
+        if (!ctype_digit($hRaw) || !ctype_digit($mRaw) || !in_array($ap, ['AM', 'PM'], true)) {
+            return null;
+        }
+        $h = (int) $hRaw;
+        $m = (int) $mRaw;
+        if ($h < 1 || $h > 12 || $m < 0 || $m > 59) {
+            return null;
+        }
+        if ($ap === 'AM') {
+            $h24 = $h === 12 ? 0 : $h;
+        } else {
+            $h24 = $h === 12 ? 12 : ($h + 12);
+        }
+        return sprintf('%02d:%02d', $h24, $m);
+    }
+
+    /**
+     * Parse either 24-hour "HH:MM" or 12-hour "hh:mm AM/PM" into 24-hour "HH:MM".
+     */
+    public static function parseTimeInputTo24h(string $raw): ?string
+    {
+        $trimmed = trim($raw);
+        if (preg_match('/^([01][0-9]|2[0-3]):([0-5][0-9])$/', $trimmed)) {
+            return $trimmed;
+        }
+        if (preg_match('/^(0?[1-9]|1[0-2]):([0-5][0-9])\s*(AM|PM)$/i', $trimmed, $m)) {
+            return self::to24hHm($m[1], $m[2], $m[3]);
+        }
+        return null;
+    }
 }

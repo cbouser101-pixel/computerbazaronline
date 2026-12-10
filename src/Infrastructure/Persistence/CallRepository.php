@@ -633,6 +633,62 @@ final class CallRepository
     }
 
     /**
+     * Normalize a phone number to a lookup key (last 10 digits when >= 10 digits, else all digits).
+     */
+    public static function phoneLookupKey(string $phone): string
+    {
+        $digits = preg_replace('/\D+/', '', $phone) ?? '';
+        if ($digits === '') {
+            return '';
+        }
+        return strlen($digits) >= 10 ? substr($digits, -10) : $digits;
+    }
+
+    /**
+     * Count total non-deleted calls per normalized phone number.
+     *
+     * @param list<string> $phones
+     * @return array<string, int> Map of phoneLookupKey => total call count
+     */
+    public function countByPhones(array $phones): array
+    {
+        $keys = [];
+        foreach ($phones as $phone) {
+            $k = self::phoneLookupKey((string) $phone);
+            if ($k !== '') {
+                $keys[$k] = true;
+            }
+        }
+        if ($keys === []) {
+            return [];
+        }
+
+        $contactExpr = "CASE WHEN LOWER(direction) = 'inbound' THEN COALESCE(NULLIF(from_number, ''), to_number) ELSE COALESCE(NULLIF(to_number, ''), from_number) END";
+        $digitsExpr = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE($contactExpr, ' ', ''), '-', ''), '+', ''), '(', ''), ')', '')";
+        $keyExpr = "CASE WHEN LENGTH($digitsExpr) >= 10 THEN SUBSTR($digitsExpr, -10) ELSE $digitsExpr END";
+
+        $counts = [];
+        foreach (array_chunk(array_keys($keys), 250) as $chunk) {
+            $placeholders = implode(',', array_fill(0, count($chunk), '?'));
+            $stmt = $this->pdo->prepare(
+                "SELECT $keyExpr AS phone_key, COUNT(*) AS cnt
+                 FROM `calls`
+                 WHERE `deleted_at` IS NULL
+                   AND $keyExpr IN ($placeholders)
+                 GROUP BY phone_key"
+            );
+            $stmt->execute($chunk);
+            foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
+                $pk = (string) ($row['phone_key'] ?? '');
+                if ($pk !== '') {
+                    $counts[$pk] = (int) ($row['cnt'] ?? 0);
+                }
+            }
+        }
+        return $counts;
+    }
+
+    /**
      * @return list<string>
      */
     public function activeProviderCallIds(int $limit = 100): array

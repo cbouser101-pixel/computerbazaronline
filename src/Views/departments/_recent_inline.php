@@ -5,10 +5,12 @@ use LeadOps\Core\Clock;
 use LeadOps\Domain\Call\CallClassifier;
 use LeadOps\Domain\Department\StageCatalog;
 use LeadOps\Domain\Lead\PhoneNormalizer;
+use LeadOps\Infrastructure\Persistence\CallRepository;
 use LeadOps\Security\Sanitizer;
 
 /** @var list<array<string, mixed>> $recentCalls */
 $recentCalls = $recentCalls ?? [];
+$phoneCallCounts = $phoneCallCounts ?? [];
 $callPage = max(1, (int) ($callPage ?? 1));
 $callPageCount = max(1, (int) ($callPageCount ?? 1));
 $callPageSize = max(1, (int) ($callPageSize ?? 50));
@@ -135,9 +137,18 @@ $callPageUrl = static function (int $page) use ($currentParams): string {
                     <strong class="call-log-value"><?= Sanitizer::e($agentShown) ?></strong>
                 </div>
                 <div class="call-log-cell">
+                    <?php
+                    $phoneLookupKey = CallRepository::phoneLookupKey($phoneShown);
+                    $phoneCallCount = $phoneLookupKey !== '' ? (int) ($phoneCallCounts[$phoneLookupKey] ?? 1) : 0;
+                    ?>
                     <span class="call-log-label"><?= ($rc['direction'] ?? '') === 'inbound' ? 'Caller' : 'Called to' ?></span>
                     <strong class="call-log-value"><?= Sanitizer::e($leadName) ?></strong>
-                    <span class="call-log-subvalue mono"><?= Sanitizer::e($phoneShown ?: 'Unknown number') ?></span>
+                    <div class="phone-line-with-count">
+                        <span class="call-log-subvalue mono"><?= Sanitizer::e($phoneShown ?: 'Unknown number') ?></span>
+                        <?php if ($phoneShown !== ''): ?>
+                            <span class="badge <?= $phoneCallCount > 1 ? 'badge-info' : 'badge-neutral' ?> call-count-badge" title="Total calls to this number"><?= $phoneCallCount ?> <?= $phoneCallCount === 1 ? 'call' : 'calls' ?></span>
+                        <?php endif; ?>
+                    </div>
                     <?php if ($phoneMismatch): ?><span class="call-log-subvalue">Linked contact number differs; redial unavailable</span><?php endif; ?>
                 </div>
                 <div class="call-log-cell call-log-status">

@@ -139,6 +139,13 @@ final class DepartmentController
                 $this->c->leadRepo->sourcesForDepartment($deptId)
             )));
             sort($ivSources);
+            $ivPhones = array_map(static fn (array $r): string => (string) ($r['phone'] ?? ''), $interviews);
+            foreach ($recentCalls as $rc) {
+                $ivPhones[] = (string) (strtolower((string) ($rc['direction'] ?? 'outbound')) === 'inbound'
+                    ? ($rc['from_number'] ?: $rc['to_number'])
+                    : ($rc['to_number'] ?: $rc['from_number']));
+            }
+            $phoneCallCounts = $this->c->callRepo->countByPhones($ivPhones);
             return Response::html($this->c->view->render('departments/hr_interview', [
                 'pageTitle' => 'HR Interview Pipeline',
                 'activeNav' => 'dept:' . $dept['slug'],
@@ -160,6 +167,7 @@ final class DepartmentController
                 'activityVersion' => $this->c->interviewRepo->activityVersion(),
                 'interviews' => $interviews,
                 'recentCalls' => $recentCalls,
+                'phoneCallCounts' => $phoneCallCounts,
                 'stages' => StageCatalog::INTERVIEW_STAGES,
                 'sources' => $ivSources,
                 'campaigns' => $campaigns,
@@ -318,6 +326,14 @@ final class DepartmentController
             sort($deptSources);
         }
 
+        $deptPhones = array_map(static fn (array $r): string => (string) ($r['phone_e164'] ?? ''), $dir['rows']);
+        foreach ($recentCalls as $rc) {
+            $deptPhones[] = (string) (strtolower((string) ($rc['direction'] ?? 'outbound')) === 'inbound'
+                ? ($rc['from_number'] ?: $rc['to_number'])
+                : ($rc['to_number'] ?: $rc['from_number']));
+        }
+        $phoneCallCounts = $this->c->callRepo->countByPhones($deptPhones);
+
         return Response::html($this->c->view->render('departments/show', [
             'pageTitle' => $deptName . ' Lead Analyzer',
             'activeNav' => 'dept:' . $dept['slug'],
@@ -337,6 +353,7 @@ final class DepartmentController
             'stageCounts' => $stageCounts,
             'leads' => $dir['rows'],
             'callHistory' => $callHistory,
+            'phoneCallCounts' => $phoneCallCounts,
             'totalMatching' => (int) $dir['total'],
             'callableCount' => $callableCount,
             'interviewMap' => $interviewMap,
@@ -579,7 +596,9 @@ final class DepartmentController
         } elseif ($dispatchError) {
             $_SESSION['flash_err'] = 'Call dispatch could not start. Check the server log and background worker.';
         } elseif (!$windowOpen) {
-            $_SESSION['flash_msg'] = "Queued {$totalLeads} contact(s). {$deptName} calling hours are {$startHm}-{$endHm} IST; no call will be sent outside this window. Keep the background worker running for the next window.";
+            $startLabel = Clock::formatHm12h($startHm);
+            $endLabel = Clock::formatHm12h($endHm);
+            $_SESSION['flash_msg'] = "Queued {$totalLeads} contact(s). {$deptName} calling hours are {$startLabel}–{$endLabel} IST; no call will be sent outside this window. Keep the background worker running for the next window.";
         } elseif (($dispatch['failed'] ?? 0) > 0) {
             $_SESSION['flash_err'] = "Call dispatch failed for {$dispatch['failed']} contact(s). " . ($dispatch['last_error'] ?? 'Check the campaign and Vozon settings.');
         } elseif (($dispatch['last_error'] ?? '') !== '') {
@@ -795,6 +814,12 @@ final class DepartmentController
         $names = $req->post('name', []);
         $starts = $req->post('calling_start', []);
         $ends = $req->post('calling_end', []);
+        $startHours = $req->post('calling_start_hour', []);
+        $startMinutes = $req->post('calling_start_minute', []);
+        $startAmpms = $req->post('calling_start_ampm', []);
+        $endHours = $req->post('calling_end_hour', []);
+        $endMinutes = $req->post('calling_end_minute', []);
+        $endAmpms = $req->post('calling_end_ampm', []);
         $agents = $req->post('agent_id', []);
         $autoCalls = $req->post('auto_call_enabled', []);
 
@@ -805,11 +830,21 @@ final class DepartmentController
                 if ($dept === null) {
                     continue;
                 }
-                $start = trim((string) ($starts[$idx] ?? '09:00'));
-                $end = trim((string) ($ends[$idx] ?? '18:00'));
+                $start = null;
+                if (is_array($startHours) && isset($startHours[$idx], $startMinutes[$idx], $startAmpms[$idx])) {
+                    $start = Clock::to24hHm((string) $startHours[$idx], (string) $startMinutes[$idx], (string) $startAmpms[$idx]);
+                } elseif (is_array($starts) && isset($starts[$idx])) {
+                    $start = Clock::parseTimeInputTo24h((string) $starts[$idx]);
+                }
+                $end = null;
+                if (is_array($endHours) && isset($endHours[$idx], $endMinutes[$idx], $endAmpms[$idx])) {
+                    $end = Clock::to24hHm((string) $endHours[$idx], (string) $endMinutes[$idx], (string) $endAmpms[$idx]);
+                } elseif (is_array($ends) && isset($ends[$idx])) {
+                    $end = Clock::parseTimeInputTo24h((string) $ends[$idx]);
+                }
                 $agent = trim((string) ($agents[$idx] ?? ''));
                 $auto = !empty($autoCalls[$idx]);
-                if (!preg_match('/^([01][0-9]|2[0-3]):[0-5][0-9]$/', $start) || !preg_match('/^([01][0-9]|2[0-3]):[0-5][0-9]$/', $end)) {
+                if ($start === null || $end === null) {
                     continue;
                 }
                 $this->c->deptRepo->updateSettings((int) $dept['id'], $start, $end, $agent, $auto);

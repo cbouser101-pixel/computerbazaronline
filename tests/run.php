@@ -2377,5 +2377,143 @@ $t->run('OpenAI analyzes full conversation before HR Interview routing and proce
     $t->assertSame(1, $aiService->pendingCount());
 });
 
+$t->run('Department setup AM/PM timing, per-number call count digits, and all-department performance matrix work together', function () use ($root, $t): void {
+    // 1. 12-hour AM/PM clock helpers
+    $t->assertSame('12:00 AM', Clock::formatHm12h('00:00'));
+    $t->assertSame('09:05 AM', Clock::formatHm12h('09:05'));
+    $t->assertSame('12:00 PM', Clock::formatHm12h('12:00'));
+    $t->assertSame('06:30 PM', Clock::formatHm12h('18:30'));
+    $t->assertSame('09:15', Clock::to24hHm('09', '15', 'AM'));
+    $t->assertSame('19:45', Clock::to24hHm('07', '45', 'PM'));
+    $t->assertSame('00:00', Clock::to24hHm('12', '00', 'AM'));
+    $t->assertSame('12:00', Clock::to24hHm('12', '00', 'PM'));
+    $t->assertSame('20:05', Clock::parseTimeInputTo24h('08:05 PM'));
+
+    $vozon = new FakeVozonClient();
+    [$c] = makeTestContainer($root, $vozon);
+    $_SESSION = [];
+    $c->userRepo->create('setup_admin', 'setup@test.local', 'Setup Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('setup_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+    $csrf = CsrfGuard::token();
+
+    // 2. Department Calling & Agent Setup renders AM/PM selectors and saves 12h AM/PM timing cleanly
+    $settingsPage = $kernel->handle(new Request('GET', '/department-settings', [], [], [], []));
+    $t->assertSame(200, $settingsPage->status());
+    $t->assertTrue(str_contains($settingsPage->body(), 'calling_start_ampm[0]'), 'Settings view should render AM/PM selector for start time');
+    $t->assertTrue(str_contains($settingsPage->body(), 'calling_end_ampm[0]'), 'Settings view should render AM/PM selector for end time');
+
+    $allDepts = $c->deptRepo->allEnabledWithCounts();
+    $postSettings = [
+        '_csrf' => $csrf,
+        'name' => [],
+        'calling_start_hour' => [],
+        'calling_start_minute' => [],
+        'calling_start_ampm' => [],
+        'calling_end_hour' => [],
+        'calling_end_minute' => [],
+        'calling_end_ampm' => [],
+        'agent_id' => [],
+        'auto_call_enabled' => [],
+    ];
+    foreach ($allDepts as $i => $d) {
+        $postSettings['name'][$i] = (string) $d['name'];
+        $postSettings['calling_start_hour'][$i] = $i === 0 ? '09' : '10';
+        $postSettings['calling_start_minute'][$i] = $i === 0 ? '30' : '00';
+        $postSettings['calling_start_ampm'][$i] = 'AM';
+        $postSettings['calling_end_hour'][$i] = $i === 0 ? '07' : '06';
+        $postSettings['calling_end_minute'][$i] = $i === 0 ? '45' : '00';
+        $postSettings['calling_end_ampm'][$i] = 'PM';
+        $postSettings['agent_id'][$i] = (string) $d['vozon_agent_id'];
+        $postSettings['auto_call_enabled'][$i] = '1';
+    }
+    $saveRes = $kernel->handle(new Request('POST', '/department-settings', [], $postSettings, [], []));
+    $t->assertSame(302, $saveRes->status());
+    $hrAfterSave = $c->deptRepo->findByName((string) $allDepts[0]['name']);
+    $t->assertSame('09:30', $hrAfterSave['calling_start'], '09:30 AM must save as 09:30');
+    $t->assertSame('19:45', $hrAfterSave['calling_end'], '07:45 PM must save as 19:45');
+
+    // 3. Per-number call counts across multiple calls & departments
+    $hrCallingId = (int) $c->deptRepo->findByName('HR Calling')['id'];
+    $parcelId = (int) $c->deptRepo->findByName('Parcel')['id'];
+    $salesId = (int) $c->deptRepo->findByName('Sales')['id'];
+
+    $leadMulti = (int) $c->ingestionService->ingest([
+        'name' => 'Repeat Caller',
+        'phone' => '9810090001',
+        'source' => 'Job FB Data',
+        'department' => 'HR Calling',
+    ], false)['lead_id'];
+    $leadParcel = (int) $c->ingestionService->ingest([
+        'name' => 'Parcel Customer',
+        'phone' => '9810090002',
+        'source' => 'Other Data',
+        'department' => 'Parcel',
+    ], false)['lead_id'];
+    $c->ingestionService->ingest([
+        'name' => 'Sales Prospect',
+        'phone' => '9810090003',
+        'source' => 'Other Data',
+        'department' => 'Sales',
+    ], false);
+
+    foreach (['cnt_call_1', 'cnt_call_2', 'cnt_call_3'] as $idx => $cid) {
+        $c->callRepo->upsertByProviderCallId([
+            'provider_call_id' => $cid,
+            'lead_id' => $leadMulti,
+            'department_id' => $hrCallingId,
+            'agent_id' => 'agent_hr_live',
+            'from_number' => '+918071583001',
+            'to_number' => '+919810090001',
+            'direction' => 'outbound',
+            'status' => $idx === 2 ? 'completed' : 'no-answer',
+            'duration_sec' => $idx === 2 ? 45 : 0,
+            'started_at' => gmdate('Y-m-d H:i:s', time() - (300 - $idx * 60)),
+        ]);
+    }
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'parcel_call_1',
+        'lead_id' => $leadParcel,
+        'department_id' => $parcelId,
+        'agent_id' => 'agent_parcel',
+        'from_number' => '+918071583009',
+        'to_number' => '+919810090002',
+        'direction' => 'outbound',
+        'status' => 'completed',
+        'duration_sec' => 30,
+        'started_at' => gmdate('Y-m-d H:i:s'),
+    ]);
+
+    $counts = $c->callRepo->countByPhones(['+919810090001', '9810090002', '9810090003']);
+    $t->assertSame(3, $counts['9810090001'] ?? 0, 'Repeat number must report 3 calls');
+    $t->assertSame(1, $counts['9810090002'] ?? 0, 'Parcel number must report 1 call');
+    $t->assertSame(0, $counts['9810090003'] ?? 0, 'Uncalled number must report 0 calls');
+
+    $hrView = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
+    $t->assertSame(200, $hrView->status());
+    $t->assertTrue(str_contains($hrView->body(), '3 calls'), 'HR Calling card must show 3 calls count digit for repeated number');
+
+    $parcelView = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel'], [], [], []));
+    $t->assertSame(200, $parcelView->status());
+    $t->assertTrue(str_contains($parcelView->body(), '1 call'), 'Parcel contacts view must show 1 call count digit');
+
+    $callsView = $kernel->handle(new Request('GET', '/calls', [], [], [], []));
+    $t->assertSame(200, $callsView->status());
+    $t->assertTrue(str_contains($callsView->body(), '3 calls'), '/calls ledger must show 3 calls badge');
+
+    // 4. Performance Matrices & Analytics include ALL departments
+    $dashPage = $kernel->handle(new Request('GET', '/', [], [], [], []));
+    $t->assertSame(200, $dashPage->status());
+    $dashHtml = $dashPage->body();
+    $t->assertTrue(str_contains($dashHtml, 'All Departments Performance'), 'Performance Matrices must show All Departments Performance section');
+    foreach (['HR Calling', 'HR Interview', 'Parcel', 'Accounts', 'Sales', 'Field Payment', 'Feedback', 'Complaints'] as $deptName) {
+        $t->assertTrue(str_contains($dashHtml, $deptName), "Performance Matrices must list {$deptName}");
+    }
+
+    $perfReport = $c->analyticsService->performanceReport('all');
+    $perfNames = array_column($perfReport['departments'], 'name');
+    $t->assertTrue(in_array('Parcel', $perfNames, true) && in_array('Sales', $perfNames, true) && in_array('Accounts', $perfNames, true), 'performanceReport must include all enabled departments');
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

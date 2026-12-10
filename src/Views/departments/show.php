@@ -4,6 +4,7 @@ declare(strict_types=1);
 use LeadOps\Core\Clock;
 use LeadOps\Domain\Call\CallClassifier;
 use LeadOps\Domain\Lead\PhoneNormalizer;
+use LeadOps\Infrastructure\Persistence\CallRepository;
 use LeadOps\Security\CsrfGuard;
 use LeadOps\Security\RbacPolicy;
 use LeadOps\Security\Sanitizer;
@@ -30,6 +31,7 @@ $showCalendar = !empty($showCalendar);
 $vozonAgents = $vozonAgents ?? [];
 $recentCalls = $recentCalls ?? [];
 $callHistory = $callHistory ?? [];
+$phoneCallCounts = $phoneCallCounts ?? [];
 $showRecentCalls = !empty($showRecentCalls);
 
 $agentFilter = (string) ($agentFilter ?? '');
@@ -525,7 +527,14 @@ endif; ?>
                                 >
                             </td>
                             <td data-label="Lead / Phone">
-                                <strong class="mono"><?= $e((string) $lead['phone_e164']) ?></strong>
+                                <?php
+                                $leadPhoneKey = CallRepository::phoneLookupKey((string) $lead['phone_e164']);
+                                $leadPhoneCalls = $leadPhoneKey !== '' ? (int) ($phoneCallCounts[$leadPhoneKey] ?? count($leadCalls)) : count($leadCalls);
+                                ?>
+                                <div class="phone-line-with-count">
+                                    <strong class="mono"><?= $e((string) $lead['phone_e164']) ?></strong>
+                                    <span class="badge <?= $leadPhoneCalls > 0 ? 'badge-info' : 'badge-neutral' ?> call-count-badge" title="Total calls to this number"><?= $leadPhoneCalls ?> <?= $leadPhoneCalls === 1 ? 'call' : 'calls' ?></span>
+                                </div>
                                 <div class="text-muted">
                                     <?= $e((string) $lead['name']) ?>
                                     <?= !empty($lead['city']) ? ' · ' . $e((string) $lead['city']) : '' ?>
@@ -640,7 +649,7 @@ endif; ?>
     <div class="dialog-header">
         <div>
             <h1 id="deptCallBatchTitle" class="dialog-title">Start Bulk AI Calling</h1>
-            <div class="text-muted"><?= $e($deptName) ?> · Window <?= $e((string) $dept['calling_start']) ?>–<?= $e((string) $dept['calling_end']) ?> IST</div>
+            <div class="text-muted"><?= $e($deptName) ?> · Window <?= $e(Clock::formatHm12h((string) $dept['calling_start'])) ?>–<?= $e(Clock::formatHm12h((string) $dept['calling_end'])) ?> IST</div>
         </div>
         <button type="button" class="btn btn-secondary btn-sm" data-close-dialog>Close</button>
     </div>

@@ -9,7 +9,21 @@ $timeframe = (string) ($data['timeframe'] ?? 'all');
 $sourceRows = $data['source_sheet'] ?? [];
 $sourceTotals = $data['source_totals'] ?? [];
 $iv = $data['interview_sheet'] ?? [];
+$deptOverview = $data['department_overview'] ?? [];
+$deptTotals = $data['department_totals'] ?? [];
 $todayIst = Clock::istTodayDate();
+
+$deptUrl = static function (string $deptName, string $stage = '', string $preset = '') use ($timeframe): string {
+    $params = ['name' => $deptName];
+    if ($stage !== '') {
+        $params['stage'] = $stage;
+    }
+    $effPreset = $preset !== '' ? $preset : ($timeframe !== 'all' ? $timeframe : '');
+    if ($effPreset !== '') {
+        $params['date_preset'] = $effPreset;
+    }
+    return '/department?' . http_build_query($params);
+};
 
 $hrCallUrl = static function (string $source, string $stage = '', string $preset = '') use ($timeframe): string {
     $params = ['name' => 'HR Calling'];
@@ -156,5 +170,105 @@ $hrIvUrl = static function (array $extra = []): string {
                 </tr>
             </tbody>
         </table>
+    </div>
+</section>
+
+<section class="pm-section-block" aria-label="All Departments Performance Matrix">
+    <div class="pm-section-head">
+        <div>
+            <h2>All Departments Performance</h2>
+            <p class="la-subtitle">Department-wise data, calls, and outcome counts across all active teams (IST).</p>
+        </div>
+    </div>
+    <div class="pm-sheet-card">
+        <div class="pm-sheet-scroll" tabindex="0" role="region" aria-label="All departments performance sheet">
+            <table class="pm-sheet-table pm-sheet-table-wide">
+                <thead>
+                    <tr>
+                        <th class="pm-corner-col" scope="col">Department</th>
+                        <th class="pm-th pm-h-blue" scope="col">TOTAL DATA</th>
+                        <th class="pm-th pm-h-rose" scope="col">ADDED TODAY</th>
+                        <th class="pm-th pm-h-amber" scope="col">PENDING CALL</th>
+                        <th class="pm-th pm-h-green" scope="col">TOTAL CALL</th>
+                        <th class="pm-th pm-h-cyan" scope="col">CALL RECEIVED</th>
+                        <th class="pm-th pm-h-yellow" scope="col">NOT RECEIVED</th>
+                        <th class="pm-th pm-h-red" scope="col">CALL FAILED</th>
+                        <th class="pm-th pm-h-lime" scope="col">INTERESTED</th>
+                        <th class="pm-th pm-h-indigo" scope="col">NOT INTERESTED</th>
+                        <th class="pm-th pm-h-magenta" scope="col">WRONG NUMBER</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <?php foreach ($deptOverview as $dRow):
+                        $dName = (string) ($dRow['name'] ?? '');
+                        $dData = $timeframe === 'today' ? (int) ($dRow['added_today'] ?? 0) : (int) ($dRow['total_contacts'] ?? 0);
+                        $dCallsToday = (int) ($dRow['calls_today'] ?? 0);
+                        $dCallsAll = (int) ($dRow['calls_total'] ?? 0);
+                        $dRecv = (int) ($dRow['call_received'] ?? 0);
+                        $dNotRecv = ($timeframe === 'all' || $timeframe === 'today')
+                            ? (int) ($dRow['today_not_received'] ?? 0)
+                            : (int) ($dRow['not_received'] ?? 0);
+                        ?>
+                        <tr class="pm-data-row">
+                            <th class="pm-row-label" scope="row">
+                                <a href="<?= $e($deptUrl($dName)) ?>"><?= $e($dName) ?></a>
+                            </th>
+                            <td class="pm-num-cell" title="Today added: <?= (int) ($dRow['added_today'] ?? 0) ?> · Contacts in period: <?= (int) ($dRow['total_contacts'] ?? 0) ?>">
+                                <a href="<?= $e($deptUrl($dName)) ?>"><?= $dData ?></a>
+                            </td>
+                            <td class="pm-num-cell">
+                                <a href="<?= $e($deptUrl($dName, '', 'today')) ?>"><?= (int) ($dRow['added_today'] ?? 0) ?></a>
+                            </td>
+                            <td class="pm-num-cell">
+                                <a href="<?= $e($deptUrl($dName, 'Pending Call')) ?>"><?= (int) ($dRow['pending_calls'] ?? 0) ?></a>
+                            </td>
+                            <td class="pm-num-cell" title="Today calls: <?= $dCallsToday ?> / Period calls: <?= $dCallsAll ?>">
+                                <a href="<?= $e($deptUrl($dName, '', 'today')) ?>"><?= $dCallsToday ?>/<?= $dCallsAll ?></a>
+                            </td>
+                            <td class="pm-num-cell" title="Calls: <?= $dCallsAll ?> / Received: <?= $dRecv ?>">
+                                <a href="<?= $e($deptUrl($dName, 'Call Received')) ?>"><?= $dCallsAll ?>/<?= $dRecv ?></a>
+                            </td>
+                            <td class="pm-num-cell">
+                                <a href="<?= $e($deptUrl($dName, 'Not Received', ($timeframe === 'all' || $timeframe === 'today') ? 'today' : $timeframe)) ?>"><?= $dNotRecv ?></a>
+                            </td>
+                            <td class="pm-num-cell">
+                                <a href="<?= $e($deptUrl($dName, 'Call Failed')) ?>"><?= (int) ($dRow['call_failed'] ?? 0) ?></a>
+                            </td>
+                            <td class="pm-num-cell">
+                                <a href="<?= $e($deptUrl($dName, 'Interview Interested')) ?>"><?= (int) ($dRow['interested'] ?? 0) ?></a>
+                            </td>
+                            <td class="pm-num-cell">
+                                <a href="<?= $e($deptUrl($dName, 'Not Interested')) ?>"><?= (int) ($dRow['not_interested'] ?? 0) ?></a>
+                            </td>
+                            <td class="pm-num-cell">
+                                <a href="<?= $e($deptUrl($dName, 'Wrong Number')) ?>"><?= (int) ($dRow['wrong_number'] ?? 0) ?></a>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+                    <?php
+                    $dtData = $timeframe === 'today' ? (int) ($deptTotals['added_today'] ?? 0) : (int) ($deptTotals['total_contacts'] ?? 0);
+                    $dtCallsToday = (int) ($deptTotals['calls_today'] ?? 0);
+                    $dtCallsAll = (int) ($deptTotals['calls_total'] ?? 0);
+                    $dtRecv = (int) ($deptTotals['call_received'] ?? 0);
+                    $dtNotRecv = ($timeframe === 'all' || $timeframe === 'today')
+                        ? (int) ($deptTotals['today_not_received'] ?? 0)
+                        : (int) ($deptTotals['not_received'] ?? 0);
+                    ?>
+                    <tr class="pm-total-row">
+                        <th class="pm-row-label" scope="row"><a href="/performance">TOTAL ALL DEPARTMENTS</a></th>
+                        <td class="pm-num-cell"><a href="/performance"><?= $dtData ?></a></td>
+                        <td class="pm-num-cell"><a href="/performance?timeframe=today"><?= (int) ($deptTotals['added_today'] ?? 0) ?></a></td>
+                        <td class="pm-num-cell"><a href="/performance"><?= (int) ($deptTotals['pending_calls'] ?? 0) ?></a></td>
+                        <td class="pm-num-cell"><a href="/performance?timeframe=today"><?= $dtCallsToday ?>/<?= $dtCallsAll ?></a></td>
+                        <td class="pm-num-cell"><a href="/performance"><?= $dtCallsAll ?>/<?= $dtRecv ?></a></td>
+                        <td class="pm-num-cell"><a href="/performance?timeframe=<?= ($timeframe === 'all' || $timeframe === 'today') ? 'today' : $e($timeframe) ?>"><?= $dtNotRecv ?></a></td>
+                        <td class="pm-num-cell"><a href="/performance"><?= (int) ($deptTotals['call_failed'] ?? 0) ?></a></td>
+                        <td class="pm-num-cell"><a href="/performance"><?= (int) ($deptTotals['interested'] ?? 0) ?></a></td>
+                        <td class="pm-num-cell"><a href="/performance"><?= (int) ($deptTotals['not_interested'] ?? 0) ?></a></td>
+                        <td class="pm-num-cell"><a href="/performance"><?= (int) ($deptTotals['wrong_number'] ?? 0) ?></a></td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
     </div>
 </section>

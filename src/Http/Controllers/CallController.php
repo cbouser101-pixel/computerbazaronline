@@ -86,6 +86,13 @@ final class CallController
         $perPage = 15;
         $data = $this->c->callRepo->listFiltered($filters, $page, $perPage);
         $totalPages = max(1, (int) ceil($data['total'] / $perPage));
+        $callPhones = array_map(
+            static fn (array $r): string => (string) (strtolower((string) ($r['direction'] ?? 'outbound')) === 'inbound'
+                ? ($r['from_number'] ?: $r['to_number'])
+                : ($r['to_number'] ?: $r['from_number'])),
+            $data['rows']
+        );
+        $phoneCallCounts = $this->c->callRepo->countByPhones($callPhones);
 
         if ($req->query('ajax') === '1') {
             $safeCalls = array_map(static function (array $row): array {
@@ -137,6 +144,7 @@ final class CallController
             'groupKey' => $groupKey,
             'filters' => $filters,
             'data' => $data,
+            'phoneCallCounts' => $phoneCallCounts,
             'liveSig' => $liveSig,
             'syncStatus' => $syncStatus,
             'page' => min($page, $totalPages),

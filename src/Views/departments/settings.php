@@ -1,16 +1,19 @@
 <?php
 declare(strict_types=1);
 
+use LeadOps\Core\Clock;
 use LeadOps\Security\CsrfGuard;
 use LeadOps\Security\Sanitizer;
 
 $e = static fn (?string $v): string => Sanitizer::e($v);
 $csrf = CsrfGuard::token();
+$hours12 = ['12', '01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11'];
+$minutes60 = array_map(static fn (int $m): string => str_pad((string) $m, 2, '0', STR_PAD_LEFT), range(0, 59));
 ?>
 <div class="page-header">
     <div>
         <h1>Department Calling &amp; Agent Setup</h1>
-        <p>Assign Vozon AI agents per department, define IST calling hours, and toggle automatic dialing for new contacts.</p>
+        <p>Assign Vozon AI agents per department, define IST calling hours (AM / PM), and toggle automatic dialing for new contacts.</p>
     </div>
 </div>
 
@@ -31,21 +34,57 @@ $csrf = CsrfGuard::token();
                 </tr>
             </thead>
             <tbody>
-                <?php foreach ($departments as $i => $d): ?>
+                <?php foreach ($departments as $i => $d):
+                    $startParts = Clock::splitHm12h((string) $d['calling_start']) ?? ['hour' => '09', 'minute' => '00', 'ampm' => 'AM'];
+                    $endParts = Clock::splitHm12h((string) $d['calling_end']) ?? ['hour' => '06', 'minute' => '00', 'ampm' => 'PM'];
+                    $deptLabel = (string) $d['name'];
+                    ?>
                     <tr>
                         <td data-label="Department">
-                            <strong><?= $e((string) $d['name']) ?></strong>
-                            <input type="hidden" name="name[<?= $i ?>]" value="<?= $e((string) $d['name']) ?>">
+                            <strong><?= $e($deptLabel) ?></strong>
+                            <input type="hidden" name="name[<?= $i ?>]" value="<?= $e($deptLabel) ?>">
                         </td>
                         <td data-label="Contacts"><?= (int) $d['contact_count'] ?></td>
                         <td data-label="Start">
-                            <input type="time" class="form-control" name="calling_start[<?= $i ?>]" value="<?= $e((string) $d['calling_start']) ?>" required aria-label="<?= $e((string) $d['name']) ?> start time">
+                            <div class="time-12h-group" role="group" aria-label="<?= $e($deptLabel) ?> start time">
+                                <select class="form-control time-12h-select" name="calling_start_hour[<?= $i ?>]" required aria-label="<?= $e($deptLabel) ?> start hour">
+                                    <?php foreach ($hours12 as $h): ?>
+                                        <option value="<?= $h ?>" <?= $startParts['hour'] === $h ? 'selected' : '' ?>><?= $h ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                                <span class="time-12h-sep" aria-hidden="true">:</span>
+                                <select class="form-control time-12h-select" name="calling_start_minute[<?= $i ?>]" required aria-label="<?= $e($deptLabel) ?> start minute">
+                                    <?php foreach ($minutes60 as $m): ?>
+                                        <option value="<?= $m ?>" <?= $startParts['minute'] === $m ? 'selected' : '' ?>><?= $m ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                                <select class="form-control time-12h-ampm" name="calling_start_ampm[<?= $i ?>]" required aria-label="<?= $e($deptLabel) ?> start AM or PM">
+                                    <option value="AM" <?= $startParts['ampm'] === 'AM' ? 'selected' : '' ?>>AM</option>
+                                    <option value="PM" <?= $startParts['ampm'] === 'PM' ? 'selected' : '' ?>>PM</option>
+                                </select>
+                            </div>
                         </td>
                         <td data-label="End">
-                            <input type="time" class="form-control" name="calling_end[<?= $i ?>]" value="<?= $e((string) $d['calling_end']) ?>" required aria-label="<?= $e((string) $d['name']) ?> end time">
+                            <div class="time-12h-group" role="group" aria-label="<?= $e($deptLabel) ?> end time">
+                                <select class="form-control time-12h-select" name="calling_end_hour[<?= $i ?>]" required aria-label="<?= $e($deptLabel) ?> end hour">
+                                    <?php foreach ($hours12 as $h): ?>
+                                        <option value="<?= $h ?>" <?= $endParts['hour'] === $h ? 'selected' : '' ?>><?= $h ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                                <span class="time-12h-sep" aria-hidden="true">:</span>
+                                <select class="form-control time-12h-select" name="calling_end_minute[<?= $i ?>]" required aria-label="<?= $e($deptLabel) ?> end minute">
+                                    <?php foreach ($minutes60 as $m): ?>
+                                        <option value="<?= $m ?>" <?= $endParts['minute'] === $m ? 'selected' : '' ?>><?= $m ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                                <select class="form-control time-12h-ampm" name="calling_end_ampm[<?= $i ?>]" required aria-label="<?= $e($deptLabel) ?> end AM or PM">
+                                    <option value="AM" <?= $endParts['ampm'] === 'AM' ? 'selected' : '' ?>>AM</option>
+                                    <option value="PM" <?= $endParts['ampm'] === 'PM' ? 'selected' : '' ?>>PM</option>
+                                </select>
+                            </div>
                         </td>
                         <td data-label="Vozon Agent">
-                            <select class="form-control department-agent-select" name="agent_id[<?= $i ?>]" data-selected="<?= $e((string) $d['vozon_agent_id']) ?>" aria-label="<?= $e((string) $d['name']) ?> agent">
+                            <select class="form-control department-agent-select" name="agent_id[<?= $i ?>]" data-selected="<?= $e((string) $d['vozon_agent_id']) ?>" aria-label="<?= $e($deptLabel) ?> agent">
                                 <option value="">Loading agents...</option>
                             </select>
                         </td>
@@ -57,7 +96,7 @@ $csrf = CsrfGuard::token();
                             </label>
                         </td>
                         <td data-label="Workspace">
-                            <a class="btn btn-secondary btn-sm" href="/department?name=<?= rawurlencode((string) $d['name']) ?>">Open</a>
+                            <a class="btn btn-secondary btn-sm" href="/department?name=<?= rawurlencode($deptLabel) ?>">Open</a>
                         </td>
                     </tr>
                 <?php endforeach; ?>

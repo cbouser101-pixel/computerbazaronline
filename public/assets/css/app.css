@@ -1237,3 +1237,62 @@ dialog.app-dialog.campaign-drawer[open] { animation: campaign-drawer-in 180ms ea
 .mb-8 { margin-bottom: 8px; }
 .mt-8 { margin-top: 8px; }
 .text-danger { color: var(--danger); font-size: 0.8rem; }
+
+/* 12-hour AM/PM Time Picker Group */
+.time-12h-group {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-wrap: nowrap;
+}
+.time-12h-select {
+    width: auto;
+    min-width: 62px;
+    padding: 6px 8px;
+}
+.time-12h-ampm {
+    width: auto;
+    min-width: 66px;
+    padding: 6px 8px;
+    font-weight: 600;
+}
+.time-12h-sep {
+    font-weight: 700;
+    color: var(--text-muted);
+}
+
+/* Per-phone call count badge */
+.phone-line-with-count {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.call-count-badge {
+    font-size: 0.72rem;
+    padding: 2px 7px;
+    line-height: 1.3;
+    font-variant-numeric: tabular-nums;
+}
+
+/* All Departments Matrix Section spacing */
+.pm-section-block {
+    margin-top: 22px;
+}
+.pm-section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+}
+.pm-section-head h2 {
+    margin: 0;
+    font-size: 1.15rem;
+    font-weight: 700;
+    color: var(--text-heading);
+}
+.pm-h-amber { background: #f6b26b; color: #0f172a; }
+.pm-h-teal { background: #76a5af; color: #0f172a; }
+.pm-sheet-table-wide { min-width: 1180px; }

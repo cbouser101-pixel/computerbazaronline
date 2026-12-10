@@ -4,6 +4,7 @@ declare(strict_types=1);
 use LeadOps\Core\Clock;
 use LeadOps\Domain\Call\CallClassifier;
 use LeadOps\Http\Controllers\CallController;
+use LeadOps\Infrastructure\Persistence\CallRepository;
 use LeadOps\Security\CsrfGuard;
 use LeadOps\Security\RbacPolicy;
 use LeadOps\Security\Sanitizer;
@@ -13,6 +14,7 @@ $csrf = CsrfGuard::token();
 $summary = $data['summary'];
 $rows = $data['rows'];
 $agents = $data['agents'];
+$phoneCallCounts = $phoneCallCounts ?? [];
 $total = (int) $data['total'];
 $canDelete = RbacPolicy::can($user, 'calls.delete');
 $canSync = RbacPolicy::can($user, 'leads.call');
@@ -138,8 +140,20 @@ $deptName = $selectedDept ? (string) $selectedDept['name'] : '';
                                 <div class="text-muted"><?= $e((string) ($c['department_name'] ?: 'Unassigned')) ?> · <?= ucfirst($e((string) $c['direction'])) ?></div>
                             </td>
                             <td data-label="From / To" class="mono">
+                                <?php
+                                $callContactNum = strtolower((string) ($c['direction'] ?? 'outbound')) === 'inbound'
+                                    ? (string) ($c['from_number'] ?: $c['to_number'])
+                                    : (string) ($c['to_number'] ?: $c['from_number']);
+                                $callPhoneKey = CallRepository::phoneLookupKey($callContactNum);
+                                $callPhoneCount = $callPhoneKey !== '' ? (int) ($phoneCallCounts[$callPhoneKey] ?? 1) : 0;
+                                ?>
                                 <div><span class="text-muted">From:</span> <?= $e((string) $c['from_number']) ?></div>
-                                <div><span class="text-muted">To:</span> <?= $e((string) $c['to_number']) ?></div>
+                                <div class="phone-line-with-count">
+                                    <span><span class="text-muted">To:</span> <?= $e((string) $c['to_number']) ?></span>
+                                    <?php if ($callContactNum !== ''): ?>
+                                        <span class="badge <?= $callPhoneCount > 1 ? 'badge-info' : 'badge-neutral' ?> call-count-badge" title="Total calls to this number"><?= $callPhoneCount ?> <?= $callPhoneCount === 1 ? 'call' : 'calls' ?></span>
+                                    <?php endif; ?>
+                                </div>
                             </td>
                             <td data-label="Status"><span class="badge badge-info"><?= $e((string) $c['status']) ?></span></td>
                             <td data-label="Duration" class="mono"><?= $e(CallController::formatMmss((int) $c['duration_sec'])) ?></td>
