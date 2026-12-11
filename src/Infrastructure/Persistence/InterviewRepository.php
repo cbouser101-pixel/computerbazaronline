@@ -142,11 +142,18 @@ final class InterviewRepository
         }
 
         $deptStage = StageCatalog::mapInterviewBoardToHrInterviewStage($stage);
-        $syncLead = $this->pdo->prepare(
-            "UPDATE `leads` SET `department_stage` = ?, `updated_at` = ?
-             WHERE `id` = ? AND `department_id` = (SELECT `id` FROM `departments` WHERE `name` = 'HR Interview' LIMIT 1)"
-        );
-        $syncLead->execute([$deptStage, Clock::utcNow(), (int) $leadId]);
+        $hrIvId = (int) ($this->pdo->query("SELECT `id` FROM `departments` WHERE `name` = 'HR Interview' LIMIT 1")->fetchColumn() ?: 0);
+        if ($stage === 'Completed' && $hrIvId > 0) {
+            $syncLead = $this->pdo->prepare(
+                'UPDATE `leads` SET `department_id` = ?, `department_stage` = ?, `updated_at` = ? WHERE `id` = ? AND `deleted_at` IS NULL'
+            );
+            $syncLead->execute([$hrIvId, $deptStage, Clock::utcNow(), (int) $leadId]);
+        } elseif ($hrIvId > 0) {
+            $syncLead = $this->pdo->prepare(
+                'UPDATE `leads` SET `department_stage` = ?, `updated_at` = ? WHERE `id` = ? AND `department_id` = ?'
+            );
+            $syncLead->execute([$deptStage, Clock::utcNow(), (int) $leadId, $hrIvId]);
+        }
 
         return true;
     }
@@ -169,6 +176,7 @@ final class InterviewRepository
                 'Today Final Confirmed' => $base['confirmed'],
                 'Cancelled' => $base['cancelled'],
                 'Completed' => $base['completed'],
+                'Today Interview Done' => $base['today_completed'],
                 'No Show' => $base['no_show'],
                 'Old Pending' => $base['old_pending'],
                 'Next Followup' => $base['next_followup'],
@@ -198,13 +206,16 @@ final class InterviewRepository
                     SUM(CASE WHEN i.stage = 'Today Final Confirmed' AND i.scheduled_date = ? THEN 1 ELSE 0 END) AS today_confirmed,
                     SUM(CASE WHEN i.stage = 'Cancelled' THEN 1 ELSE 0 END) AS cancelled,
                     SUM(CASE WHEN i.stage = 'Completed' THEN 1 ELSE 0 END) AS completed,
+                    SUM(CASE WHEN i.stage = 'Completed' AND (i.scheduled_date = ? OR i.updated_at BETWEEN ? AND ?) THEN 1 ELSE 0 END) AS today_completed,
                     SUM(CASE WHEN i.stage = 'No Show' THEN 1 ELSE 0 END) AS no_show,
                     SUM(CASE WHEN i.stage = 'Old Pending' THEN 1 ELSE 0 END) AS old_pending,
                     SUM(CASE WHEN i.stage = 'Next Followup' THEN 1 ELSE 0 END) AS next_followup
              FROM `interviews` i
              INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL"
         );
-        $stmt->execute([$todayIst, $todayStartUtc, $todayIst, $todayIst, $todayIst]);
+        $todayIst = Clock::istTodayDate();
+        [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
+        $stmt->execute([$todayIst, $todayStartUtc, $todayIst, $todayIst, $todayIst, $todayIst, $todayStartUtc, $todayEndUtc]);
         $row = $stmt->fetch() ?: [];
 
         return [
@@ -218,6 +229,7 @@ final class InterviewRepository
             'Today Final Confirmed' => (int) ($row['today_confirmed'] ?? 0),
             'Cancelled' => (int) ($row['cancelled'] ?? 0),
             'Completed' => (int) ($row['completed'] ?? 0),
+            'Today Interview Done' => (int) ($row['today_completed'] ?? 0),
             'No Show' => (int) ($row['no_show'] ?? 0),
             'Old Pending' => (int) ($row['old_pending'] ?? 0),
             'Next Followup' => (int) ($row['next_followup'] ?? 0),
@@ -229,7 +241,7 @@ final class InterviewRepository
      */
     public function filteredBoardCounts(string $stage = '', string $source = '', string $search = '', string $date = '', ?array $leadIds = null, string $interestDate = ''): array
     {
-        $empty = ['total' => 0, 'interested' => 0, 'today_interested' => 0, 'pending' => 0, 'scheduled' => 0, 'scheduled_all' => 0, 'confirmed' => 0, 'cancelled' => 0, 'completed' => 0, 'no_show' => 0, 'old_pending' => 0, 'next_followup' => 0, 'old_interested_followup' => 0, 'upcoming_interested' => 0, 'lead_ids' => []];
+        $empty = ['total' => 0, 'interested' => 0, 'today_interested' => 0, 'pending' => 0, 'scheduled' => 0, 'scheduled_all' => 0, 'confirmed' => 0, 'cancelled' => 0, 'completed' => 0, 'today_completed' => 0, 'no_show' => 0, 'old_pending' => 0, 'next_followup' => 0, 'old_interested_followup' => 0, 'upcoming_interested' => 0, 'lead_ids' => []];
         $where = ['l.deleted_at IS NULL'];
         $params = [];
         if ($leadIds !== null) {
@@ -249,6 +261,10 @@ final class InterviewRepository
                 $where[] = 'i.scheduled_date = ?';
                 $params[] = Clock::istTodayDate();
             }
+        } elseif ($stage === 'Today Interview Done') {
+            [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
+            $where[] = "i.stage = 'Completed' AND (i.scheduled_date = ? OR i.updated_at BETWEEN ? AND ?)";
+            array_push($params, Clock::istTodayDate(), $todayStartUtc, $todayEndUtc);
         } elseif ($stage !== '' && in_array($stage, StageCatalog::INTERVIEW_STAGES, true)) {
             $where[] = 'i.stage = ?';
             $params[] = $stage;
@@ -267,7 +283,7 @@ final class InterviewRepository
             $where[] = '(l.name LIKE ? OR l.phone_e164 LIKE ? OR l.city LIKE ? OR i.interview_notes LIKE ?)';
             array_push($params, $term, $term, $term, $term);
         }
-        $stmt = $this->pdo->prepare("SELECT i.lead_id, i.stage, i.scheduled_date, i.created_at AS interview_created_at, l.created_at, l.call_status,
+        $stmt = $this->pdo->prepare("SELECT i.lead_id, i.stage, i.scheduled_date, i.updated_at AS interview_updated_at, i.created_at AS interview_created_at, l.created_at, l.call_status,
             EXISTS (SELECT 1 FROM `calls` ec INNER JOIN `call_logs` el ON el.call_id = ec.id
                 WHERE ec.lead_id = i.lead_id AND ec.deleted_at IS NULL
                   AND el.id = (SELECT MAX(el2.id) FROM `call_logs` el2 WHERE el2.call_id = ec.id)
@@ -297,6 +313,10 @@ final class InterviewRepository
             $result['confirmed'] += $row['stage'] === 'Today Final Confirmed' && $row['scheduled_date'] === $activeDate ? 1 : 0;
             $result['cancelled'] += $row['stage'] === 'Cancelled' ? 1 : 0;
             $result['completed'] += $row['stage'] === 'Completed' ? 1 : 0;
+            $updatedAt = (string) ($row['interview_updated_at'] ?? '');
+            $isTodayDone = $row['stage'] === 'Completed'
+                && ($row['scheduled_date'] === $today || ($updatedAt >= $todayStartUtc && $updatedAt <= $todayEndUtc));
+            $result['today_completed'] += $isTodayDone ? 1 : 0;
             $result['no_show'] += $row['stage'] === 'No Show' ? 1 : 0;
             $result['old_pending'] += $row['stage'] === 'Old Pending' ? 1 : 0;
             $result['next_followup'] += $row['stage'] === 'Next Followup' ? 1 : 0;
@@ -387,6 +407,10 @@ final class InterviewRepository
                 $clauses[] = 'i.scheduled_date = ?';
                 $params[] = Clock::istTodayDate();
             }
+        } elseif ($stageFilter === 'Today Interview Done') {
+            [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
+            $clauses[] = "i.stage = 'Completed' AND (i.scheduled_date = ? OR i.updated_at BETWEEN ? AND ?)";
+            array_push($params, Clock::istTodayDate(), $todayStartUtc, $todayEndUtc);
         } elseif ($stageFilter !== '' && in_array($stageFilter, StageCatalog::INTERVIEW_STAGES, true)) {
             $clauses[] = 'i.stage = ?';
             $params[] = $stageFilter;

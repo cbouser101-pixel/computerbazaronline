@@ -475,6 +475,9 @@ final class CallRepository
             $clauses[] = '(c.provider_call_id LIKE ? OR c.from_number LIKE ? OR c.to_number LIKE ? OR c.agent_name LIKE ? OR l.name LIKE ? OR l.city LIKE ? OR c.transcription LIKE ?)';
             array_push($params, $term, $term, $term, $term, $term, $term, $term);
         }
+        if (!empty($filters['exclude_completed_interviews'])) {
+            $clauses[] = "(c.lead_id IS NULL OR c.lead_id = 0 OR NOT EXISTS (SELECT 1 FROM `interviews` icomp WHERE icomp.lead_id = c.lead_id AND icomp.stage = 'Completed'))";
+        }
         $datePreset = trim((string) ($filters['date_preset'] ?? ''));
         if ($datePreset === 'today') {
             [$s, $e] = Clock::istDayRangeUtc();

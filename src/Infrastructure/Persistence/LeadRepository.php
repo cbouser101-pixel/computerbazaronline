@@ -696,7 +696,8 @@ final class LeadRepository
             "SELECT COUNT(*) AS total_data,
                     SUM(CASE WHEN l.created_at BETWEEN ? AND ? THEN 1 ELSE 0 END) AS today_data
              FROM leads l INNER JOIN departments d ON d.id = l.department_id
-             WHERE d.name IN ('HR Calling', 'HR Interview') AND l.deleted_at IS NULL";
+             WHERE d.name IN ('HR Calling', 'HR Interview') AND l.deleted_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM `interviews` icomp WHERE icomp.lead_id = l.id AND icomp.stage = 'Completed')";
         $params = [$startUtc, $endUtc];
         if ($source !== '') {
             $sql .= ' AND l.source = ?';

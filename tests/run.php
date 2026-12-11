@@ -2513,6 +2513,43 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
     $perfReport = $c->analyticsService->performanceReport('all');
     $perfNames = array_column($perfReport['departments'], 'name');
     $t->assertTrue(in_array('Parcel', $perfNames, true) && in_array('Sales', $perfNames, true) && in_array('Accounts', $perfNames, true), 'performanceReport must include all enabled departments');
+
+    // 5. Marking an interested candidate as Interview Completed updates Today Interview Done, filters cleanly, and removes from HR Calling
+    $c->interviewRepo->ensureForLead($leadMulti, 'Pending Scheduling', 'Interested in interview.');
+    $ivMulti = $c->db->pdo()->query('SELECT * FROM `interviews` WHERE `lead_id` = ' . $leadMulti)->fetch(PDO::FETCH_ASSOC);
+    $t->assertTrue($ivMulti !== false, 'Interview record must exist for Repeat Caller');
+
+    $ivBeforePage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview'], [], [], []));
+    $t->assertTrue(str_contains($ivBeforePage->body(), '3 calls'), 'HR Interview card must show 3 calls count on candidate phone');
+    $t->assertTrue(str_contains($ivBeforePage->body(), 'TODAY INTERVIEW DONE'), 'HR Interview must show TODAY INTERVIEW DONE KPI');
+    $t->assertTrue(str_contains($ivBeforePage->body(), 'Interview Completed'), 'HR Interview must show Interview Completed filter');
+
+    $completeRes = $kernel->handle(new Request('POST', '/interviews/update', [], [
+        '_csrf' => $csrf,
+        'interview_id' => (string) $ivMulti['id'],
+        'stage' => 'Completed',
+        'scheduled_date' => Clock::istTodayDate(),
+        'scheduled_time' => '11:30',
+        'interview_notes' => 'Interview done today.',
+    ], [], []));
+    $t->assertSame(302, $completeRes->status());
+
+    $leadMultiAfter = $c->leadRepo->findById($leadMulti);
+    $t->assertSame('HR Interview', $leadMultiAfter['department_name'], 'Completed interview lead must belong to HR Interview only');
+
+    $hrCallingAfter = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
+    $t->assertTrue(!str_contains($hrCallingAfter->body(), 'Repeat Caller'), 'Completed interview candidate must be removed from HR Calling');
+
+    $ivDoneFilter = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview', 'stage' => 'Today Interview Done'], [], [], []));
+    $t->assertSame(200, $ivDoneFilter->status());
+    $t->assertTrue(str_contains($ivDoneFilter->body(), 'Repeat Caller'), 'Today Interview Done filter must show candidate completed today');
+
+    $ivCompFilter = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview', 'stage' => 'Completed'], [], [], []));
+    $t->assertSame(200, $ivCompFilter->status());
+    $t->assertTrue(str_contains($ivCompFilter->body(), 'Repeat Caller'), 'Completed filter must show completed candidate');
+
+    $dashAfter = $kernel->handle(new Request('GET', '/', [], [], [], []));
+    $t->assertTrue(str_contains($dashAfter->body(), 'TODAY INTERVIEW DONE'), 'Performance Matrices must include TODAY INTERVIEW DONE column');
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

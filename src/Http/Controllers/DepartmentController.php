@@ -85,7 +85,7 @@ final class DepartmentController
         // Unified HR Interview Workspace
         if ($deptName === 'HR Interview') {
             $ivStage = $req->query('stage');
-            if ($ivStage !== '' && $ivStage !== 'Today Total' && !in_array($ivStage, StageCatalog::INTERVIEW_STAGES, true)) {
+            if ($ivStage !== '' && !in_array($ivStage, ['Today Total', 'Today Interview Done'], true) && !in_array($ivStage, StageCatalog::INTERVIEW_STAGES, true)) {
                 $ivStage = '';
             }
             $scheduledDate = trim($req->query('scheduled_date', $dateFrom));
@@ -254,6 +254,7 @@ final class DepartmentController
             'date_from' => $dateFrom,
             'date_to' => $dateTo,
             'sort' => $sort,
+            'exclude_completed_interviews' => $deptName === 'HR Calling',
         ] : [];
         if ($selectedAgentFilter !== '') {
             $callLogFilters['agent_id'] = $selectedAgentFilter;

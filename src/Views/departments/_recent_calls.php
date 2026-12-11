@@ -4,6 +4,7 @@ declare(strict_types=1);
 use LeadOps\Core\Clock;
 use LeadOps\Domain\Call\CallClassifier;
 use LeadOps\Domain\Lead\PhoneNormalizer;
+use LeadOps\Infrastructure\Persistence\CallRepository;
 use LeadOps\Security\CsrfGuard;
 use LeadOps\Security\Sanitizer;
 
@@ -14,6 +15,7 @@ use LeadOps\Security\Sanitizer;
 $e = static fn (?string $v): string => Sanitizer::e($v);
 $csrf = CsrfGuard::token();
 $recentCalls = $recentCalls ?? [];
+$phoneCallCounts = $phoneCallCounts ?? [];
 $syncReturnTo = $syncReturnTo ?? '/';
 $recentCallsTitle = $recentCallsTitle ?? 'Recent Calls & Recordings';
 $hideSyncButton = !empty($hideSyncButton);
@@ -93,7 +95,16 @@ $hideSyncButton = !empty($hideSyncButton);
                         ?>
                         <tr>
                             <td data-label="Lead / Number">
-                                <strong class="mono"><?= $e($phoneShown ?: 'Unknown') ?></strong>
+                                <?php
+                                $rcPhoneKey = CallRepository::phoneLookupKey($phoneShown);
+                                $rcPhoneCalls = $rcPhoneKey !== '' ? (int) ($phoneCallCounts[$rcPhoneKey] ?? 1) : 0;
+                                ?>
+                                <div class="phone-line-with-count">
+                                    <strong class="mono"><?= $e($phoneShown ?: 'Unknown') ?></strong>
+                                    <?php if ($phoneShown !== ''): ?>
+                                        <span class="badge <?= $rcPhoneCalls > 1 ? 'badge-info' : 'badge-neutral' ?> call-count-badge" title="Total calls to this number"><?= $rcPhoneCalls ?> <?= $rcPhoneCalls === 1 ? 'call' : 'calls' ?></span>
+                                    <?php endif; ?>
+                                </div>
                                 <?php if ($phoneMismatch): ?><div class="text-muted">Linked contact number differs</div><?php endif; ?>
                                 <div class="text-muted"><?= $e($leadName) ?> · <?= $e(ucfirst((string) ($rc['direction'] ?? 'outbound'))) ?></div>
                             </td>

@@ -177,6 +177,8 @@ $hasOutboundPhone = $effectiveDisplayPhone !== '';
                 <option value="">All Stages</option>
                 <?php if ($stageFilter === 'Today Total'): ?>
                     <option value="Today Total" selected>Scheduled &amp; Confirmed</option>
+                <?php elseif ($stageFilter === 'Today Interview Done'): ?>
+                    <option value="Today Interview Done" selected>Today Interview Done</option>
                 <?php endif; ?>
                 <?php foreach ($stages as $st): ?>
                     <option value="<?= $e($st) ?>" <?= $stageFilter === $st ? 'selected' : '' ?>><?= $e($st) ?></option>
@@ -212,7 +214,8 @@ $interviewMetrics = [
     ['Cancel Interview', (int) ($interviewBoard['cancelled'] ?? 0), 'Cancelled interviews in selected view', 'pink', $filterUrl(['stage' => 'Cancelled'], ['scheduled_date', 'call_filter']), $stageFilter === 'Cancelled'],
     ['Old Pending Interview', (int) ($interviewBoard['old_pending'] ?? 0), 'Old pending in selected view', 'yellow', $filterUrl(['stage' => 'Old Pending'], ['scheduled_date', 'call_filter']), $stageFilter === 'Old Pending'],
     ['Next Followup Interview', (int) ($interviewBoard['next_followup'] ?? 0), 'Follow-ups in selected view', 'cyan', $filterUrl(['stage' => 'Next Followup'], ['scheduled_date', 'call_filter']), $stageFilter === 'Next Followup'],
-    ['Completed Interview', (int) ($interviewBoard['completed'] ?? 0), 'Completed in selected view', 'lime', $filterUrl(['stage' => 'Completed'], ['scheduled_date', 'call_filter']), $stageFilter === 'Completed'],
+    ['Today Interview Done', (int) ($interviewBoard['today_completed'] ?? 0), 'Interviews completed today (' . $todayIstDate . ')', 'lime', $filterUrl(['stage' => 'Today Interview Done'], ['scheduled_date', 'call_filter']), $stageFilter === 'Today Interview Done'],
+    ['Interview Completed', (int) ($interviewBoard['completed'] ?? 0), 'All completed interviews (moved out of HR Calling)', 'lime', $filterUrl(['stage' => 'Completed'], ['scheduled_date', 'call_filter']), $stageFilter === 'Completed'],
     ['No Show', (int) ($interviewBoard['no_show'] ?? 0), 'Did not attend in selected view', 'red', $filterUrl(['stage' => 'No Show'], ['scheduled_date', 'call_filter']), $stageFilter === 'No Show'],
 ];
 ?>
@@ -232,6 +235,7 @@ $interviewMetrics = [
         ['value' => $counts['Today Total'], 'label' => 'SCHEDULED TODAY', 'meta' => $todayIstDate . ' · IST', 'color' => 'cyan', 'href' => $filterUrl(['stage' => 'Today Total', 'scheduled_date' => $todayIstDate], ['call_filter']), 'active' => $stageFilter === 'Today Total' && $scheduledDate === $todayIstDate],
         ['value' => $counts['Pending Scheduling'], 'label' => 'NEEDS SCHEDULING', 'meta' => 'no interview slot saved', 'color' => 'amber', 'href' => $filterUrl(['stage' => 'Pending Scheduling'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Pending Scheduling'],
         ['value' => $counts['Today Final Confirmed'], 'label' => 'CONFIRMED TODAY', 'meta' => 'confirmed interview stage', 'color' => 'emerald', 'href' => $filterUrl(['stage' => 'Today Final Confirmed'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Today Final Confirmed'],
+        ['value' => $counts['Today Interview Done'] ?? 0, 'label' => 'TODAY INTERVIEW DONE', 'meta' => 'completed today · IST', 'color' => 'emerald', 'href' => $filterUrl(['stage' => 'Today Interview Done'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Today Interview Done'],
         ['value' => $counts['Next Followup'], 'label' => 'NEXT FOLLOW-UP', 'meta' => 'needs another contact', 'color' => 'cyan', 'href' => $filterUrl(['stage' => 'Next Followup'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Next Followup'],
         ['value' => $counts['Cancelled'], 'label' => 'CANCELLED', 'meta' => 'cancelled interviews', 'color' => 'rose', 'href' => $filterUrl(['stage' => 'Cancelled'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Cancelled'],
     ] as $metric): ?>

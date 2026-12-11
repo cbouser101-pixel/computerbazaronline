@@ -401,6 +401,7 @@ final class AnalyticsService
             'old_pending' => (int) ($interviewBoard['old_pending'] ?? 0),
             'next_followup' => (int) ($interviewBoard['next_followup'] ?? 0),
             'completed' => (int) ($interviewBoard['completed'] ?? 0),
+            'today_completed' => (int) ($interviewBoard['today_completed'] ?? 0),
             'no_show' => (int) ($interviewBoard['no_show'] ?? 0),
         ];
 

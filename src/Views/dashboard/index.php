@@ -143,7 +143,7 @@ $hrIvUrl = static function (array $extra = []): string {
                 </tr>
 
                 <tr class="pm-spacer-row" aria-hidden="true">
-                    <td colspan="9"></td>
+                    <td colspan="10"></td>
                 </tr>
 
                 <tr class="pm-iv-head-row">
@@ -153,6 +153,7 @@ $hrIvUrl = static function (array $extra = []): string {
                     <th class="pm-th pm-h-yellow" scope="col">TODAY CALL NOT RECEIVED</th>
                     <th class="pm-th pm-h-blue-strong" scope="col">TODAY TOTAL INTERVIEW</th>
                     <th class="pm-th pm-h-gold" scope="col">TODAY FINAL CONFIRMATION INTERVIEW</th>
+                    <th class="pm-th pm-h-lime" scope="col">TODAY INTERVIEW DONE</th>
                     <th class="pm-th pm-h-pink" scope="col">CANCEL INTERVIEW</th>
                     <th class="pm-th pm-h-yellow" scope="col">OLD PENDING INTERVIEW</th>
                     <th class="pm-th pm-h-cyan" scope="col">NEXT FOLLOWUP INTERVIEW</th>
@@ -164,6 +165,7 @@ $hrIvUrl = static function (array $extra = []): string {
                     <td class="pm-num-cell"><a href="<?= $e($hrIvUrl(['call_filter' => 'today_not_received'])) ?>"><?= (int) ($iv['today_call_not_received'] ?? 0) ?></a></td>
                     <td class="pm-num-cell"><a href="<?= $e($hrIvUrl(['scheduled_date' => $todayIst])) ?>"><?= (int) ($iv['today_total'] ?? 0) ?></a></td>
                     <td class="pm-num-cell"><a href="<?= $e($hrIvUrl(['stage' => 'Today Final Confirmed'])) ?>"><?= (int) ($iv['today_confirmed'] ?? 0) ?></a></td>
+                    <td class="pm-num-cell"><a href="<?= $e($hrIvUrl(['stage' => 'Today Interview Done'])) ?>"><?= (int) ($iv['today_completed'] ?? 0) ?></a></td>
                     <td class="pm-num-cell"><a href="<?= $e($hrIvUrl(['stage' => 'Cancelled'])) ?>"><?= (int) ($iv['cancelled'] ?? 0) ?></a></td>
                     <td class="pm-num-cell"><a href="<?= $e($hrIvUrl(['stage' => 'Old Pending'])) ?>"><?= (int) ($iv['old_pending'] ?? 0) ?></a></td>
                     <td class="pm-num-cell"><a href="<?= $e($hrIvUrl(['stage' => 'Next Followup'])) ?>"><?= (int) ($iv['next_followup'] ?? 0) ?></a></td>
