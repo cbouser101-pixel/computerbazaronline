@@ -16,6 +16,12 @@ $deptQuery = $selectedDept ? ('&department=' . rawurlencode((string) $selectedDe
 
 $countByStatus = ['all' => count($allCampaigns), 'active' => 0, 'scheduled' => 0, 'paused' => 0, 'completed' => 0, 'draft' => 0];
 $totalReach = 0;
+$departmentAgents = [];
+foreach ($departments as $department) {
+    if (RbacPolicy::canAccessDepartment($user, (int) $department['id'])) {
+        $departmentAgents[(string) $department['name']] = (string) ($department['vozon_agent_id'] ?? '');
+    }
+}
 foreach ($allCampaigns as $c) {
     $st = strtolower((string) $c['status']);
     if (isset($countByStatus[$st])) {
@@ -30,6 +36,7 @@ $bootPayload = Sanitizer::jsonForScript([
     'autoOpenWizard' => $autoOpenWizard,
     'autoLaunchCampaign' => $autoLaunchCampaign,
     'deptAgentId' => $selectedDept ? (string) $selectedDept['vozon_agent_id'] : '',
+    'departmentAgents' => $departmentAgents,
 ]);
 ?>
 <script type="application/json" id="campaignPageState"><?= $bootPayload ?></script>
@@ -37,7 +44,7 @@ $bootPayload = Sanitizer::jsonForScript([
 <div class="page-header">
     <div>
         <h1><?= $e($pageTitle) ?></h1>
-        <p>Create, schedule, pause/resume, and dispatch async AI voice campaigns with concurrency &amp; retry controls.</p>
+        <p>Choose a department and its contacts, review the configured Vozon agent, then launch or schedule bulk calls.</p>
     </div>
     <div class="header-actions">
         <?php if ($canManage): ?>
@@ -165,8 +172,10 @@ $bootPayload = Sanitizer::jsonForScript([
                     <div class="field">
                         <label for="wizDept">Department *</label>
                         <select id="wizDept" name="department" class="form-control" required>
+                            <option value="">-- Choose Department --</option>
                             <?php foreach ($departments as $d): ?>
-                                <option value="<?= $e((string) $d['name']) ?>" <?= (($prefilledContacts[0]['department_name'] ?? 'HR Calling') === $d['name']) ? 'selected' : '' ?>><?= $e((string) $d['name']) ?></option>
+                                <?php if (!RbacPolicy::canAccessDepartment($user, (int) $d['id'])) continue; ?>
+                                <option value="<?= $e((string) $d['name']) ?>" <?= (($prefilledContacts[0]['department_name'] ?? '') === $d['name']) ? 'selected' : '' ?>><?= $e((string) $d['name']) ?></option>
                             <?php endforeach; ?>
                         </select>
                     </div>
@@ -175,6 +184,7 @@ $bootPayload = Sanitizer::jsonForScript([
                     <label for="wizDataType">Lead Data Source *</label>
                     <select id="wizDataType" name="data_type" class="form-control" required>
                         <option value="">-- Choose Data Channel --</option>
+                        <option value="All Department Contacts">All callable contacts in department (latest 500)</option>
                         <?php foreach (SourceCatalog::CANONICAL_SOURCES as $src): ?>
                             <option value="<?= $e($src) ?>"><?= $e($src) ?></option>
                         <?php endforeach; ?>
@@ -238,6 +248,8 @@ $bootPayload = Sanitizer::jsonForScript([
             </div>
 
             <div id="wizStep3" class="hidden">
+                <p>Department: <strong id="wizRevDepartment"></strong></p>
+                <p>Default agent: <strong id="wizRevAgent"></strong></p>
                 <p>Name: <strong id="wizRevName"></strong></p>
                 <p>Data Source: <strong id="wizRevSource"></strong></p>
                 <p>Contacts Enrolled: <strong id="wizRevCount"></strong></p>
@@ -265,7 +277,7 @@ $bootPayload = Sanitizer::jsonForScript([
             <p>Campaign: <strong id="launchCampName"></strong> (<span id="launchCampContacts"></span>)</p>
             <p>Department: <strong id="launchCampDepartment"></strong></p>
             <div class="field mt-12">
-                <label for="launchAgentSelect">Vozon Agent *</label>
+                <label for="launchAgentSelect">Vozon Agent (department default selected) *</label>
                 <select id="launchAgentSelect" name="launch_agent_id" class="form-control" required></select>
                 <span id="launchAgentError" class="field-error"></span>
             </div>
@@ -318,7 +330,7 @@ $bootPayload = Sanitizer::jsonForScript([
                 <div class="field"><label for="schedTime">Time (IST)</label><input id="schedTime" name="schedule_time" type="time" class="form-control" value="10:00" required></div>
             </div>
             <div class="field mt-12">
-                <label for="scheduleAgentSelect">Vozon Agent *</label>
+                <label for="scheduleAgentSelect">Vozon Agent (department default selected) *</label>
                 <select id="scheduleAgentSelect" name="schedule_agent_id" class="form-control" required></select>
                 <span id="scheduleAgentError" class="field-error"></span>
             </div>

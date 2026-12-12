@@ -250,6 +250,10 @@ final class CampaignService
 
         $agentId = trim($selectedAgentId);
         if ($agentId === '') {
+            $department = $this->departments->findById((int) $campaign['department_id']);
+            $agentId = trim((string) ($department['vozon_agent_id'] ?? ''));
+        }
+        if ($agentId === '') {
             $agentId = trim((string) ($campaign['vozon_agent_id'] ?? ''));
         }
         if ($agentId === '') {

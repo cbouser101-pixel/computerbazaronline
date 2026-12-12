@@ -77,7 +77,7 @@ final class CampaignController
         }
 
         return Response::html($this->c->view->render('campaigns/index', [
-            'pageTitle' => $selectedDept ? ($selectedDept['name'] . ' Voice Campaigns') : 'Executive Voice Campaigns',
+            'pageTitle' => $selectedDept ? ($selectedDept['name'] . ' Voice Campaigns') : 'Bulk Calling Campaigns',
             'activeNav' => $selectedDept ? 'dept:' . $selectedDept['slug'] : 'campaigns',
             'selectedDept' => $selectedDept,
             'allCampaigns' => $allCampaigns,
@@ -97,7 +97,7 @@ final class CampaignController
     {
         $user = $this->c->auth->user();
         $deptName = $req->postString('department');
-        $dept = $this->c->deptRepo->findByName($deptName !== '' ? $deptName : 'HR Calling');
+        $dept = $deptName !== '' ? $this->c->deptRepo->findByName($deptName) : null;
         if ($dept === null || $user === null || !RbacPolicy::canAccessDepartment($user, (int) $dept['id'])) {
             $_SESSION['flash_err'] = 'Valid department access is required.';
             return Response::redirect('/campaigns');
@@ -174,7 +174,7 @@ final class CampaignController
             $_SESSION['auto_launch_campaign_id'] = $campaignId;
             $import = $created['import'];
             $_SESSION['flash_msg'] = sprintf(
-                'Campaign created with %d contacts from CSV (%d new, %d matched, %d skipped, %d Do Not Call excluded). Choose a Vozon agent to continue.',
+                'Campaign created with %d contacts from CSV (%d new, %d matched, %d skipped, %d Do Not Call excluded). Confirm the department agent to continue.',
                 count($import['lead_ids']),
                 (int) $import['imported'],
                 (int) $import['deduplicated'],
@@ -187,6 +187,10 @@ final class CampaignController
         if ($sourceSelection === 'directory') {
             $rawIds = json_decode($req->postString('contact_ids_json', '[]'), true);
             $leadIds = is_array($rawIds) ? array_map('intval', $rawIds) : [];
+        } elseif ($campaignInput['source_channel'] === 'All Department Contacts') {
+            $leadIds = $this->c->leadRepo->findIdsForFilter([
+                'department_id' => (int) $dept['id'],
+            ], 500);
         } elseif (in_array($campaignInput['source_channel'], SourceCatalog::CANONICAL_SOURCES, true)) {
             $leadIds = $this->c->leadRepo->findIdsForFilter([
                 'department_id' => (int) $dept['id'],
@@ -219,10 +223,14 @@ final class CampaignController
         if ($dept === null || $user === null || !RbacPolicy::canAccessDepartment($user, (int) $dept['id'])) {
             return Response::json(['success' => false, 'error' => 'Department access denied.'], 403);
         }
-        if (!in_array($source, SourceCatalog::CANONICAL_SOURCES, true)) {
+        if ($source !== 'All Department Contacts' && !in_array($source, SourceCatalog::CANONICAL_SOURCES, true)) {
             return Response::json(['success' => false, 'error' => 'Choose a valid lead data source.'], 422);
         }
-        $ids = $this->c->leadRepo->findIdsForFilter(['department_id' => (int) $dept['id'], 'source' => $source], 500);
+        $filters = ['department_id' => (int) $dept['id']];
+        if ($source !== 'All Department Contacts') {
+            $filters['source'] = $source;
+        }
+        $ids = $this->c->leadRepo->findIdsForFilter($filters, 500);
         $rows = $this->c->leadRepo->findByIdsInDepartment($ids, (int) $dept['id']);
         $contacts = array_map(static fn (array $row): array => [
             'id' => (int) $row['id'],

@@ -771,6 +771,9 @@
         var srcSelInput = document.getElementById('wizSourceSelection');
         var csvPanel = document.getElementById('wizCsvUpload');
         var csvFileInput = document.getElementById('campaignCsvFile');
+        var configuredAgentFor = function (departmentName) {
+            return String((campBoot.departmentAgents || {})[departmentName] || '');
+        };
 
         var updateCampaignSourceMode = function () {
             var isCsv = dataTypeSel.value === 'CSV Upload';
@@ -805,6 +808,9 @@
             }
             if (step === 3) {
                 hiddenIds.value = JSON.stringify(wizardContacts.map(function (c) { return c.id; }));
+                var reviewDepartment = wizardDeptSel ? wizardDeptSel.value : campBoot.selectedDeptName;
+                document.getElementById('wizRevDepartment').textContent = reviewDepartment || 'None';
+                document.getElementById('wizRevAgent').textContent = configuredAgentFor(reviewDepartment) || 'Choose at launch';
                 document.getElementById('wizRevName').textContent = document.getElementById('wizName').value;
                 document.getElementById('wizRevSource').textContent = dataTypeSel.value;
                 document.getElementById('wizRevCount').textContent = dataTypeSel.value === 'CSV Upload'
@@ -823,7 +829,7 @@
                 document.getElementById('wizName').value = (prefill[0].department_name || 'Department') + ' Calling Campaign';
                 document.getElementById('wizAudience').value = prefill[0].department_name || 'Selected Contacts';
             } else {
-                dataTypeSel.value = '';
+                dataTypeSel.value = 'All Department Contacts';
                 srcSelInput.value = '';
                 document.getElementById('wizName').value = '';
                 document.getElementById('wizAudience').value = '';
@@ -924,7 +930,7 @@
         populateAgentSelect(
             document.getElementById('launchAgentSelect'),
             document.getElementById('launchAgentError'),
-            camp.vozon_agent_id || '',
+            ((readJsonScript('campaignPageState') || {}).departmentAgents || {})[camp.department_name] || camp.vozon_agent_id || '',
             ''
         );
         launchDlg.showModal();
@@ -961,7 +967,7 @@
             populateAgentSelect(
                 document.getElementById('scheduleAgentSelect'),
                 document.getElementById('scheduleAgentError'),
-                schedBtn.getAttribute('data-camp-agent') || '',
+                ((readJsonScript('campaignPageState') || {}).departmentAgents || {})[schedBtn.getAttribute('data-camp-department') || ''] || schedBtn.getAttribute('data-camp-agent') || '',
                 ''
             );
             schedCampDlg.showModal();

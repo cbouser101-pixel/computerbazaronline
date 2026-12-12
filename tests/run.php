@@ -1584,6 +1584,29 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $createdContactId = (int) $c->db->pdo()->query('SELECT `lead_id` FROM `campaign_contacts` WHERE `campaign_id` = ' . $createdCampaignId)->fetchColumn();
     $t->assertSame($fpId, $createdContactId, 'Source campaign must use the selected department contacts');
 
+    $allSourceResponse = $kernel->handle(new Request('GET', '/campaigns/contacts', [
+        'department' => 'Field Payment', 'source' => 'All Department Contacts',
+    ], [], [], []));
+    $allSourcePayload = json_decode($allSourceResponse->body(), true);
+    $t->assertSame(200, $allSourceResponse->status());
+    $t->assertTrue(in_array($fpId, array_column($allSourcePayload['contacts'] ?? [], 'id'), true), 'Department-wide preview must include its own callable contact');
+    $t->assertTrue(!in_array($hrFailedId, array_column($allSourcePayload['contacts'] ?? [], 'id'), true), 'Department-wide preview must exclude other departments');
+    $allCampaignCreate = $kernel->handle(new Request('POST', '/campaigns/create', [], [
+        '_csrf' => $csrf,
+        'department' => 'Field Payment',
+        'name' => 'Field Payment General Campaign',
+        'target_audience' => 'All Field Payment contacts',
+        'data_type' => 'All Department Contacts',
+        'source_selection' => 'source',
+        'contact_ids_json' => json_encode([$hrFailedId]),
+    ], [], []));
+    $t->assertSame(302, $allCampaignCreate->status());
+    $allCampaignId = (int) $c->db->pdo()->query("SELECT `id` FROM `campaigns` WHERE `name` = 'Field Payment General Campaign'")->fetchColumn();
+    $t->assertTrue($allCampaignId > 0, 'Department-wide campaign should be created');
+    $allContactIds = $c->db->pdo()->query('SELECT `lead_id` FROM `campaign_contacts` WHERE `campaign_id` = ' . $allCampaignId)->fetchAll(\PDO::FETCH_COLUMN);
+    $t->assertTrue(in_array($fpId, array_map('intval', $allContactIds), true), 'Department-wide campaign must enroll its own contact');
+    $t->assertTrue(!in_array($hrFailedId, array_map('intval', $allContactIds), true), 'Department-wide campaign must reject submitted foreign contact IDs');
+
     $istNow = new \DateTimeImmutable('now', new \DateTimeZone('Asia/Kolkata'));
     $closedStart = $istNow->modify('+1 hour')->format('H:i');
     $closedEnd = $istNow->modify('+2 hours')->format('H:i');
