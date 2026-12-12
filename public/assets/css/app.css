@@ -1282,6 +1282,78 @@ dialog.app-dialog.campaign-drawer[open] { animation: campaign-drawer-in 180ms ea
     .hr-candidate-card > .call-log-actions { gap: 7px; }
     .hr-candidate-card > .call-log-actions .btn { min-height: 36px; }
 }
+/* HR activity is a compact list: one candidate per row on desktop. */
+.call-card-grid.hr-candidate-grid { display: flex; flex-direction: column; gap: 0; overflow-x: auto; padding: 0 16px 12px; }
+.call-log-card.hr-candidate-card {
+    align-items: center;
+    min-width: 1190px;
+    padding: 10px 12px;
+    border: 0;
+    border-bottom: 1px solid #e3eaf3;
+    border-left: 3px solid #94a3b8;
+    border-radius: 0;
+    box-shadow: none;
+    transition: background .15s ease;
+}
+.call-log-card.hr-candidate-card:first-child { border-top: 1px solid #e3eaf3; }
+.call-log-card.hr-candidate-card:hover { background: #f8fbff; border-color: #e3eaf3; box-shadow: none; transform: none; }
+.call-log-card.hr-candidate-card.is-success:hover { border-left-color: #10b981; }
+.call-log-card.hr-candidate-card.is-warning:hover { border-left-color: #f59e0b; }
+.call-log-card.hr-candidate-card.is-failed:hover { border-left-color: #ef4444; }
+.call-log-card.hr-candidate-card.hr-activity-card { grid-template-columns: 88px minmax(210px, 1.5fr) minmax(170px, 1.15fr) 65px 125px 150px minmax(315px, 2fr); gap: 10px; }
+.call-log-card.hr-candidate-card.iv-log-card { grid-template-columns: minmax(220px, 1.5fr) minmax(175px, 1.15fr) 140px 145px minmax(140px, 1fr) minmax(315px, 2fr); gap: 10px; }
+.hr-candidate-card > .call-log-cell,
+.hr-candidate-card > .call-log-recording { padding: 0; border: 0; }
+.hr-candidate-card.hr-activity-card > :nth-child(2),
+.hr-candidate-card.hr-activity-card > :nth-child(3),
+.hr-candidate-card.hr-activity-card > :nth-child(6),
+.hr-candidate-card.iv-log-card > :nth-child(1),
+.hr-candidate-card.iv-log-card > :nth-child(2),
+.hr-candidate-card.iv-log-card > :nth-child(5) { border: 0; }
+.hr-candidate-card .call-log-select { padding-top: 17px; }
+.hr-candidate-card .call-log-label { font-size: .62rem; }
+.hr-candidate-card .call-log-value { font-size: .81rem; }
+.hr-candidate-card .call-log-call-id .call-log-value { font-size: .9rem; }
+.hr-candidate-card .call-log-subvalue { font-size: .71rem; }
+.hr-candidate-card .call-log-status-pills .stage-pill,
+.hr-candidate-card .call-log-status-pills .badge { padding: 3px 7px; font-size: .67rem; }
+.hr-candidate-card > .call-log-actions { grid-column: auto; grid-row: 1; flex-wrap: wrap; gap: 5px; padding: 0; border: 0; }
+.hr-candidate-card > .call-log-actions .btn { min-height: 30px; padding: 4px 8px; font-size: .72rem; }
+.hr-candidate-card.hr-activity-card > :nth-child(1) { grid-column: 1; grid-row: 1; }
+.hr-candidate-card.hr-activity-card > :nth-child(2) { grid-column: 2; grid-row: 1; }
+.hr-candidate-card.hr-activity-card > :nth-child(3) { grid-column: 3; grid-row: 1; }
+.hr-candidate-card.hr-activity-card > :nth-child(4) { grid-column: 4; grid-row: 1; }
+.hr-candidate-card.hr-activity-card > :nth-child(5) { grid-column: 5; grid-row: 1; }
+.hr-candidate-card.hr-activity-card > :nth-child(6) { grid-column: 6; grid-row: 1; }
+.hr-candidate-card.hr-activity-card > :nth-child(7) { grid-column: 7; }
+.hr-candidate-card.iv-log-card > :nth-child(1) { grid-column: 1; grid-row: 1; }
+.hr-candidate-card.iv-log-card > :nth-child(2) { grid-column: 2; grid-row: 1; }
+.hr-candidate-card.iv-log-card > :nth-child(3) { grid-column: 3; grid-row: 1; }
+.hr-candidate-card.iv-log-card > :nth-child(4) { grid-column: 4; grid-row: 1; }
+.hr-candidate-card.iv-log-card > :nth-child(5) { grid-column: 5; grid-row: 1; }
+.hr-candidate-card.iv-log-card > :nth-child(6) { grid-column: 6; }
+.hr-candidate-card .call-log-recording .mini-audio { width: 150px; height: 32px; }
+.hr-candidate-card .iv-notes-clamp { -webkit-line-clamp: 2; }
+@media (max-width: 700px) {
+    .call-card-grid.hr-candidate-grid { padding: 0 8px 10px; }
+    .call-log-card.hr-candidate-card { min-width: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; padding: 12px; }
+    .call-log-card.hr-candidate-card.hr-activity-card,
+    .call-log-card.hr-candidate-card.iv-log-card { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .hr-candidate-card.hr-activity-card > :nth-child(1) { grid-column: 1; grid-row: 1; }
+    .hr-candidate-card.hr-activity-card > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+    .hr-candidate-card.hr-activity-card > :nth-child(3) { grid-column: 1 / -1; grid-row: 3; }
+    .hr-candidate-card.hr-activity-card > :nth-child(4) { grid-column: 1; grid-row: 4; }
+    .hr-candidate-card.hr-activity-card > :nth-child(5) { grid-column: 2; grid-row: 4; }
+    .hr-candidate-card.hr-activity-card > :nth-child(6) { grid-column: 1 / -1; grid-row: 5; }
+    .hr-candidate-card.hr-activity-card > :nth-child(7) { grid-column: 1 / -1; grid-row: 6; }
+    .hr-candidate-card.iv-log-card > :nth-child(1) { grid-column: 1 / -1; grid-row: 1; }
+    .hr-candidate-card.iv-log-card > :nth-child(2) { grid-column: 1 / -1; grid-row: 2; }
+    .hr-candidate-card.iv-log-card > :nth-child(3) { grid-column: 1; grid-row: 3; }
+    .hr-candidate-card.iv-log-card > :nth-child(4) { grid-column: 2; grid-row: 3; }
+    .hr-candidate-card.iv-log-card > :nth-child(5) { grid-column: 1 / -1; grid-row: 4; }
+    .hr-candidate-card.iv-log-card > :nth-child(6) { grid-column: 1 / -1; grid-row: 5; }
+    .hr-candidate-card > .call-log-actions { padding-top: 9px; border-top: 1px solid #e8eef5; }
+}
 .content-area.is-navigating { opacity: .68; transition: opacity 90ms ease; pointer-events: none; }
 .spa-progress-bar {
     position: fixed;
