@@ -1198,15 +1198,15 @@ dialog.app-dialog.campaign-drawer[open] { animation: campaign-drawer-in 180ms ea
 @media (max-width: 700px) { .call-card-grid { padding: 0 8px 10px; } .call-log-pagination { align-items: flex-start; flex-direction: column; padding: 10px; } .call-log-page-links { flex-wrap: wrap; } }
 
 /* Shared candidate cards for HR Calling and HR Interview. */
-.call-card-grid.hr-candidate-grid { gap: 14px; overflow-x: visible; padding: 4px 18px 20px; }
+.call-card-grid.hr-candidate-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 560px), 1fr)); align-items: start; gap: 14px; overflow-x: visible; padding: 4px 18px 20px; }
 .call-log-card.hr-candidate-card {
     display: grid;
-    grid-template-columns: repeat(12, minmax(0, 1fr));
-    gap: 0 18px;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 0 12px;
     align-items: stretch;
     min-width: 0;
     margin: 0;
-    padding: 0 20px;
+    padding: 0 16px;
     border: 1px solid #dfe7f1;
     border-left: 4px solid #94a3b8;
     border-radius: 16px;
@@ -1219,7 +1219,7 @@ dialog.app-dialog.campaign-drawer[open] { animation: campaign-drawer-in 180ms ea
 .call-log-card.hr-candidate-card.is-warning { border-left-color: #f59e0b; }
 .call-log-card.hr-candidate-card.is-failed { border-left-color: #ef4444; }
 .hr-candidate-card > .call-log-cell,
-.hr-candidate-card > .call-log-recording { min-width: 0; overflow: visible; padding: 15px 0; }
+.hr-candidate-card > .call-log-recording { min-width: 0; overflow: visible; padding: 10px 0; }
 .hr-candidate-card .call-log-label { color: #72829a; font-size: .67rem; letter-spacing: .07em; }
 .hr-candidate-card .call-log-value { width: auto; overflow: visible; white-space: normal; overflow-wrap: anywhere; font-size: .88rem; line-height: 1.4; }
 .hr-candidate-card .call-log-subvalue { line-height: 1.45; overflow-wrap: anywhere; }
@@ -1233,20 +1233,20 @@ dialog.app-dialog.campaign-drawer[open] { animation: campaign-drawer-in 180ms ea
 .hr-candidate-card .call-log-status-pills .stage-pill,
 .hr-candidate-card .call-log-status-pills .badge { max-width: 100%; white-space: normal; line-height: 1.35; padding: 5px 9px; font-size: .72rem; }
 .hr-candidate-card .badge { border-radius: 7px; }
-.hr-candidate-card > .call-log-actions { grid-column: 1 / -1; grid-row: 3; display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; padding: 13px 0 16px; border-top: 1px solid #e8eef5; white-space: normal; }
+.hr-candidate-card > .call-log-actions { grid-column: 1 / -1; grid-row: 4; display: flex; flex-wrap: wrap; align-items: center; gap: 7px; min-width: 0; padding: 11px 0 13px; border-top: 1px solid #e8eef5; white-space: normal; }
 .hr-candidate-card > .call-log-actions .btn { min-height: 34px; padding: 6px 12px; font-size: .77rem; }
 .hr-candidate-card > .call-log-actions .btn-primary { box-shadow: 0 3px 8px rgba(52, 103, 225, .18); }
 .hr-candidate-card.hr-activity-card > :nth-child(1) { grid-column: 1 / span 2; grid-row: 2; }
-.hr-candidate-card.hr-activity-card > :nth-child(2) { grid-column: 1 / span 7; grid-row: 1; }
-.hr-candidate-card.hr-activity-card > :nth-child(3) { grid-column: 8 / -1; grid-row: 1; }
-.hr-candidate-card.hr-activity-card > :nth-child(4) { grid-column: 3 / span 2; grid-row: 2; }
-.hr-candidate-card.hr-activity-card > :nth-child(5) { grid-column: 5 / span 3; grid-row: 2; }
-.hr-candidate-card.hr-activity-card > :nth-child(6) { grid-column: 8 / -1; grid-row: 2; }
-.hr-candidate-card.iv-log-card > :nth-child(1) { grid-column: 1 / span 7; grid-row: 1; }
-.hr-candidate-card.iv-log-card > :nth-child(2) { grid-column: 8 / -1; grid-row: 1; }
-.hr-candidate-card.iv-log-card > :nth-child(3) { grid-column: 1 / span 3; grid-row: 2; }
-.hr-candidate-card.iv-log-card > :nth-child(4) { grid-column: 4 / span 4; grid-row: 2; }
-.hr-candidate-card.iv-log-card > :nth-child(5) { grid-column: 8 / -1; grid-row: 2; }
+.hr-candidate-card.hr-activity-card > :nth-child(2) { grid-column: 1 / span 4; grid-row: 1; }
+.hr-candidate-card.hr-activity-card > :nth-child(3) { grid-column: 5 / -1; grid-row: 1; }
+.hr-candidate-card.hr-activity-card > :nth-child(4) { grid-column: 3; grid-row: 2; }
+.hr-candidate-card.hr-activity-card > :nth-child(5) { grid-column: 4 / -1; grid-row: 2; }
+.hr-candidate-card.hr-activity-card > :nth-child(6) { grid-column: 1 / -1; grid-row: 3; padding-top: 8px; border-top: 1px solid #e8eef5; }
+.hr-candidate-card.iv-log-card > :nth-child(1) { grid-column: 1 / span 4; grid-row: 1; }
+.hr-candidate-card.iv-log-card > :nth-child(2) { grid-column: 5 / -1; grid-row: 1; }
+.hr-candidate-card.iv-log-card > :nth-child(3) { grid-column: 1 / span 2; grid-row: 2; }
+.hr-candidate-card.iv-log-card > :nth-child(4) { grid-column: 3 / -1; grid-row: 2; }
+.hr-candidate-card.iv-log-card > :nth-child(5) { grid-column: 1 / -1; grid-row: 3; padding-top: 8px; border-top: 1px solid #e8eef5; }
 .hr-candidate-card.hr-activity-card > :nth-child(2),
 .hr-candidate-card.hr-activity-card > :nth-child(3),
 .hr-candidate-card.iv-log-card > :nth-child(1),
@@ -1257,7 +1257,7 @@ dialog.app-dialog.campaign-drawer[open] { animation: campaign-drawer-in 180ms ea
 .hr-candidate-card .iv-notes-clamp { font-size: .78rem; line-height: 1.5; }
 .hr-candidate-card .iv-audio-btn { min-height: 34px; padding: 6px 11px; font-size: .75rem; white-space: normal; text-align: left; }
 .hr-candidate-card .hr-activity-call-id { max-width: 100%; }
-@media (max-width: 900px) {
+@media (max-width: 640px) {
     .call-log-card.hr-candidate-card { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; }
     .hr-candidate-card > .call-log-actions { grid-row: 5; }
     .hr-candidate-card.hr-activity-card > :nth-child(2),
