@@ -1685,7 +1685,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $t->assertTrue(!str_contains($hrCalRes->body(), 'HR Calling Call Calendar'), 'HR Calling must not render calendar even when cal=1');
     $t->assertTrue(str_contains($hrCalRes->body(), 'aria-label="HR Calling candidate activity"'), 'Should show unified candidate activity');
     $t->assertTrue(str_contains($hrCalRes->body(), 'hr_failed_candidate_call'), 'Synced calls should appear in unified call log');
-    $t->assertTrue(str_contains($hrCalRes->body(), 'Call history ('), 'HR Calling should expose all linked call attempts');
+    $t->assertTrue(str_contains($hrCalRes->body(), 'data-view-transcript') && str_contains($hrCalRes->body(), 'call_history'), 'Details button should retain linked call history');
     $t->assertTrue(!str_contains($hrCalRes->body(), 'status-update-menu'), 'HR Calling should not render legacy details status menu');
     $t->assertTrue(!str_contains($hrCalRes->body(), 'HR Calling Recent Calls &amp; Recordings'), 'Should avoid a duplicate calls section');
 

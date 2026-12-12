@@ -93,7 +93,7 @@ $phoneCallCounts = $phoneCallCounts ?? [];
                 'call_history' => $historyItems,
             ]);
             ?>
-            <article class="call-log-card <?= $statusClass === 'pill-dot-success' ? 'is-success' : ($statusClass === 'pill-dot-danger' ? 'is-failed' : '') ?>" role="listitem">
+            <article class="call-log-card hr-activity-card <?= $statusClass === 'pill-dot-success' ? 'is-success' : ($statusClass === 'pill-dot-danger' ? 'is-failed' : '') ?>" role="listitem">
                 <div class="call-log-cell call-log-call-id">
                     <label class="call-log-select">
                         <input
@@ -108,7 +108,7 @@ $phoneCallCounts = $phoneCallCounts ?? [];
                         >
                     </label>
                     <div class="call-log-cell-copy">
-                        <span class="call-log-label">Candidate</span>
+                        <span class="call-log-label">Record</span>
                         <strong class="call-log-value">#<?= $lid ?></strong>
                         <?php foreach ($origins as $origin): ?>
                             <span class="badge <?= $origin === 'crm' ? 'badge-success' : 'badge-info' ?>"><?= $e($origin === 'crm' ? 'From CRM' : ucfirst($origin)) ?></span>
@@ -126,7 +126,7 @@ $phoneCallCounts = $phoneCallCounts ?? [];
                         <?= $e((string) $lead['source']) ?><?= !empty($lead['city']) ? ' · ' . $e((string) $lead['city']) : '' ?>
                     </span>
                     <?php if ($primaryCall !== null): ?>
-                        <span class="call-log-subvalue mono">Latest call: <?= $e((string) ($leadCalls[0]['provider_call_id'] ?? '')) ?></span>
+                        <span class="call-log-subvalue mono hr-activity-call-id" title="<?= $e((string) ($leadCalls[0]['provider_call_id'] ?? '')) ?>">Latest call: <?= $e((string) ($leadCalls[0]['provider_call_id'] ?? '')) ?></span>
                     <?php endif; ?>
                 </div>
                 <div class="call-log-cell call-log-status">
@@ -156,13 +156,11 @@ $phoneCallCounts = $phoneCallCounts ?? [];
                         <span class="call-log-no-audio" title="<?= $e($summaryText) ?>"><?= $e(mb_strimwidth($summaryText, 0, 48, '…')) ?></span>
                     <?php endif; ?>
                 </div>
-                <div class="call-log-actions">
+                <div class="call-log-actions hr-activity-actions" aria-label="Actions for <?= $e((string) $lead['name']) ?>">
                     <?php if ($canCall && !$isDnc && !$dialBlocked): ?>
                         <button type="button" class="btn btn-primary btn-sm" data-trigger-call data-lead-id="<?= $lid ?>" data-call-department="<?= $e($deptName) ?>" data-lead-name="<?= $e((string) $lead['name']) ?>" data-lead-phone="<?= $e((string) $lead['phone_e164']) ?>">Call</button>
                     <?php endif; ?>
-                    <?php if ($leadCalls !== [] || $transcriptTurns !== [] || $hasRecording): ?>
-                        <button type="button" class="btn btn-secondary btn-sm" data-view-transcript data-lead-json="<?= $e($leadPayload) ?>">Details</button>
-                    <?php endif; ?>
+                    <button type="button" class="btn btn-secondary btn-sm" data-view-transcript data-lead-json="<?= $e($leadPayload) ?>">Details</button>
                     <?php if (isset($interviewMap[$lid])): ?>
                         <a class="btn btn-secondary btn-sm" href="/department?name=HR+Interview&amp;q=<?= rawurlencode((string) $lead['phone_e164']) ?>">Interview</a>
                     <?php endif; ?>
@@ -179,27 +177,6 @@ $phoneCallCounts = $phoneCallCounts ?? [];
                         </form>
                     <?php endif; ?>
                 </div>
-                <?php if ($historyItems !== []): ?>
-                    <details class="call-log-history">
-                        <summary>Call history (<?= count($historyItems) ?>)</summary>
-                        <div class="table-wrapper">
-                            <table class="la-table">
-                                <thead><tr><th>Call ID</th><th>Started (IST)</th><th>Provider status</th><th>Duration</th><th>Agent</th></tr></thead>
-                                <tbody>
-                                <?php foreach ($historyItems as $historyItem): ?>
-                                    <tr>
-                                        <td class="mono"><?= $e((string) $historyItem['provider_call_id']) ?></td>
-                                        <td><?= $e((string) $historyItem['call_started']) ?></td>
-                                        <td><?= $e((string) $historyItem['call_status']) ?></td>
-                                        <td><?= (int) $historyItem['call_duration'] ?> sec</td>
-                                        <td><?= $e((string) $historyItem['agent_name']) ?></td>
-                                    </tr>
-                                <?php endforeach; ?>
-                                </tbody>
-                            </table>
-                        </div>
-                    </details>
-                <?php endif; ?>
             </article>
         <?php endforeach; ?>
     <?php endif; ?>
