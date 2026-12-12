@@ -189,8 +189,9 @@ final class DepartmentController
         $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($vozonAgents, (string) ($dept['vozon_agent_id'] ?? ''));
 
         $allowedStages = StageCatalog::stagesFor($deptName);
+        $crmOnly = $req->query('crm') === '1';
         $stageFilter = $req->query('stage', $req->query('status'));
-        if ($stageFilter !== '' && !in_array($stageFilter, $allowedStages, true)) {
+        if ($stageFilter !== '' && !($crmOnly && $stageFilter === 'Not Called') && !in_array($stageFilter, $allowedStages, true)) {
             $stageFilter = '';
         }
 
@@ -206,18 +207,20 @@ final class DepartmentController
             'date_to' => $dateTo,
             'sort' => $sort,
             'q' => $q,
+            'crm_only' => $crmOnly,
+            'exclude_completed_interviews' => $deptName === 'HR Calling' && $crmOnly,
         ];
 
         // Keep HR Calling -> Interview Interested connected with candidates auto-routed to HR Interview
-        if ($deptName === 'HR Calling' && $stageFilter === 'Interview Interested' && $hrInterviewDeptId !== null) {
+        if ($deptName === 'HR Calling' && $stageFilter === 'Interview Interested' && $hrInterviewDeptId !== null && !$crmOnly) {
             unset($filters['department_id'], $filters['stage']);
             $filters['department_ids'] = [$deptId, $hrInterviewDeptId];
             $filters['interest'] = 'interested';
         }
 
         $view = $req->query('view');
-        // HR Calling is a single call log workspace with selection on each call card.
-        $showRecentCalls = $deptName === 'HR Calling' || $view === 'calls';
+        // HR Calling defaults to the call log workspace, unless CRM leads or contacts view is requested.
+        $showRecentCalls = !$crmOnly && ($view === 'calls' || ($deptName === 'HR Calling' && $view !== 'contacts'));
         $dir = $showRecentCalls
             ? ['rows' => [], 'total' => 0]
             : $this->c->leadRepo->searchDirectory($filters, 1, 200);
@@ -232,8 +235,8 @@ final class DepartmentController
         $stageCounts = $this->c->leadRepo->stageCounts($deptId);
         $agentCallSummary = null;
 
-        if ($deptName === 'HR Calling') {
-            $callableCount = 0; // HR Calling dials only explicitly selected call cards.
+        if ($deptName === 'HR Calling' && !$crmOnly) {
+            $callableCount = 0; // HR Calling call log dials only explicitly selected call cards.
         } elseif ($showRecentCalls) {
             $callableCount = $this->c->leadRepo->countForFilter($filters, true);
         } else {
@@ -334,12 +337,15 @@ final class DepartmentController
                 : ($rc['to_number'] ?: $rc['from_number']));
         }
         $phoneCallCounts = $this->c->callRepo->countByPhones($deptPhones);
+        $crmLeadsCount = $this->c->leadRepo->countCrmLeads($deptId, $deptName === 'HR Calling');
 
         return Response::html($this->c->view->render('departments/show', [
             'pageTitle' => $deptName . ' Lead Analyzer',
             'activeNav' => 'dept:' . $dept['slug'],
             'dept' => $dept,
             'allowedStages' => $allowedStages,
+            'crmOnly' => $crmOnly,
+            'crmLeadsCount' => $crmLeadsCount,
             'stageFilter' => $stageFilter,
             'sourceFilter' => $sourceFilter,
             'datePreset' => $datePreset,
@@ -474,6 +480,7 @@ final class DepartmentController
                     'source' => $source,
                     'date_preset' => $datePreset,
                     'q' => $q,
+                    'crm_only' => $req->postString('filter_crm') === '1',
                 ];
                 if ($deptName === 'HR Calling' && $stage === 'Interview Interested') {
                     $hrIv = $this->c->deptRepo->findByName('HR Interview');

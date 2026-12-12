@@ -33,6 +33,8 @@ $recentCalls = $recentCalls ?? [];
 $callHistory = $callHistory ?? [];
 $phoneCallCounts = $phoneCallCounts ?? [];
 $showRecentCalls = !empty($showRecentCalls);
+$crmOnly = !empty($crmOnly);
+$crmLeadsCount = (int) ($crmLeadsCount ?? 0);
 
 $agentFilter = (string) ($agentFilter ?? '');
 $callAgents = $callAgents ?? [];
@@ -47,9 +49,12 @@ $currentParams = array_filter([
     'date_to' => $dateTo,
     'sort' => $sort !== 'latest_call' ? $sort : '',
     'q' => $search,
+    'crm' => $crmOnly ? '1' : '',
     'view' => $showRecentCalls ? 'calls' : 'contacts',
 ], static fn (string $v): bool => $v !== '');
 $currentUrl = '/department?' . http_build_query($currentParams);
+$crmToggleUrl = '/department?' . http_build_query(['name' => $deptName, 'crm' => '1']);
+$allCallsBackUrl = '/department?' . http_build_query(['name' => $deptName]);
 $stageFilterUrl = static function (string $targetStage) use ($currentParams, $deptName): string {
     $params = $currentParams;
     $params['name'] = $deptName;
@@ -64,7 +69,7 @@ $stageFilterUrl = static function (string $targetStage) use ($currentParams, $de
 $dateFilterUrl = static function (string $preset) use ($currentParams, $deptName): string {
     $params = $currentParams;
     $params['name'] = $deptName;
-    unset($params['date_from'], $params['date_to'], $params['date_preset'], $params['call_page']);
+    unset($params['date_from'], $params['date_to'], $params['date_preset'], $params['call_page'], $params['crm']);
     if ($preset !== '') {
         $params['date_preset'] = $preset;
     }
@@ -169,6 +174,11 @@ $stageDotClass = static function (string $st): string {
                     <span class="la-pill-cnt"><?= $cnt ?></span>
                 </a>
             <?php endforeach; ?>
+            <a href="<?= $e($crmToggleUrl) ?>" class="la-pill <?= $crmOnly ? 'active' : '' ?>">
+                <span class="dot pill-dot-info"></span>
+                <span>From CRM</span>
+                <span class="la-pill-cnt"><?= $crmLeadsCount ?></span>
+            </a>
         </div>
         <?php endif; ?>
 
@@ -203,7 +213,7 @@ $stageDotClass = static function (string $st): string {
                 </form>
             <?php endif; ?>
             <?php if ($canLaunch): ?>
-                <button type="button" id="btnOpenCallBatch" class="btn la-btn-call" data-default-count="<?= $callableCount ?>" <?= $isHrCalling ? 'data-require-selection="1"' : '' ?>>
+                <button type="button" id="btnOpenCallBatch" class="btn la-btn-call" data-default-count="<?= $callableCount ?>" <?= ($isHrCalling && !$crmOnly) ? 'data-require-selection="1"' : '' ?>>
                     <span class="dot dot-warning"></span>
                     Call (<span id="callBatchCountBadge"><?= $callableCount ?></span>)
                 </button>
@@ -214,15 +224,32 @@ $stageDotClass = static function (string $st): string {
     <?php if ($isHrCalling): ?>
         <div class="la-pill-group" role="navigation" aria-label="Call date filters">
             <?php foreach (['' => 'All time', 'today' => 'Today ' . $todayLabel, 'yesterday' => 'Yesterday ' . $yesterdayLabel, '7d' => 'Last 7 days', '30d' => 'Last 30 days'] as $preset => $label): ?>
-                <a href="<?= $e($dateFilterUrl($preset)) ?>" class="la-pill <?= $datePreset === $preset && ($preset !== '' || ($dateFrom === '' && $dateTo === '')) ? 'active' : '' ?>"><?= $e($label) ?><?php if ($preset === ''): ?> <span class="la-pill-cnt"><?= $allTimeCallsCount ?></span><?php elseif ($preset === 'today'): ?> <span class="la-pill-cnt"><?= (int) ($stats['today_calls'] ?? 0) ?></span><?php elseif ($preset === 'yesterday'): ?> <span class="la-pill-cnt"><?= (int) ($stats['yesterday_calls'] ?? 0) ?></span><?php endif; ?></a>
+                <a href="<?= $e($dateFilterUrl($preset)) ?>" class="la-pill <?= !$crmOnly && $datePreset === $preset && ($preset !== '' || ($dateFrom === '' && $dateTo === '')) ? 'active' : '' ?>"><?= $e($label) ?><?php if ($preset === ''): ?> <span class="la-pill-cnt"><?= $allTimeCallsCount ?></span><?php elseif ($preset === 'today'): ?> <span class="la-pill-cnt"><?= (int) ($stats['today_calls'] ?? 0) ?></span><?php elseif ($preset === 'yesterday'): ?> <span class="la-pill-cnt"><?= (int) ($stats['yesterday_calls'] ?? 0) ?></span><?php endif; ?></a>
             <?php endforeach; ?>
+            <a href="<?= $e($crmToggleUrl) ?>" class="la-pill <?= $crmOnly ? 'active' : '' ?>">
+                <span class="dot pill-dot-info"></span>
+                <span>From CRM</span>
+                <span class="la-pill-cnt"><?= $crmLeadsCount ?></span>
+            </a>
         </div>
+        <?php if ($crmOnly): ?>
+            <div class="la-pill-group" role="navigation" aria-label="CRM lead status filters">
+                <a href="<?= $e($stageFilterUrl('')) ?>" class="la-pill <?= $stageFilter === '' ? 'active' : '' ?>">All CRM Leads</a>
+                <a href="<?= $e($stageFilterUrl('Not Called')) ?>" class="la-pill <?= $stageFilter === 'Not Called' ? 'active' : '' ?>"><span class="dot pill-dot-muted"></span> Not Called</a>
+                <?php foreach ($allowedStages as $st): ?>
+                    <a href="<?= $e($stageFilterUrl($st)) ?>" class="la-pill <?= $stageFilter === $st ? 'active' : '' ?>"><span class="dot <?= $stageDotClass($st) ?>"></span> <?= $e($st) ?></a>
+                <?php endforeach; ?>
+            </div>
+        <?php endif; ?>
     <?php endif; ?>
 
     <search>
         <form method="GET" action="/department" class="la-search-row">
             <input type="hidden" name="name" value="<?= $e($deptName) ?>">
             <input type="hidden" name="view" value="<?= $showRecentCalls ? 'calls' : 'contacts' ?>">
+            <?php if ($crmOnly): ?>
+                <input type="hidden" name="crm" value="1">
+            <?php endif; ?>
             <?php if ($datePreset !== '' && $dateFrom === '' && $dateTo === ''): ?>
                 <input type="hidden" name="date_preset" value="<?= $e($datePreset) ?>">
             <?php endif; ?>
@@ -418,7 +445,11 @@ endif; ?>
 >
     <div class="pagination">
         <div class="inline-form">
-            <?php if ($isHrCalling): ?>
+            <?php if ($isHrCalling && $crmOnly): ?>
+                <strong>HR Calling · From CRM Leads</strong>
+                <span class="text-muted"><?= (int) $totalMatching ?> CRM lead(s)</span>
+                <a href="<?= $e($allCallsBackUrl) ?>" class="btn btn-secondary btn-sm">← All Calls</a>
+            <?php elseif ($isHrCalling): ?>
                 <strong><?= $e($boundAgentLabel !== '' ? ('HR Calling · ' . $boundAgentLabel . ' Calls') : 'HR Calling · All Calls') ?></strong>
                 <label class="inline-form text-muted"><input type="checkbox" id="selectVisibleContacts" aria-label="Select all visible calls"> Select all callable</label>
                 <span class="text-muted"><?= (int) ($totalCallsCount ?? count($recentCalls)) ?> calls</span>
@@ -535,10 +566,17 @@ endif; ?>
                                     <strong class="mono"><?= $e((string) $lead['phone_e164']) ?></strong>
                                     <span class="badge <?= $leadPhoneCalls > 0 ? 'badge-info' : 'badge-neutral' ?> call-count-badge" title="Total calls to this number"><?= $leadPhoneCalls ?> <?= $leadPhoneCalls === 1 ? 'call' : 'calls' ?></span>
                                 </div>
+                                <?php
+                                $isFromCrm = !empty($lead['api_key_id']) || !empty($lead['external_id']);
+                                $displayStageLabel = ($leadPhoneCalls === 0 && $st === 'Pending Call') ? 'Not Called' : $st;
+                                ?>
                                 <div class="text-muted">
                                     <?= $e((string) $lead['name']) ?>
                                     <?= !empty($lead['city']) ? ' · ' . $e((string) $lead['city']) : '' ?>
                                     · <span class="badge badge-info"><?= $e((string) $lead['source']) ?></span>
+                                    <?php if ($isFromCrm): ?>
+                                        <span class="badge badge-success">From CRM</span>
+                                    <?php endif; ?>
                                 </div>
                                 <?php if ((int) $lead['do_not_call'] === 1): ?>
                                     <span class="badge badge-danger">Do Not Call</span>
@@ -546,7 +584,7 @@ endif; ?>
                             </td>
                             <td data-label="Stage">
                                 <div class="mb-12">
-                                    <span class="stage-pill <?= $dotCls ?>"><i class="dot"></i> <?= $e($st) ?></span>
+                                    <span class="stage-pill <?= $displayStageLabel === 'Not Called' ? 'pill-dot-muted' : $dotCls ?>"><i class="dot"></i> <?= $e($displayStageLabel) ?></span>
                                 </div>
                                 <?php if ($canEdit && (string) ($lead['department_name'] ?? $deptName) === $deptName): ?>
                                     <form method="POST" action="/department/stage" class="inline-form" data-save-on-change>
@@ -658,6 +696,7 @@ endif; ?>
         <input type="hidden" name="department" value="<?= $e($deptName) ?>">
         <input type="hidden" name="selected_ids" id="callBatchSelectedIds" value="[]">
         <input type="hidden" name="filter_stage" value="<?= $e($stageFilter) ?>">
+        <input type="hidden" name="filter_crm" value="<?= $crmOnly ? '1' : '' ?>">
         <input type="hidden" name="filter_source" value="<?= $e($sourceFilter) ?>">
         <input type="hidden" name="filter_date_preset" value="<?= $e($datePreset) ?>">
         <input type="hidden" name="filter_q" value="<?= $e($search) ?>">

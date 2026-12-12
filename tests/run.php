@@ -2550,6 +2550,68 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
 
     $dashAfter = $kernel->handle(new Request('GET', '/', [], [], [], []));
     $t->assertTrue(str_contains($dashAfter->body(), 'TODAY INTERVIEW DONE'), 'Performance Matrices must include TODAY INTERVIEW DONE column');
+
+    // 6. CRM Push to HR Calling -> From CRM filter, Not Called status, and Campaign Call Batch
+    $hrCallingDept = $c->deptRepo->findByName('HR Calling');
+    $hrKey = $c->apiKeyRepo->create('HR CRM Push', (int) $hrCallingDept['id'], 'Client CRM', ['leads:ingest'], 120, 1);
+    $crmPushRes = $kernel->handle(new Request(
+        'POST',
+        '/api/v1/crm/hr-calling',
+        [],
+        [],
+        [],
+        ['HTTP_X_API_KEY' => $hrKey['raw_key'], 'HTTP_ACCEPT' => 'application/json'],
+        json_encode([
+            'name' => 'CRM Fresh Candidate',
+            'phone' => '+919810090999',
+            'city' => 'Indore',
+            'external_id' => 'crm-hr-999',
+        ])
+    ));
+    $t->assertSame(202, $crmPushRes->status(), 'HR Calling CRM push must return 202');
+    $crmPushJson = json_decode($crmPushRes->body(), true);
+    $t->assertSame('queued', $crmPushJson['automatic_call_status'] ?? '', 'Fresh CRM lead must queue auto-call');
+    $crmLeadId = (int) ($crmPushJson['lead_id'] ?? 0);
+    $t->assertTrue($crmLeadId > 0);
+
+    $hrDefaultPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
+    $t->assertSame(200, $hrDefaultPage->status());
+    $t->assertTrue(str_contains($hrDefaultPage->body(), 'From CRM'), 'HR Calling must display From CRM filter pill');
+
+    $hrCrmPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'crm' => '1'], [], [], []));
+    $t->assertSame(200, $hrCrmPage->status());
+    $t->assertTrue(str_contains($hrCrmPage->body(), 'CRM Fresh Candidate'), 'From CRM view must list newly pushed uncalled CRM lead');
+    $t->assertTrue(str_contains($hrCrmPage->body(), 'Not Called'), 'Uncalled CRM lead must show Not Called status');
+    $t->assertTrue(str_contains($hrCrmPage->body(), 'badge-success">From CRM</span>'), 'CRM lead must display From CRM badge');
+
+    $hrNotCalledPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'crm' => '1', 'stage' => 'Not Called'], [], [], []));
+    $t->assertSame(200, $hrNotCalledPage->status());
+    $t->assertTrue(str_contains($hrNotCalledPage->body(), 'CRM Fresh Candidate'), 'Not Called filter must include uncalled CRM lead');
+    $t->assertTrue(!str_contains($hrNotCalledPage->body(), 'Repeat Caller'), 'Not Called filter must exclude already called/completed leads');
+
+    $c->deptRepo->updateSettings((int) $hrCallingDept['id'], '00:00', '23:59', 'agent_hr_live', true);
+    $beforeCrmBatch = $vozon->outboundCalls;
+    $crmBatchRes = $kernel->handle(new Request('POST', '/department/call-batch', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Calling',
+        'selected_ids' => '[]',
+        'filter_crm' => '1',
+        'filter_stage' => 'Not Called',
+        'launch_agent_id' => 'agent_hr_live',
+        'campaign_name' => 'CRM Not Called Batch',
+    ], [], []));
+    // Note: HR Calling call-batch requires explicit selected_ids; selecting CRM lead dials immediately
+    $t->assertSame(302, $crmBatchRes->status());
+    $crmSelectedBatchRes = $kernel->handle(new Request('POST', '/department/call-batch', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Calling',
+        'selected_ids' => json_encode([$crmLeadId]),
+        'filter_crm' => '1',
+        'launch_agent_id' => 'agent_hr_live',
+        'campaign_name' => 'CRM Selected Batch',
+    ], [], []));
+    $t->assertSame(302, $crmSelectedBatchRes->status());
+    $t->assertSame($beforeCrmBatch + 1, $vozon->outboundCalls, 'Selected CRM lead batch must dial immediately');
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

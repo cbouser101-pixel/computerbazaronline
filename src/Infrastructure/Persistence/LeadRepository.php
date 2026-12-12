@@ -278,10 +278,18 @@ final class LeadRepository
             $params[] = $status;
         }
         $stage = trim((string) ($filters['stage'] ?? ''));
-        if ($stage !== '') {
+        if ($stage === 'Not Called') {
+            $clauses[] = "l.call_status = 'Pending Call' AND NOT EXISTS (SELECT 1 FROM `calls` c_nc WHERE c_nc.lead_id = l.id AND c_nc.deleted_at IS NULL)";
+        } elseif ($stage !== '') {
             $clauses[] = '(l.department_stage = ? OR l.call_status = ?)';
             $params[] = $stage;
             $params[] = $stage;
+        }
+        if (!empty($filters['crm_only'])) {
+            $clauses[] = "(l.api_key_id IS NOT NULL OR (l.external_id IS NOT NULL AND l.external_id <> ''))";
+        }
+        if (!empty($filters['exclude_completed_interviews'])) {
+            $clauses[] = "NOT EXISTS (SELECT 1 FROM `interviews` icomp WHERE icomp.lead_id = l.id AND icomp.stage = 'Completed')";
         }
         $interest = (string) ($filters['interest'] ?? '');
         if ($interest === 'interested') {
@@ -686,6 +694,20 @@ final class LeadRepository
             'avg_duration' => (int) round((float) ($row['avg_duration'] ?? 0)),
             'max_duration' => (int) ($row['max_duration'] ?? 0),
         ];
+    }
+
+    public function countCrmLeads(int $departmentId, bool $excludeCompletedInterviews = false): int
+    {
+        $sql = "SELECT COUNT(*) FROM `leads` l
+                WHERE l.department_id = ?
+                  AND l.deleted_at IS NULL
+                  AND (l.api_key_id IS NOT NULL OR (l.external_id IS NOT NULL AND l.external_id <> ''))"
+            . ($excludeCompletedInterviews
+                ? " AND NOT EXISTS (SELECT 1 FROM `interviews` icomp WHERE icomp.lead_id = l.id AND icomp.stage = 'Completed')"
+                : '');
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute([$departmentId]);
+        return (int) $stmt->fetchColumn();
     }
 
     /** @return array{total_data:int,today_data:int} */

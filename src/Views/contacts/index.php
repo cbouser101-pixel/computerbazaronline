@@ -190,6 +190,9 @@ $canCamp = RbacPolicy::can($user, 'campaigns.manage');
                             </td>
                             <td data-label="Source">
                                 <span class="badge badge-info"><?= $e((string) $l['source']) ?></span>
+                                <?php if (!empty($l['api_key_id']) || !empty($l['external_id'])): ?>
+                                    <span class="badge badge-success">From CRM</span>
+                                <?php endif; ?>
                                 <div class="text-muted"><?= $e((string) $l['department_name']) ?></div>
                             </td>
                             <td data-label="Candidate">
@@ -217,7 +220,11 @@ $canCamp = RbacPolicy::can($user, 'campaigns.manage');
                                 <?php endif; ?>
                             </td>
                             <td data-label="Outcome">
-                                <span class="badge <?= $badgeClass ?>"><?= $e($st) ?></span>
+                                <?php
+                                $isUncalledCrm = ($contactPhoneCalls === 0 && $st === 'Pending Call');
+                                $outcomeDisplay = $isUncalledCrm ? 'Not Called' : $st;
+                                ?>
+                                <span class="badge <?= $isUncalledCrm ? 'badge-neutral' : $badgeClass ?>"><?= $e($outcomeDisplay) ?></span>
                                 <?php if ((int) $l['call_duration'] > 0): ?>
                                     <div class="text-muted mono"><?= (int) $l['call_duration'] ?>s</div>
                                 <?php endif; ?>
