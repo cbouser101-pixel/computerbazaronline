@@ -146,7 +146,7 @@ final class CsvImportService
                 'source' => $source,
                 'ai_notes' => 'Ingested via CSV Upload',
                 'do_not_call' => $doNotCall,
-            ], $enqueueAutoCalls, $actorUserId, $actorName, $ip);
+            ], $enqueueAutoCalls, $actorUserId, $actorName, $ip, null, 'csv');
 
             if (!$res['ok']) {
                 $skipped++;

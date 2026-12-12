@@ -42,7 +42,7 @@ final class LeadIngestionService
      * @param array<string, mixed> $input
      * @return array{ok: bool, error?: string, lead_id?: int, deduplicated?: bool, auto_call_queued?: bool, department?: string, source?: string}
      */
-    public function ingest(array $input, bool $enqueueAutoCall = true, ?int $actorUserId = null, string $actorName = 'api', string $ip = '', ?int $apiKeyId = null): array
+    public function ingest(array $input, bool $enqueueAutoCall = true, ?int $actorUserId = null, string $actorName = 'api', string $ip = '', ?int $apiKeyId = null, string $origin = 'api', ?int $connectorId = null): array
     {
         $name = Sanitizer::cleanString((string) ($input['name'] ?? ''), 120);
         $phoneRaw = Sanitizer::cleanString((string) ($input['phone'] ?? ''), 40);
@@ -77,6 +77,15 @@ final class LeadIngestionService
             return ['ok' => false, 'error' => 'external_id must be a string or number.'];
         }
         $externalId = Sanitizer::cleanString((string) $externalIdRaw, 150);
+        if (!in_array($origin, ['crm', 'api', 'manual', 'csv'], true)) {
+            $origin = 'api';
+        }
+        $originKey = $externalId !== ''
+            ? $origin . ':' . ($connectorId !== null ? 'connector:' . $connectorId : 'key:' . (int) $apiKeyId) . ':' . $externalId
+            : ($origin === 'crm'
+                ? 'crm:' . ($connectorId !== null ? 'connector:' . $connectorId : 'key:' . (int) $apiKeyId)
+                    . ':contact:' . hash('sha256', $phoneE164 . '|' . mb_strtolower($name))
+                : '');
         $customFields = $input['custom_fields'] ?? [];
         if (!is_array($customFields) || count($customFields) > 50) {
             return ['ok' => false, 'error' => 'custom_fields must be an object with no more than 50 fields.'];
@@ -106,14 +115,28 @@ final class LeadIngestionService
             $consent,
             $doNotCall,
             $externalId,
+            $origin,
+            $originKey,
+            $connectorId,
             $customFieldsJson,
             $customFields,
             $apiKeyId,
             $enqueueAutoCall
         ): array {
-            $existing = ($apiKeyId !== null && $externalId !== '')
-                ? $this->leads->findByExternalReference($apiKeyId, $externalId)
-                : $this->leads->findByPhoneInDepartments($phoneE164, [$deptId]);
+            $existing = $originKey !== '' ? $this->leads->findByOriginKey($originKey) : null;
+            if ($existing === null && $apiKeyId !== null && $externalId !== '') {
+                $existing = $this->leads->findByExternalReference($apiKeyId, $externalId);
+            }
+            if ($existing === null) {
+                $phoneMatch = $this->leads->findByPhoneInDepartments($phoneE164, [$deptId]);
+                // A shared phone can belong to different candidates. A new CRM reference
+                // matches by phone only when the existing name identifies the same person.
+                if ($phoneMatch !== null && ($origin !== 'crm'
+                    || strcasecmp(trim((string) $phoneMatch['name']), $name) === 0
+                    || in_array((string) $phoneMatch['name'], ['', 'Name unavailable'], true))) {
+                    $existing = $phoneMatch;
+                }
+            }
             if ($existing !== null) {
                 $existingId = (int) $existing['id'];
                 $pdo = $this->db->pdo();
@@ -140,7 +163,18 @@ final class LeadIngestionService
                 if ($resolvedDeptName === 'HR Interview') {
                     $this->applyInterviewFields($existingId, $customFields);
                 }
-                return ['lead_id' => $existingId, 'deduplicated' => true, 'queued' => false, 'do_not_call' => $effectiveDoNotCall];
+                if ($origin === 'crm' && $apiKeyId !== null && $externalId !== '' && empty($existing['api_key_id'])) {
+                    $pdo->prepare('UPDATE `leads` SET `api_key_id` = ?, `external_id` = ? WHERE `id` = ?')
+                        ->execute([$apiKeyId, $externalId, $existingId]);
+                }
+                $this->leads->recordOrigin($existingId, $origin, $originKey !== '' ? $originKey : $origin . ':lead:' . $existingId, $connectorId, $externalId !== '' ? $externalId : null);
+                $queued = false;
+                if ($origin === 'crm' && $enqueueAutoCall && !$effectiveDoNotCall && (int) $dept['auto_call_enabled'] === 1
+                    && $this->jobs->latestStatusForLead($existingId) === null
+                    && (string) ($existing['vozon_call_id'] ?? '') === '') {
+                    $queued = $this->jobs->enqueue($existingId, $deptId, null, 'auto:lead:' . $existingId, 'auto_new_lead', 1);
+                }
+                return ['lead_id' => $existingId, 'deduplicated' => true, 'queued' => $queued, 'do_not_call' => $effectiveDoNotCall];
             }
 
             $leadId = $this->leads->create([
@@ -160,6 +194,7 @@ final class LeadIngestionService
                 'external_id' => $externalId !== '' ? $externalId : null,
                 'custom_fields_json' => $customFieldsJson,
             ]);
+            $this->leads->recordOrigin($leadId, $origin, $originKey !== '' ? $originKey : $origin . ':lead:' . $leadId, $connectorId, $externalId !== '' ? $externalId : null);
 
             if ($resolvedDeptName === 'HR Interview') {
                 $this->applyInterviewFields($leadId, $customFields);

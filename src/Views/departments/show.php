@@ -24,6 +24,7 @@ $canDeleteCall = RbacPolicy::can($user, 'calls.delete');
 
 $dateFrom = (string) ($dateFrom ?? '');
 $dateTo = (string) ($dateTo ?? '');
+$dateMode = (string) ($dateMode ?? 'activity');
 $sort = (string) ($sort ?? 'latest_call');
 $calMonth = (string) ($calMonth ?? substr(Clock::istTodayDate(), 0, 7));
 $calendarDays = $calendarDays ?? [];
@@ -34,6 +35,7 @@ $callHistory = $callHistory ?? [];
 $phoneCallCounts = $phoneCallCounts ?? [];
 $showRecentCalls = !empty($showRecentCalls);
 $crmOnly = !empty($crmOnly);
+$originFilter = (string) ($originFilter ?? '');
 $crmLeadsCount = (int) ($crmLeadsCount ?? 0);
 $crmSummary = $crmSummary ?? [];
 
@@ -48,13 +50,14 @@ $currentParams = array_filter([
     'date_preset' => $datePreset,
     'date_from' => $dateFrom,
     'date_to' => $dateTo,
+    'date_mode' => $isHrCalling && $dateMode === 'call' ? 'call' : '',
     'sort' => $sort !== 'latest_call' ? $sort : '',
     'q' => $search,
-    'crm' => $crmOnly ? '1' : '',
+    'origin' => $originFilter,
     'view' => $showRecentCalls ? 'calls' : 'contacts',
 ], static fn (string $v): bool => $v !== '');
 $currentUrl = '/department?' . http_build_query($currentParams);
-$crmToggleUrl = '/department?' . http_build_query(['name' => $deptName, 'crm' => '1']);
+$crmToggleUrl = '/department?' . http_build_query(['name' => $deptName, 'origin' => 'crm']);
 $allCallsBackUrl = '/department?' . http_build_query(['name' => $deptName]);
 $stageFilterUrl = static function (string $targetStage) use ($currentParams, $deptName): string {
     $params = $currentParams;
@@ -233,7 +236,7 @@ $stageDotClass = static function (string $st): string {
                 <span class="la-pill-cnt"><?= $crmLeadsCount ?></span>
             </a>
         </div>
-        <?php if ($crmOnly): ?>
+        <?php if ($crmOnly && !$isHrCalling): ?>
             <div class="la-pill-group" role="navigation" aria-label="CRM lead status filters">
                 <a href="<?= $e($stageFilterUrl('')) ?>" class="la-pill <?= $stageFilter === '' ? 'active' : '' ?>">All <span class="la-pill-cnt"><?= (int) ($crmSummary['total'] ?? $totalMatching) ?></span></a>
                 <a href="<?= $e($stageFilterUrl('Not Called')) ?>" class="la-pill <?= $stageFilter === 'Not Called' ? 'active' : '' ?>"><span class="dot pill-dot-muted"></span> Not Called <span class="la-pill-cnt"><?= (int) ($crmSummary['Not Called'] ?? 0) ?></span></a>
@@ -248,9 +251,6 @@ $stageDotClass = static function (string $st): string {
         <form method="GET" action="/department" class="la-search-row">
             <input type="hidden" name="name" value="<?= $e($deptName) ?>">
             <input type="hidden" name="view" value="<?= $showRecentCalls ? 'calls' : 'contacts' ?>">
-            <?php if ($crmOnly): ?>
-                <input type="hidden" name="crm" value="1">
-            <?php endif; ?>
             <?php if ($datePreset !== '' && $dateFrom === '' && $dateTo === ''): ?>
                 <input type="hidden" name="date_preset" value="<?= $e($datePreset) ?>">
             <?php endif; ?>
@@ -265,12 +265,25 @@ $stageDotClass = static function (string $st): string {
                 <span class="text-muted">to</span>
                 <input id="deptDateTo" name="date_to" type="date" value="<?= $e($dateTo) ?>" class="form-control" aria-label="To date">
             </div>
+            <?php if ($isHrCalling): ?>
+                <select name="date_mode" class="form-control" data-auto-submit="1" aria-label="Date filter type">
+                    <option value="activity" <?= $dateMode === 'activity' ? 'selected' : '' ?>>Latest activity date</option>
+                    <option value="call" <?= $dateMode === 'call' ? 'selected' : '' ?>>Any call date</option>
+                </select>
+            <?php endif; ?>
             <select id="deptSourceSel" name="source" class="form-control" data-auto-submit="1" aria-label="Source Channel">
                 <option value="">All Sources</option>
                 <?php foreach ($sources as $src): ?>
                     <option value="<?= $e($src) ?>" <?= $sourceFilter === $src ? 'selected' : '' ?>><?= $e($src) ?></option>
                 <?php endforeach; ?>
             </select>
+            <?php if ($isHrCalling): ?>
+                <select name="origin" class="form-control" data-auto-submit="1" aria-label="Record origin">
+                    <?php foreach (['' => 'All origins', 'crm' => 'CRM', 'api' => 'API', 'manual' => 'Manual', 'csv' => 'CSV', 'vozon' => 'Vozon'] as $originValue => $originLabel): ?>
+                        <option value="<?= $e($originValue) ?>" <?= $originFilter === $originValue ? 'selected' : '' ?>><?= $e($originLabel) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            <?php endif; ?>
             <select id="deptSortSel" name="sort" class="form-control" data-auto-submit="1" aria-label="Sort order">
                 <option value="latest_call" <?= $sort === 'latest_call' ? 'selected' : '' ?>>Sort: Latest activity</option>
                 <option value="id_desc" <?= $sort === 'id_desc' ? 'selected' : '' ?>>Sort: Newest lead</option>
@@ -295,6 +308,9 @@ $stageDotClass = static function (string $st): string {
         Connected Vozon agent <strong><?= $e($boundAgentLabel) ?></strong> has no Outbound/Both phone number linked in Vozon — outbound calls will fail until you link a number to <strong><?= $e($boundAgentLabel) ?></strong> in Vozon Dashboard → Phone Numbers<?= $phoneEnabledAgents !== [] ? (' (currently linked to: ' . $e(implode(', ', $phoneEnabledAgents)) . ')') : '' ?>.
     </div>
 <?php endif; ?>
+<?php if ($isHrCalling): ?>
+    <?php require __DIR__ . '/_hr_activity_summary.php'; ?>
+<?php else: ?>
 <?php if ($isHrCalling && $crmOnly): ?>
     <div class="hr-scope-bar" role="status">
         <span><strong>From CRM · <?= $e($periodLabel) ?> (IST)</strong> · <?= (int) $totalMatching ?> matching <?= (int) $totalMatching === 1 ? 'lead' : 'leads' ?><?= $stageFilter !== '' ? (' · ' . $e($stageFilter)) : '' ?></span>
@@ -473,6 +489,8 @@ $stageDotClass = static function (string $st): string {
 </div>
 <?php endif; ?>
 
+<?php endif; ?>
+
 <?php if (!$isHrCalling && $showCalendar):
     $calBaseParams = $currentParams;
     $calDateParam = 'date_from';
@@ -494,15 +512,10 @@ endif; ?>
 >
     <div class="pagination">
         <div class="inline-form">
-            <?php if ($isHrCalling && $crmOnly): ?>
-                <strong>HR Calling · From CRM Leads</strong>
-                <label class="inline-form text-muted"><input type="checkbox" id="selectVisibleContacts" aria-label="Select all visible CRM leads"> Select all callable</label>
-                <span class="text-muted"><?= (int) $totalMatching ?> CRM lead(s)</span>
-                <a href="<?= $e($allCallsBackUrl) ?>" class="btn btn-secondary btn-sm">← All Calls</a>
-            <?php elseif ($isHrCalling): ?>
-                <strong><?= $e($boundAgentLabel !== '' ? ('HR Calling · ' . $boundAgentLabel . ' Calls') : 'HR Calling · All Calls') ?></strong>
-                <label class="inline-form text-muted"><input type="checkbox" id="selectVisibleContacts" aria-label="Select all visible calls"> Select all callable</label>
-                <span class="text-muted"><?= (int) ($totalCallsCount ?? count($recentCalls)) ?> calls</span>
+            <?php if ($isHrCalling): ?>
+                <strong>HR Calling · Candidate activity</strong>
+                <label class="inline-form text-muted"><input type="checkbox" id="selectVisibleContacts" aria-label="Select visible candidates"> Select all callable</label>
+                <span class="text-muted"><?= (int) $totalMatching ?> candidate(s)</span>
             <?php else: ?>
                 <a href="<?= $e($recentUrl) ?>" class="btn btn-sm <?= $showRecentCalls ? 'btn-primary' : 'btn-secondary' ?>">All Calls (<?= (int) ($totalCallsCount ?? count($recentCalls)) ?>)</a>
                 <a href="<?= $e($contactsUrl) ?>" class="btn btn-sm <?= !$showRecentCalls ? 'btn-primary' : 'btn-secondary' ?>">Contacts (<?= (int) $totalMatching ?>)</a>
@@ -511,7 +524,9 @@ endif; ?>
         <span class="text-muted"><span id="liveSyncStatusBadge"><?= (int) ($liveSig['active_calls'] ?? 0) > 0 ? ('Live · ' . (int) $liveSig['active_calls'] . ' active call(s)') : (!empty($syncStatus['success']) ? 'Live Vozon sync active' : 'Syncing latest Vozon calls...') ?></span></span>
     </div>
 
-    <?php if ($showRecentCalls): ?>
+    <?php if ($isHrCalling): ?>
+        <?php require __DIR__ . '/_crm_leads_inline.php'; ?>
+    <?php elseif ($showRecentCalls): ?>
         <?php require __DIR__ . '/_recent_inline.php'; ?>
     <?php elseif ($crmOnly): ?>
         <?php require __DIR__ . '/_crm_leads_inline.php'; ?>

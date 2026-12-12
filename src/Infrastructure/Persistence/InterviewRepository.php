@@ -388,6 +388,7 @@ final class InterviewRepository
     public function listFiltered(string $stageFilter = '', int $limit = 200, string $sourceFilter = '', string $search = '', string $scheduledDate = '', string $interestDate = '', string $callFilter = ''): array
     {
         $sql = "SELECT i.*, l.name, l.phone_e164 AS phone, l.source, l.city, l.call_status, l.call_duration,
+                       (SELECT GROUP_CONCAT(DISTINCT lo.origin) FROM `lead_origins` lo WHERE lo.lead_id = l.id) AS origin_labels,
                        l.ai_notes, l.interest_summary, l.transcript, l.recording_url, l.vozon_call_id, l.do_not_call
                 FROM `interviews` i
                 INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL";

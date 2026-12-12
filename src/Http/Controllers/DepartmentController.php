@@ -75,6 +75,7 @@ final class DepartmentController
         if (!in_array($sort, ['latest_call', 'id_desc', 'id_asc', 'name_asc', 'duration_desc'], true)) {
             $sort = 'latest_call';
         }
+        $dateMode = $deptName === 'HR Calling' && $req->query('date_mode') === 'call' ? 'call' : 'activity';
         $calMonth = trim($req->query('cal_month'));
         if (!preg_match('/^\d{4}-\d{2}$/', $calMonth)) {
             $calMonth = substr($dateFrom !== '' ? $dateFrom : Clock::istTodayDate(), 0, 7);
@@ -190,8 +191,15 @@ final class DepartmentController
 
         $allowedStages = StageCatalog::stagesFor($deptName);
         $crmOnly = $req->query('crm') === '1';
+        $originFilter = $crmOnly ? 'crm' : trim($req->query('origin'));
+        if (!in_array($originFilter, ['', 'crm', 'api', 'manual', 'csv', 'vozon'], true)) {
+            $originFilter = '';
+        }
+        if ($deptName === 'HR Calling') {
+            $crmOnly = $originFilter === 'crm';
+        }
         $stageFilter = $req->query('stage', $req->query('status'));
-        if ($stageFilter !== '' && !($crmOnly && $stageFilter === 'Not Called') && !in_array($stageFilter, $allowedStages, true)) {
+        if ($stageFilter !== '' && !($deptName === 'HR Calling' && in_array($stageFilter, ['Not Called', 'Queued', 'Calling', 'Dispatch Failed'], true)) && !in_array($stageFilter, $allowedStages, true)) {
             $stageFilter = '';
         }
 
@@ -205,27 +213,32 @@ final class DepartmentController
             'date_preset' => $datePreset,
             'date_from' => $dateFrom,
             'date_to' => $dateTo,
+            'date_mode' => $dateMode,
             'sort' => $sort,
             'q' => $q,
             'crm_only' => $crmOnly,
             'exclude_completed_interviews' => $deptName === 'HR Calling' && $crmOnly,
         ];
-
-        // Keep HR Calling -> Interview Interested connected with candidates auto-routed to HR Interview
-        if ($deptName === 'HR Calling' && $stageFilter === 'Interview Interested' && $hrInterviewDeptId !== null && !$crmOnly) {
-            unset($filters['department_id'], $filters['stage']);
-            $filters['department_ids'] = [$deptId, $hrInterviewDeptId];
-            $filters['interest'] = 'interested';
+        if ($deptName === 'HR Calling') {
+            unset($filters['department_id'], $filters['exclude_completed_interviews']);
+            $filters['hr_calling_activity'] = $deptId;
+            $filters['origin'] = $originFilter;
         }
 
         $view = $req->query('view');
         // HR Calling defaults to the call log workspace, unless CRM leads or contacts view is requested.
-        $showRecentCalls = !$crmOnly && ($view === 'calls' || ($deptName === 'HR Calling' && $view !== 'contacts'));
+        $showRecentCalls = $deptName !== 'HR Calling' && !$crmOnly && $view === 'calls';
+        $activityPage = max(1, min(10000, (int) $req->query('activity_page', '1')));
+        $activityPageSize = $deptName === 'HR Calling' ? 50 : 200;
         $dir = $showRecentCalls
             ? ['rows' => [], 'total' => 0]
-            : $this->c->leadRepo->searchDirectory($filters, 1, 200);
+            : $this->c->leadRepo->searchDirectory($filters, $deptName === 'HR Calling' ? $activityPage : 1, $activityPageSize);
+        if ($deptName === 'HR Calling' && $activityPage > max(1, (int) ceil((int) $dir['total'] / $activityPageSize))) {
+            $activityPage = max(1, (int) ceil((int) $dir['total'] / $activityPageSize));
+            $dir = $this->c->leadRepo->searchDirectory($filters, $activityPage, $activityPageSize);
+        }
         $leadIds = array_map(static fn (array $r): int => (int) $r['id'], $dir['rows']);
-        $callHistory = $showRecentCalls ? [] : $this->c->callRepo->historyForLeads($leadIds, $deptId);
+        $callHistory = $showRecentCalls ? [] : $this->c->callRepo->historyForLeads($leadIds, $deptName === 'HR Calling' ? 0 : $deptId);
         $interviewMap = $deptName === 'HR Calling' && !$showRecentCalls ? $this->c->leadRepo->interviewMapForLeads($leadIds) : [];
 
         $boundAgentId = trim((string) ($dept['vozon_agent_id'] ?? ''));
@@ -235,7 +248,7 @@ final class DepartmentController
         $stageCounts = $this->c->leadRepo->stageCounts($deptId);
         $agentCallSummary = null;
 
-        if ($deptName === 'HR Calling' && !$crmOnly) {
+        if ($deptName === 'HR Calling') {
             $callableCount = 0; // HR Calling call log dials only explicitly selected call cards.
         } elseif ($showRecentCalls) {
             $callableCount = $this->c->leadRepo->countForFilter($filters, true);
@@ -249,7 +262,7 @@ final class DepartmentController
         }
 
         $campaigns = $this->c->campaignRepo->listAll($deptId, 'all', '');
-        $callLogFilters = $showRecentCalls ? [
+        $callLogFilters = ($showRecentCalls || $deptName === 'HR Calling') ? [
             'q' => $q,
             'source' => $sourceFilter,
             $deptName === 'HR Calling' ? 'outcome_stage' : 'stage' => $stageFilter,
@@ -337,10 +350,13 @@ final class DepartmentController
                 : ($rc['to_number'] ?: $rc['from_number']));
         }
         $phoneCallCounts = $this->c->callRepo->countByPhones($deptPhones);
-        $crmLeadsCount = $this->c->leadRepo->countCrmLeads($deptId, $deptName === 'HR Calling');
+        $crmLeadsCount = $deptName === 'HR Calling'
+            ? $this->c->leadRepo->countForFilter(['hr_calling_activity' => $deptId, 'origin' => 'crm'])
+            : $this->c->leadRepo->countCrmLeads($deptId);
         $crmSummary = $crmOnly
             ? $this->c->leadRepo->crmSummaryCounts($deptId, $filters, $deptName === 'HR Calling')
             : [];
+        $hrActivitySummary = $deptName === 'HR Calling' ? $this->c->leadRepo->hrActivitySummary($filters) : [];
 
         return Response::html($this->c->view->render('departments/show', [
             'pageTitle' => $deptName . ' Lead Analyzer',
@@ -348,6 +364,10 @@ final class DepartmentController
             'dept' => $dept,
             'allowedStages' => $allowedStages,
             'crmOnly' => $crmOnly,
+            'originFilter' => $originFilter,
+            'hrActivitySummary' => $hrActivitySummary,
+            'activityPage' => $activityPage,
+            'activityPageCount' => max(1, (int) ceil((int) $dir['total'] / $activityPageSize)),
             'crmLeadsCount' => $crmLeadsCount,
             'crmSummary' => $crmSummary,
             'stageFilter' => $stageFilter,
@@ -355,6 +375,7 @@ final class DepartmentController
             'datePreset' => $datePreset,
             'dateFrom' => $dateFrom,
             'dateTo' => $dateTo,
+            'dateMode' => $dateMode,
             'sort' => $sort,
             'calMonth' => $calMonth,
             'calendarDays' => $calendarDays,
@@ -514,6 +535,17 @@ final class DepartmentController
                 $deptName
             );
             return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode($deptName)));
+        }
+        if (in_array($deptName, ['HR Calling', 'HR Interview'], true)) {
+            foreach ($verifiedLeads as $verifiedLead) {
+                $id = (int) $verifiedLead['id'];
+                $job = $this->c->jobRepo->latestStatusForLead($id);
+                if (in_array((string) ($job['status'] ?? ''), ['queued', 'sending', 'uncertain'], true)
+                    || $this->c->callRepo->hasActiveForLead($id)) {
+                    $_SESSION['flash_err'] = 'A selected candidate already has a queued or active call. Review the selection before starting a new batch.';
+                    return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode($deptName)));
+                }
+            }
         }
         $leadIds = array_map(static fn (array $lead): int => (int) $lead['id'], $verifiedLeads);
 

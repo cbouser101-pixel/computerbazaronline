@@ -5,6 +5,7 @@ use LeadOps\Core\Clock;
 use LeadOps\Domain\Call\CallClassifier;
 use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Infrastructure\Persistence\CallRepository;
+use LeadOps\Security\RbacPolicy;
 use LeadOps\Security\Sanitizer;
 
 /** @var list<array<string, mixed>> $leads */
@@ -12,24 +13,26 @@ $leads = $leads ?? [];
 $callHistory = $callHistory ?? [];
 $phoneCallCounts = $phoneCallCounts ?? [];
 ?>
-<div class="call-card-grid" role="list" aria-label="CRM leads list">
+<div class="call-card-grid" role="list" aria-label="HR Calling candidate activity">
     <?php if ($leads === []): ?>
         <div class="call-log-empty">
-            No CRM leads match the selected filters in <?= $e($deptName) ?>.
+            No candidates match the selected filters in <?= $e($deptName) ?>.
         </div>
     <?php else: ?>
         <?php foreach ($leads as $lead):
             $lid = (int) $lead['id'];
-            $st = (string) ($lead['call_status'] ?? 'Pending Call');
+            $st = (string) ($lead['activity_state'] ?? $lead['call_status'] ?? 'Not Called');
             $leadCalls = $callHistory[$lid] ?? [];
-            $leadPhoneKey = CallRepository::phoneLookupKey((string) $lead['phone_e164']);
-            $leadPhoneCalls = $leadPhoneKey !== '' ? (int) ($phoneCallCounts[$leadPhoneKey] ?? count($leadCalls)) : count($leadCalls);
-            $isUncalled = ($leadPhoneCalls === 0 && $st === 'Pending Call');
-            $displayStage = $isUncalled ? 'Not Called' : $st;
+            $leadPhoneCalls = count($leadCalls);
+            $isUncalled = $st === 'Not Called';
+            $displayStage = $st;
+            $origins = array_values(array_filter(explode(',', (string) ($lead['origin_labels'] ?? ''))));
+            $dialBlocked = in_array($displayStage, ['Queued', 'Calling'], true);
+            $canEditLead = $canEdit && RbacPolicy::canAccessDepartment($user, (int) $lead['department_id']);
             $statusClass = match ($displayStage) {
                 'Interview Interested', 'Call Received' => 'pill-dot-success',
                 'Call Failed', 'Wrong Number', 'Not Interested' => 'pill-dot-danger',
-                'Not Received', 'Pending Call' => 'pill-dot-warning',
+                'Not Received', 'Pending Call', 'Queued', 'Dispatch Failed' => 'pill-dot-warning',
                 default => 'pill-dot-muted',
             };
             $durSec = (int) ($lead['call_duration'] ?? 0);
@@ -39,12 +42,15 @@ $phoneCallCounts = $phoneCallCounts ?? [];
             $transcriptTurns = CallClassifier::parseTurnsFromRaw($effectiveTranscript);
             $hasRecording = !empty($lead['call_id']) && (!empty($lead['call_recording_url']) || !empty($lead['recording_url']));
             $summaryText = trim((string) ($lead['interest_summary'] ?: ($lead['ai_notes'] ?: ($isUncalled ? 'Not called yet — ready for campaign' : 'Pending call result'))));
+            if ($displayStage === 'Dispatch Failed' && !empty($lead['latest_job_error'])) {
+                $summaryText = (string) $lead['latest_job_error'];
+            }
             $activityTs = (string) (!empty($lead['latest_call_at']) ? $lead['latest_call_at'] : $lead['created_at']);
             $startedIst = Clock::formatUtcToIst($activityTs, 'd M, h:i A');
             $isDnc = (int) ($lead['do_not_call'] ?? 0) === 1;
 
             $historyItems = [];
-            foreach (array_slice($leadCalls, 0, 15) as $historyCall) {
+            foreach ($leadCalls as $historyCall) {
                 $historyAnalysis = json_decode((string) ($historyCall['analysis_json'] ?? ''), true);
                 $historyAnalysis = is_array($historyAnalysis) ? $historyAnalysis : [];
                 $historyTranscript = trim((string) ($historyCall['transcription'] ?? ''));
@@ -56,6 +62,7 @@ $phoneCallCounts = $phoneCallCounts ?? [];
                 }
                 $historyItems[] = [
                     'call_id' => (int) $historyCall['id'],
+                    'provider_call_id' => (string) $historyCall['provider_call_id'],
                     'call_status' => (string) $historyCall['status'],
                     'call_duration' => (int) ($historyCall['duration_sec'] ?? 0),
                     'call_started' => Clock::formatUtcToIst((string) $historyCall['started_at'], 'M d, h:i A'),
@@ -96,14 +103,16 @@ $phoneCallCounts = $phoneCallCounts ?? [];
                             data-phone="<?= $e((string) $lead['phone_e164']) ?>"
                             data-name="<?= $e((string) $lead['name']) ?>"
                             data-dnc="<?= $isDnc ? '1' : '0' ?>"
-                            <?= $isDnc ? 'disabled' : '' ?>
+                            <?= $isDnc || $dialBlocked ? 'disabled' : '' ?>
                             aria-label="Select <?= $e((string) $lead['name']) ?>"
                         >
                     </label>
                     <div class="call-log-cell-copy">
-                        <span class="call-log-label">CRM Lead</span>
+                        <span class="call-log-label">Candidate</span>
                         <strong class="call-log-value">#<?= $lid ?></strong>
-                        <span class="badge badge-success">From CRM</span>
+                        <?php foreach ($origins as $origin): ?>
+                            <span class="badge <?= $origin === 'crm' ? 'badge-success' : 'badge-info' ?>"><?= $e($origin === 'crm' ? 'From CRM' : ucfirst($origin)) ?></span>
+                        <?php endforeach; ?>
                     </div>
                 </div>
                 <div class="call-log-cell">
@@ -116,11 +125,17 @@ $phoneCallCounts = $phoneCallCounts ?? [];
                     <span class="call-log-subvalue">
                         <?= $e((string) $lead['source']) ?><?= !empty($lead['city']) ? ' · ' . $e((string) $lead['city']) : '' ?>
                     </span>
+                    <?php if ($primaryCall !== null): ?>
+                        <span class="call-log-subvalue mono">Latest call: <?= $e((string) ($leadCalls[0]['provider_call_id'] ?? '')) ?></span>
+                    <?php endif; ?>
                 </div>
                 <div class="call-log-cell call-log-status">
                     <span class="call-log-label">Status</span>
                     <div class="call-log-status-pills">
                         <span class="stage-pill <?= $statusClass ?>"><i class="dot"></i> <?= $e($displayStage) ?></span>
+                        <?php if (isset($interviewMap[$lid])): ?>
+                            <span class="badge badge-info">Interview: <?= $e((string) $interviewMap[$lid]['stage']) ?></span>
+                        <?php endif; ?>
                         <?php if ($isDnc): ?>
                             <span class="badge badge-danger">Do Not Call</span>
                         <?php endif; ?>
@@ -142,26 +157,61 @@ $phoneCallCounts = $phoneCallCounts ?? [];
                     <?php endif; ?>
                 </div>
                 <div class="call-log-actions">
-                    <?php if ($canCall && !$isDnc): ?>
+                    <?php if ($canCall && !$isDnc && !$dialBlocked): ?>
                         <button type="button" class="btn btn-primary btn-sm" data-trigger-call data-lead-id="<?= $lid ?>" data-call-department="<?= $e($deptName) ?>" data-lead-name="<?= $e((string) $lead['name']) ?>" data-lead-phone="<?= $e((string) $lead['phone_e164']) ?>">Call</button>
                     <?php endif; ?>
                     <?php if ($leadCalls !== [] || $transcriptTurns !== [] || $hasRecording): ?>
                         <button type="button" class="btn btn-secondary btn-sm" data-view-transcript data-lead-json="<?= $e($leadPayload) ?>">Details</button>
                     <?php endif; ?>
+                    <?php if (isset($interviewMap[$lid])): ?>
+                        <a class="btn btn-secondary btn-sm" href="/department?name=HR+Interview&amp;q=<?= rawurlencode((string) $lead['phone_e164']) ?>">Interview</a>
+                    <?php endif; ?>
                     <?php if ($waDigits !== ''): ?>
                         <a href="https://wa.me/<?= $e($waDigits) ?>" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm" title="Open WhatsApp">WA</a>
                     <?php endif; ?>
-                    <?php if ($canEdit): ?>
+                    <?php if ($canEditLead): ?>
                         <form method="POST" action="/contacts/dnc" class="inline-form">
                             <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
                             <input type="hidden" name="lead_id" value="<?= $lid ?>">
-                            <input type="hidden" name="department" value="<?= $e($deptName) ?>">
+                            <input type="hidden" name="department" value="<?= $e((string) $lead['department_name']) ?>">
                             <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
                             <button type="submit" class="btn btn-secondary btn-sm"><?= $isDnc ? 'Allow' : 'DNC' ?></button>
                         </form>
                     <?php endif; ?>
                 </div>
+                <?php if ($historyItems !== []): ?>
+                    <details class="call-log-history">
+                        <summary>Call history (<?= count($historyItems) ?>)</summary>
+                        <div class="table-wrapper">
+                            <table class="la-table">
+                                <thead><tr><th>Call ID</th><th>Started (IST)</th><th>Provider status</th><th>Duration</th><th>Agent</th></tr></thead>
+                                <tbody>
+                                <?php foreach ($historyItems as $historyItem): ?>
+                                    <tr>
+                                        <td class="mono"><?= $e((string) $historyItem['provider_call_id']) ?></td>
+                                        <td><?= $e((string) $historyItem['call_started']) ?></td>
+                                        <td><?= $e((string) $historyItem['call_status']) ?></td>
+                                        <td><?= (int) $historyItem['call_duration'] ?> sec</td>
+                                        <td><?= $e((string) $historyItem['agent_name']) ?></td>
+                                    </tr>
+                                <?php endforeach; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                    </details>
+                <?php endif; ?>
             </article>
         <?php endforeach; ?>
     <?php endif; ?>
 </div>
+<?php if ($isHrCalling && (int) ($activityPageCount ?? 1) > 1): ?>
+    <nav class="pagination" aria-label="Candidate pages">
+        <span class="text-muted">Page <?= (int) $activityPage ?> of <?= (int) $activityPageCount ?></span>
+        <?php if ((int) $activityPage > 1): ?>
+            <a class="btn btn-secondary btn-sm" href="<?= $e('/department?' . http_build_query(array_merge($currentParams, ['activity_page' => (int) $activityPage - 1]))) ?>">Previous</a>
+        <?php endif; ?>
+        <?php if ((int) $activityPage < (int) $activityPageCount): ?>
+            <a class="btn btn-secondary btn-sm" href="<?= $e('/department?' . http_build_query(array_merge($currentParams, ['activity_page' => (int) $activityPage + 1]))) ?>">Next</a>
+        <?php endif; ?>
+    </nav>
+<?php endif; ?>

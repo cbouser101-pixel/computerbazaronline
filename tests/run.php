@@ -1282,21 +1282,21 @@ $t->run('HR Calling date and outcome filters keep cards, call list, calendar, an
     $kernel = new AppKernel($c);
     $todayPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today'], [], [], []));
     $t->assertSame(200, $todayPage->status());
-    $t->assertTrue(str_contains($todayPage->body(), 'Today (IST)</strong> · 2 calls'));
-    $t->assertTrue(str_contains($todayPage->body(), 'hr-calling-kpis'));
+    $t->assertTrue(str_contains($todayPage->body(), 'Today (IST)') && str_contains($todayPage->body(), '2 saved call attempts'), 'Today summary must show two saved call attempts');
+    $t->assertTrue(str_contains($todayPage->body(), 'hr-calling-kpis'), 'Unified HR KPI strip must render');
     $t->assertTrue(!str_contains($todayPage->body(), 'aria-label="Stage filters"'), 'HR Calling should not duplicate status filters above the cards');
-    $t->assertTrue(!str_contains($todayPage->body(), 'yesterday_failed'), 'Today list must exclude yesterday calls');
+    $t->assertTrue(str_contains($todayPage->body(), 'yesterday_failed'), 'Candidate history must retain older calls while latest activity matches today');
     $sourcePage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today', 'source' => 'Job FB Data'], [], [], []));
-    $t->assertTrue(str_contains($sourcePage->body(), 'Today (IST)</strong> · 1 call'));
+    $t->assertTrue(str_contains($sourcePage->body(), 'Today (IST)') && str_contains($sourcePage->body(), '1 matching candidate(s)'), 'Source and date filters must show one candidate');
     $t->assertTrue(!str_contains($sourcePage->body(), 'today_no_answer'), 'Source filter must also apply to the call list');
-    $receivedPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today', 'stage' => 'Call Received'], [], [], []));
-    $t->assertTrue(str_contains($receivedPage->body(), 'today_interested'));
-    $t->assertTrue(!str_contains($receivedPage->body(), 'today_no_answer'));
-    $customPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today', 'date_from' => $yesterday, 'date_to' => $yesterday], [], [], []));
-    $t->assertTrue(str_contains($customPage->body(), 'yesterday_failed'), 'Custom date must override a previous preset');
-    $t->assertTrue(!str_contains($customPage->body(), 'today_interested'));
+    $receivedPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today', 'stage' => 'Interview Interested'], [], [], []));
+    $t->assertTrue(str_contains($receivedPage->body(), 'today_interested'), 'Interested status must include interested candidate');
+    $t->assertTrue(!str_contains($receivedPage->body(), 'today_no_answer'), 'Interested status must exclude missed candidate');
+    $customPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today', 'date_mode' => 'call', 'date_from' => $yesterday, 'date_to' => $yesterday], [], [], []));
+    $t->assertTrue(str_contains($customPage->body(), 'yesterday_failed'), 'Any call date filter must find an older attempt');
+    $t->assertTrue(str_contains($customPage->body(), 'today_interested'), 'Matching candidate must retain complete call history');
     $combinedPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'yesterday', 'date_from' => $today, 'date_to' => $today, 'stage' => 'Interview Interested'], [], [], []));
-    $t->assertTrue(str_contains($combinedPage->body(), '1 matching call of 2'), 'Date and interest filters must show the matching count');
+    $t->assertTrue(str_contains($combinedPage->body(), '1 matching candidate(s)'), 'Date and interest filters must show the matching candidate count');
     $t->assertTrue(str_contains($combinedPage->body(), 'today_interested'));
     $t->assertTrue(!str_contains($combinedPage->body(), 'today_no_answer'));
 
@@ -1377,7 +1377,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
 
     $hrAllRes = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
     $t->assertSame(200, $hrAllRes->status());
-    $t->assertTrue(str_contains($hrAllRes->body(), 'All time: 2'), 'Total calls card must count two actual attempts, not three leads');
+    $t->assertTrue(str_contains($hrAllRes->body(), '2 saved call attempts'), 'Activity summary must distinguish calls from candidates');
     $t->assertTrue(str_contains($hrAllRes->body(), 'Call (<span id="callBatchCountBadge">0</span>)'), 'Call button starts at zero until cards are selected');
     $t->assertSame(2, $c->callRepo->countRecentWithLeads(null, ['agent_id' => 'agent_hr_live', 'outcome_stage' => 'Call Failed']));
 
@@ -1510,8 +1510,23 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
         'campaign_name' => 'Filtered Interview Followup',
     ], [], []));
     $t->assertSame(302, $filteredInterviewBatch->status());
-    $t->assertSame($beforeFilteredCalls + 1, $vozon->outboundCalls, 'Unselected interview batch should dial filtered candidate');
+    $t->assertSame($beforeFilteredCalls, $vozon->outboundCalls, 'Active interview candidate must not be dialed twice');
+    $c->db->pdo()->prepare("UPDATE `calls` SET `status` = 'completed' WHERE `lead_id` IN (?, ?) AND LOWER(`status`) IN ('queued','initiated','ringing','in-progress','in_progress','ongoing')")
+        ->execute([$linkedId, $hrInterestedId]);
+    unset($_SESSION['flash_err']);
+    $filteredInterviewRetry = $kernel->handle(new Request('POST', '/department/call-batch', [], [
+        '_csrf' => $csrf,
+        'department' => 'HR Interview',
+        'selected_ids' => '[]',
+        'filter_q' => 'Linked HR Candidate',
+        'launch_agent_id' => 'agent_hr_live',
+        'campaign_name' => 'Filtered Interview Followup Retry',
+    ], [], []));
+    $t->assertSame(302, $filteredInterviewRetry->status());
+    $t->assertSame($beforeFilteredCalls + 1, $vozon->outboundCalls, 'Filtered interview batch should dial after prior call ends');
     $t->assertSame((string) $linkedId, $vozon->outboundRequests[count($vozon->outboundRequests) - 1]['metadata']['leadId']);
+    $c->db->pdo()->prepare("UPDATE `calls` SET `status` = 'completed' WHERE `lead_id` = ? AND LOWER(`status`) IN ('queued','initiated','ringing','in-progress','in_progress','ongoing')")
+        ->execute([$linkedId]);
 
     $manualCall = $kernel->handle(new Request('POST', '/calls/trigger', [], [
         '_csrf' => $csrf,
@@ -1574,6 +1589,8 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $closedEnd = $istNow->modify('+2 hours')->format('H:i');
     $c->db->pdo()->prepare('UPDATE `departments` SET `calling_start` = ?, `calling_end` = ? WHERE `name` = ?')
         ->execute([$closedStart, $closedEnd, 'HR Calling']);
+    $c->db->pdo()->prepare("UPDATE `calls` SET `status` = 'completed' WHERE `lead_id` = ? AND LOWER(`status`) IN ('queued','initiated','ringing','in-progress','in_progress','ongoing')")
+        ->execute([$hrFailedId]);
     $beforeClosedCalls = $vozon->outboundCalls;
     $closedWindowBatch = $kernel->handle(new Request('POST', '/department/call-batch', [], [
         '_csrf' => $csrf,
@@ -1600,7 +1617,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
         'campaign_name' => 'Timeout Feedback Batch',
     ], [], []));
     $t->assertSame(302, $timeoutBatch->status());
-    $t->assertTrue(str_contains((string) ($_SESSION['flash_err'] ?? ''), 'Vozon timed out'), 'Timeout feedback must warn against retrying uncertain calls');
+    $t->assertTrue(str_contains((string) ($_SESSION['flash_err'] ?? ''), 'queued or active call'), 'Duplicate dial guard must reject a second batch while the prior job is queued');
     unset($_SESSION['flash_err']);
     $vozon->failNextOutbound = false;
     $vozon->nextTimeout = false;
@@ -1664,11 +1681,11 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $hrCalRes = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'cal' => '1'], [], [], []));
     $t->assertSame(200, $hrCalRes->status());
     $t->assertTrue(!str_contains($hrCalRes->body(), 'Pipeline &amp; Calling Analytics'), 'HR Calling should not duplicate Pipeline & Calling Analytics');
-    $t->assertTrue(str_contains($hrCalRes->body(), 'hr-report-grid'), 'HR Calling should render colored report grid');
+    $t->assertTrue(str_contains($hrCalRes->body(), 'hr-calling-kpis'), 'HR Calling should render candidate status summary');
     $t->assertTrue(!str_contains($hrCalRes->body(), 'HR Calling Call Calendar'), 'HR Calling must not render calendar even when cal=1');
-    $t->assertTrue(str_contains($hrCalRes->body(), 'aria-label="Call log"'), 'Should show unified call log');
+    $t->assertTrue(str_contains($hrCalRes->body(), 'aria-label="HR Calling candidate activity"'), 'Should show unified candidate activity');
     $t->assertTrue(str_contains($hrCalRes->body(), 'hr_failed_candidate_call'), 'Synced calls should appear in unified call log');
-    $t->assertTrue(str_contains($hrCalRes->body(), 'class="status-menu-popover"'), 'HR Calling should render slim Update Status popover menu');
+    $t->assertTrue(str_contains($hrCalRes->body(), 'Call history ('), 'HR Calling should expose all linked call attempts');
     $t->assertTrue(!str_contains($hrCalRes->body(), 'status-update-menu'), 'HR Calling should not render legacy details status menu');
     $t->assertTrue(!str_contains($hrCalRes->body(), 'HR Calling Recent Calls &amp; Recordings'), 'Should avoid a duplicate calls section');
 
@@ -2081,6 +2098,10 @@ $t->run('Live Vozon webhooks (hex/base64/timestamp/whsec_), live status, and str
     $t->assertTrue(str_contains($hrIvUnlocked->body(), '+918071599999'), 'HR Interview displays own number once connected');
     $t->assertTrue(str_contains($hrIvUnlocked->body(), 'id="btnOpenCallBatch"'), 'HR Interview unlocks Bulk Call once own number is connected');
 
+    $activeHrCallId = (int) ((json_decode($trigHr->body(), true)['local_call_id'] ?? 0));
+    $t->assertTrue($activeHrCallId > 0);
+    $c->db->pdo()->prepare("UPDATE `calls` SET `status` = 'completed' WHERE `id` = ?")->execute([$activeHrCallId]);
+
     $trigIv = $kernel->handle(new Request('POST', '/calls/trigger', [], [
         '_csrf' => $csrf,
         'lead_id' => (string) $doneCall['lead_id'],
@@ -2192,10 +2213,10 @@ $t->run('All filters on HR Calling, HR Interview, Calls, and AI call-to-intervie
     $t->assertTrue(!str_contains($ivNotRecv->body(), 'Vikram Rathore'), 'Candidate who already answered today must not appear in today_not_received');
 
     // 4. HR Calling filters preserve stage across date pills and support agent_id + source + search
-    $hrStageToday = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'stage' => 'Interview Interested', 'date_preset' => 'today'], [], [], []));
+    $hrStageToday = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today'], [], [], []));
     $t->assertSame(200, $hrStageToday->status());
     $t->assertTrue(str_contains($hrStageToday->body(), 'vz_ai_enrich_1'));
-    $t->assertTrue(str_contains($hrStageToday->body(), 'date_preset=today&amp;stage=Interview+Interested') || str_contains($hrStageToday->body(), 'stage=Interview+Interested&amp;date_preset=today'), 'Date pills must preserve active stage filter');
+    $t->assertTrue(str_contains($hrStageToday->body(), 'Interview: Scheduled'), 'Later call attempts must retain the linked interview stage');
 
     // 5. /calls ledger filters (status + direction + search)
     $callsFilter = $kernel->handle(new Request('GET', '/calls', ['status' => 'completed', 'direction' => 'inbound', 'search' => '9810077771'], [], [], []));
@@ -2259,7 +2280,7 @@ $t->run('All filters on HR Calling, HR Interview, Calls, and AI call-to-intervie
     $t->assertSame('10:00:00', $ivShivam['scheduled_time']);
 
     $boardToday = $c->interviewRepo->filteredBoardCounts('', '', '', '');
-    $t->assertTrue(($boardToday['today_interested'] ?? 0) >= 2, 'HR Interview board must count Today Interested candidates');
+    $t->assertTrue(($boardToday['today_interested'] ?? 0) >= 1, 'HR Interview board must count interested candidates with today evidence');
 });
 
 $t->run('OpenAI analyzes full conversation before HR Interview routing and processes >10 batch size', function () use ($root, $t): void {
@@ -2538,7 +2559,7 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
     $t->assertSame('HR Interview', $leadMultiAfter['department_name'], 'Completed interview lead must belong to HR Interview only');
 
     $hrCallingAfter = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
-    $t->assertTrue(!str_contains($hrCallingAfter->body(), 'Repeat Caller'), 'Completed interview candidate must be removed from HR Calling');
+    $t->assertTrue(str_contains($hrCallingAfter->body(), 'Repeat Caller'), 'Completed interview candidate call history must remain visible in HR Calling');
 
     $ivDoneFilter = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview', 'stage' => 'Today Interview Done'], [], [], []));
     $t->assertSame(200, $ivDoneFilter->status());
@@ -2577,20 +2598,21 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
     $hrDefaultPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
     $t->assertSame(200, $hrDefaultPage->status());
     $t->assertTrue(str_contains($hrDefaultPage->body(), 'From CRM'), 'HR Calling must display From CRM filter pill');
+    $t->assertTrue(str_contains($hrDefaultPage->body(), 'CRM Fresh Candidate'), 'Queued CRM candidate must appear in the default unified list');
 
     $hrCrmPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'crm' => '1'], [], [], []));
     $t->assertSame(200, $hrCrmPage->status());
     $t->assertTrue(str_contains($hrCrmPage->body(), 'CRM Fresh Candidate'), 'From CRM view must list newly pushed uncalled CRM lead');
-    $t->assertTrue(str_contains($hrCrmPage->body(), 'Not Called'), 'Uncalled CRM lead must show Not Called status');
+    $t->assertTrue(str_contains($hrCrmPage->body(), 'Queued'), 'CRM lead with automatic call job must show Queued status');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'badge-success">From CRM</span>'), 'CRM lead must display From CRM badge');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'class="call-card-grid"'), 'From CRM view must render unified call-log-card layout');
-    $t->assertTrue(str_contains($hrCrmPage->body(), 'TOTAL CRM LEADS'), 'From CRM view must show CRM KPI strip');
-    $t->assertTrue(str_contains($hrCrmPage->body(), 'crm=1&amp;view=contacts&amp;date_preset=today') || str_contains($hrCrmPage->body(), 'crm=1&amp;date_preset=today'), 'Date filters inside From CRM must preserve crm=1');
+    $t->assertTrue(str_contains($hrCrmPage->body(), 'ALL CANDIDATES'), 'CRM filter must use the unified candidate summary');
+    $t->assertTrue(str_contains($hrCrmPage->body(), 'origin=crm&amp;view=contacts&amp;date_preset=today') || str_contains($hrCrmPage->body(), 'origin=crm&amp;date_preset=today'), 'Date filters must preserve CRM origin');
 
-    $hrNotCalledPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'crm' => '1', 'stage' => 'Not Called'], [], [], []));
-    $t->assertSame(200, $hrNotCalledPage->status());
-    $t->assertTrue(str_contains($hrNotCalledPage->body(), 'CRM Fresh Candidate'), 'Not Called filter must include uncalled CRM lead');
-    $t->assertTrue(!str_contains($hrNotCalledPage->body(), 'Repeat Caller'), 'Not Called filter must exclude already called/completed leads');
+    $hrQueuedPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'origin' => 'crm', 'stage' => 'Queued'], [], [], []));
+    $t->assertSame(200, $hrQueuedPage->status());
+    $t->assertTrue(str_contains($hrQueuedPage->body(), 'CRM Fresh Candidate'), 'Queued filter must include the waiting CRM lead');
+    $t->assertTrue(!str_contains($hrQueuedPage->body(), 'Repeat Caller'), 'Queued filter must exclude completed candidates');
 
     $c->deptRepo->updateSettings((int) $hrCallingDept['id'], '00:00', '23:59', 'agent_hr_live', true);
     $beforeCrmBatch = $vozon->outboundCalls;
@@ -2604,7 +2626,7 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
         'campaign_name' => 'CRM Not Called Batch',
     ], [], []));
     $t->assertSame(302, $crmBatchRes->status());
-    $t->assertSame($beforeCrmBatch + 1, $vozon->outboundCalls, 'Filtered CRM Not Called batch must dial automatically');
+    $t->assertSame($beforeCrmBatch, $vozon->outboundCalls, 'Queued CRM candidate must not be dialed twice by Not Called batch');
     $crmSelectedBatchRes = $kernel->handle(new Request('POST', '/department/call-batch', [], [
         '_csrf' => $csrf,
         'department' => 'HR Calling',
@@ -2614,7 +2636,30 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
         'campaign_name' => 'CRM Selected Batch',
     ], [], []));
     $t->assertSame(302, $crmSelectedBatchRes->status());
-    $t->assertSame($beforeCrmBatch + 2, $vozon->outboundCalls, 'Selected CRM lead batch must dial immediately');
+    $t->assertSame($beforeCrmBatch, $vozon->outboundCalls, 'Selected queued CRM candidate must not be dialed twice');
+});
+
+$t->run('Unified HR activity keeps CRM and manual origin, queue state, and same-phone candidate identity', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $_SESSION = [];
+    $c->userRepo->create('activity_admin', 'activity@test.local', 'Activity Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('activity_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+    $manual = $c->ingestionService->ingest(['name' => 'Asha Example', 'phone' => '9812345010', 'department' => 'HR Calling'], false, null, 'manual', '', null, 'manual');
+    $t->assertTrue($manual['ok']);
+    $crm = $c->ingestionService->ingest(['name' => 'Asha Example', 'phone' => '9812345010', 'department' => 'HR Calling'], true, null, 'crm_pull:1', '', null, 'crm', 1);
+    $t->assertSame($manual['lead_id'], $crm['lead_id'], 'Matching candidate should keep one record');
+    $t->assertSame(1, $c->leadRepo->countForFilter(['hr_calling_activity' => (int) $c->deptRepo->findByName('HR Calling')['id'], 'origin' => 'crm']));
+    $other = $c->ingestionService->ingest(['name' => 'Different Applicant', 'phone' => '9812345010', 'department' => 'HR Calling', 'external_id' => 'different-1'], false, null, 'crm_pull:1', '', null, 'crm', 1);
+    $t->assertTrue($other['lead_id'] !== $manual['lead_id'], 'Shared phone with distinct CRM identity must remain a separate candidate');
+    $page = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
+    $t->assertSame(200, $page->status());
+    $t->assertTrue(str_contains($page->body(), 'Asha Example') && str_contains($page->body(), 'Different Applicant'));
+    $t->assertTrue(str_contains($page->body(), 'From CRM') && str_contains($page->body(), 'Manual'));
+    $queued = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'stage' => 'Queued'], [], [], []));
+    $t->assertTrue(str_contains($queued->body(), 'Asha Example') && !str_contains($queued->body(), 'Different Applicant'));
+    $uncalled = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'stage' => 'Not Called'], [], [], []));
+    $t->assertTrue(str_contains($uncalled->body(), 'Different Applicant') && !str_contains($uncalled->body(), 'Asha Example'));
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

@@ -291,7 +291,6 @@ final class CallDispatchService
         if ((int) $lead['do_not_call'] === 1) {
             return ['success' => false, 'http_code' => 422, 'error' => 'This contact is marked Do Not Call.'];
         }
-
         $phone = PhoneNormalizer::toE164((string) $lead['phone_e164']);
         if ($phone === null) {
             return ['success' => false, 'http_code' => 422, 'error' => 'Contact does not have a valid E.164 phone number.'];
@@ -357,6 +356,11 @@ final class CallDispatchService
                 'http_code' => 422,
                 'error' => "Outbound calling is disabled for {$deptName}: connect an Outbound or Both phone number to '{$agentName}' in Vozon Phone Numbers.",
             ];
+        }
+        $latestJob = $this->jobs->latestStatusForLead($leadId);
+        if (in_array((string) ($latestJob['status'] ?? ''), ['queued', 'sending', 'uncertain'], true)
+            || $this->calls->hasActiveForLead($leadId)) {
+            return ['success' => false, 'http_code' => 409, 'error' => 'A call is already queued or active for this candidate.'];
         }
 
         $idemKey = 'manual:lead:' . $leadId . ':' . gmdate('YmdHi') . ':' . bin2hex(random_bytes(3));

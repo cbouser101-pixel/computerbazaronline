@@ -852,6 +852,7 @@ final class VozonSyncService
                     'recording_url' => $recording !== '' ? $recording : null,
                     'transcript' => $transcript !== '' ? $transcript : null,
                 ]);
+                $this->leads->recordOrigin($leadId, 'vozon', 'vozon:call:' . $callId);
                 $created = true;
 
                 if (!$awaitingOpenAi && $mappedOutcome === 'Interview Interested' && $deptName === 'HR Calling') {

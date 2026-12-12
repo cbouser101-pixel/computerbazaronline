@@ -62,6 +62,24 @@ final class LeadRepository
         return $row ?: null;
     }
 
+    public function findByOriginKey(string $originKey): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT l.* FROM `lead_origins` o INNER JOIN `leads` l ON l.id = o.lead_id WHERE o.origin_key = ? AND l.deleted_at IS NULL LIMIT 1');
+        $stmt->execute([$originKey]);
+        return $stmt->fetch() ?: null;
+    }
+
+    public function recordOrigin(int $leadId, string $origin, string $originKey, ?int $connectorId = null, ?string $externalId = null): void
+    {
+        $stmt = $this->pdo->prepare('SELECT `lead_id` FROM `lead_origins` WHERE `origin_key` = ? LIMIT 1');
+        $stmt->execute([$originKey]);
+        if ($stmt->fetchColumn() !== false) {
+            return;
+        }
+        $this->pdo->prepare('INSERT INTO `lead_origins` (`lead_id`, `origin`, `origin_key`, `connector_id`, `external_id`, `created_at`) VALUES (?, ?, ?, ?, ?, ?)')
+            ->execute([$leadId, $origin, $originKey, $connectorId, $externalId, Clock::utcNow()]);
+    }
+
     /**
      * Find lead matching phone strictly within one or more department IDs.
      *
@@ -132,9 +150,10 @@ final class LeadRepository
     public function searchDirectory(array $filters, int $page = 1, int $perPage = 25): array
     {
         [$whereSql, $params] = $this->buildDirectoryWhere($filters);
+        $hrActivity = !empty($filters['hr_calling_activity']);
 
         $sortMap = [
-            'latest_call' => 'COALESCE((SELECT MAX(cs.started_at) FROM `calls` cs WHERE cs.lead_id = l.id AND cs.deleted_at IS NULL), l.created_at) DESC, l.id DESC',
+            'latest_call' => ($hrActivity ? $this->hrActivityDateSql() : 'COALESCE((SELECT MAX(cs.started_at) FROM `calls` cs WHERE cs.lead_id = l.id AND cs.deleted_at IS NULL), l.created_at)') . ' DESC, l.id DESC',
             'id_desc' => 'l.id DESC',
             'id_asc' => 'l.id ASC',
             'name_asc' => 'l.name ASC, l.id DESC',
@@ -148,6 +167,9 @@ final class LeadRepository
 
         $offset = max(0, ($page - 1) * $perPage);
         $dataSql = "SELECT l.*, d.name AS department_name,
+                           (SELECT GROUP_CONCAT(DISTINCT lo.origin) FROM `lead_origins` lo WHERE lo.lead_id = l.id) AS origin_labels,
+                           " . $this->hrActivityStateSql() . " AS activity_state,
+                           (SELECT j.last_error FROM `outbound_call_jobs` j WHERE j.lead_id = l.id ORDER BY j.id DESC LIMIT 1) AS latest_job_error,
                            (SELECT MAX(cm.started_at) FROM `calls` cm WHERE cm.lead_id = l.id AND cm.deleted_at IS NULL) AS latest_call_at,
                            (SELECT q.status FROM `outbound_call_jobs` q WHERE q.lead_id = l.id ORDER BY q.id DESC LIMIT 1) AS auto_call_status,
                            COALESCE(
@@ -250,8 +272,12 @@ final class LeadRepository
         $clauses = ['l.deleted_at IS NULL'];
         $params = [];
 
+        $hrCallingDeptId = (int) ($filters['hr_calling_activity'] ?? 0);
         $deptIds = $filters['department_ids'] ?? null;
-        if (is_array($deptIds) && $deptIds !== []) {
+        if ($hrCallingDeptId > 0) {
+            $clauses[] = '(l.department_id = ? OR EXISTS (SELECT 1 FROM `calls` hc WHERE hc.lead_id = l.id AND hc.department_id = ? AND hc.deleted_at IS NULL))';
+            array_push($params, $hrCallingDeptId, $hrCallingDeptId);
+        } elseif (is_array($deptIds) && $deptIds !== []) {
             $cleanIds = array_values(array_filter(array_map('intval', $deptIds), static fn (int $x): bool => $x > 0));
             if ($cleanIds !== []) {
                 $ph = implode(',', array_fill(0, count($cleanIds), '?'));
@@ -277,16 +303,26 @@ final class LeadRepository
             $clauses[] = 'l.call_status = ?';
             $params[] = $status;
         }
+        $origin = trim((string) ($filters['origin'] ?? ''));
+        if (in_array($origin, ['crm', 'api', 'manual', 'csv', 'vozon'], true)) {
+            $clauses[] = 'EXISTS (SELECT 1 FROM `lead_origins` lo WHERE lo.lead_id = l.id AND lo.origin = ?)';
+            $params[] = $origin;
+        }
         $stage = trim((string) ($filters['stage'] ?? ''));
-        if ($stage === 'Not Called') {
-            $clauses[] = "l.call_status = 'Pending Call' AND NOT EXISTS (SELECT 1 FROM `calls` c_nc WHERE c_nc.lead_id = l.id AND c_nc.deleted_at IS NULL)";
+        if ($hrCallingDeptId > 0 && $stage !== '') {
+            $clauses[] = $this->hrActivityStateSql() . ' = ?';
+            $params[] = $stage;
+        } elseif ($stage === 'Not Called') {
+            $clauses[] = "NOT EXISTS (SELECT 1 FROM `calls` c_nc WHERE c_nc.lead_id = l.id AND c_nc.deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM `outbound_call_jobs` j_nc WHERE j_nc.lead_id = l.id AND j_nc.status IN ('queued','sending','accepted','uncertain'))";
+        } elseif ($stage === 'Queued') {
+            $clauses[] = "NOT EXISTS (SELECT 1 FROM `calls` c_q WHERE c_q.lead_id = l.id AND c_q.deleted_at IS NULL) AND EXISTS (SELECT 1 FROM `outbound_call_jobs` j_q WHERE j_q.lead_id = l.id AND j_q.status IN ('queued','sending','accepted','uncertain'))";
         } elseif ($stage !== '') {
             $clauses[] = '(l.department_stage = ? OR l.call_status = ?)';
             $params[] = $stage;
             $params[] = $stage;
         }
         if (!empty($filters['crm_only'])) {
-            $clauses[] = "(l.api_key_id IS NOT NULL OR (l.external_id IS NOT NULL AND l.external_id <> ''))";
+            $clauses[] = "EXISTS (SELECT 1 FROM `lead_origins` lo_crm WHERE lo_crm.lead_id = l.id AND lo_crm.origin = 'crm')";
         }
         if (!empty($filters['exclude_completed_interviews'])) {
             $clauses[] = "NOT EXISTS (SELECT 1 FROM `interviews` icomp WHERE icomp.lead_id = l.id AND icomp.stage = 'Completed')";
@@ -320,51 +356,102 @@ final class LeadRepository
         } elseif ($duration === 'long') {
             $clauses[] = 'l.call_duration > 120';
         }
+        $activityDateColumn = $hrCallingDeptId > 0 ? $this->hrActivityDateSql() : 'l.created_at';
         $datePreset = trim((string) ($filters['date_preset'] ?? ''));
-        if ($datePreset === 'today') {
-            [$startUtc, $endUtc] = Clock::istDayRangeUtc();
-            $clauses[] = 'l.created_at BETWEEN ? AND ?';
-            $params[] = $startUtc;
-            $params[] = $endUtc;
-        } elseif ($datePreset === 'yesterday') {
-            $yestIst = (new \DateTimeImmutable('-1 day', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
-            [$startUtc, $endUtc] = Clock::istDayRangeUtc($yestIst);
-            $clauses[] = 'l.created_at BETWEEN ? AND ?';
-            $params[] = $startUtc;
-            $params[] = $endUtc;
-        } elseif ($datePreset === '7d') {
-            $fromIst = (new \DateTimeImmutable('-6 days', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
-            [$startUtc, $endUtc] = Clock::istRangeUtc($fromIst, Clock::istTodayDate());
-            $clauses[] = 'l.created_at BETWEEN ? AND ?';
-            $params[] = $startUtc;
-            $params[] = $endUtc;
-        } elseif ($datePreset === '30d') {
-            $fromIst = (new \DateTimeImmutable('-29 days', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
-            [$startUtc, $endUtc] = Clock::istRangeUtc($fromIst, Clock::istTodayDate());
-            $clauses[] = 'l.created_at BETWEEN ? AND ?';
-            $params[] = $startUtc;
-            $params[] = $endUtc;
-        }
         $dateFrom = trim((string) ($filters['date_from'] ?? ''));
-        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom)) {
-            [$startUtc] = Clock::istDayRangeUtc($dateFrom);
-            $clauses[] = 'l.created_at >= ?';
-            $params[] = $startUtc;
-        }
         $dateTo = trim((string) ($filters['date_to'] ?? ''));
-        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) {
-            [, $endUtc] = Clock::istDayRangeUtc($dateTo);
-            $clauses[] = 'l.created_at <= ?';
-            $params[] = $endUtc;
+        $startUtc = null;
+        $endUtc = null;
+        if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom) || preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) {
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateFrom)) {
+                [$startUtc] = Clock::istDayRangeUtc($dateFrom);
+            }
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateTo)) {
+                [, $endUtc] = Clock::istDayRangeUtc($dateTo);
+            }
+        } elseif ($datePreset === 'today') {
+            [$startUtc, $endUtc] = Clock::istDayRangeUtc();
+        } elseif ($datePreset === 'yesterday') {
+            $day = (new \DateTimeImmutable('-1 day', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            [$startUtc, $endUtc] = Clock::istDayRangeUtc($day);
+        } elseif (in_array($datePreset, ['7d', '30d'], true)) {
+            $days = $datePreset === '7d' ? 6 : 29;
+            $from = (new \DateTimeImmutable('-' . $days . ' days', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            [$startUtc, $endUtc] = Clock::istRangeUtc($from, Clock::istTodayDate());
+        }
+        $callDateMode = $hrCallingDeptId > 0 && ($filters['date_mode'] ?? '') === 'call';
+        if ($callDateMode && ($startUtc !== null || $endUtc !== null)) {
+            $callWhere = ['dc.lead_id = l.id', 'dc.deleted_at IS NULL'];
+            if ($startUtc !== null) {
+                $callWhere[] = 'dc.started_at >= ?';
+                $params[] = $startUtc;
+            }
+            if ($endUtc !== null) {
+                $callWhere[] = 'dc.started_at <= ?';
+                $params[] = $endUtc;
+            }
+            $clauses[] = 'EXISTS (SELECT 1 FROM `calls` dc WHERE ' . implode(' AND ', $callWhere) . ')';
+        } else {
+            if ($startUtc !== null) {
+                $clauses[] = $activityDateColumn . ' >= ?';
+                $params[] = $startUtc;
+            }
+            if ($endUtc !== null) {
+                $clauses[] = $activityDateColumn . ' <= ?';
+                $params[] = $endUtc;
+            }
         }
         $q = trim((string) ($filters['q'] ?? ''));
         if ($q !== '') {
             $term = '%' . $q . '%';
-            $clauses[] = '(l.name LIKE ? OR l.phone_e164 LIKE ? OR l.phone_raw LIKE ? OR l.email LIKE ? OR l.city LIKE ? OR l.ai_notes LIKE ?)';
-            array_push($params, $term, $term, $term, $term, $term, $term);
+            $clauses[] = '(l.name LIKE ? OR l.phone_e164 LIKE ? OR l.phone_raw LIKE ? OR l.email LIKE ? OR l.city LIKE ? OR l.ai_notes LIKE ? OR l.external_id LIKE ? OR EXISTS (SELECT 1 FROM `calls` cq WHERE cq.lead_id = l.id AND cq.provider_call_id LIKE ? AND cq.deleted_at IS NULL))';
+            array_push($params, $term, $term, $term, $term, $term, $term, $term, $term);
         }
 
         return ['WHERE ' . implode(' AND ', $clauses), $params];
+    }
+
+    private function hrActivityDateSql(): string
+    {
+        $callAt = '(SELECT MAX(ca.started_at) FROM `calls` ca WHERE ca.lead_id = l.id AND ca.deleted_at IS NULL)';
+        $jobAt = '(SELECT MAX(ja.created_at) FROM `outbound_call_jobs` ja WHERE ja.lead_id = l.id)';
+        return "CASE WHEN COALESCE($jobAt, '') > COALESCE($callAt, '') THEN $jobAt ELSE COALESCE($callAt, l.created_at) END";
+    }
+
+    private function hrActivityStateSql(): string
+    {
+        $hrDept = "(SELECT id FROM `departments` WHERE name = 'HR Calling' LIMIT 1)";
+        $hasCall = "EXISTS (SELECT 1 FROM `calls` ac WHERE ac.lead_id = l.id AND ac.department_id = $hrDept AND ac.deleted_at IS NULL)";
+        $latestJob = '(SELECT aj.status FROM `outbound_call_jobs` aj WHERE aj.lead_id = l.id ORDER BY aj.id DESC LIMIT 1)';
+        $latestJobAt = '(SELECT aj.created_at FROM `outbound_call_jobs` aj WHERE aj.lead_id = l.id ORDER BY aj.id DESC LIMIT 1)';
+        $latestCall = "(SELECT ax.status FROM `calls` ax WHERE ax.lead_id = l.id AND ax.department_id = $hrDept AND ax.deleted_at IS NULL ORDER BY ax.started_at DESC, ax.id DESC LIMIT 1)";
+        $latestCallAt = "(SELECT ax.started_at FROM `calls` ax WHERE ax.lead_id = l.id AND ax.department_id = $hrDept AND ax.deleted_at IS NULL ORDER BY ax.started_at DESC, ax.id DESC LIMIT 1)";
+        $latestOutcome = "(SELECT cl.status_assigned FROM `call_logs` cl INNER JOIN `calls` oc ON oc.id = cl.call_id WHERE oc.lead_id = l.id AND oc.department_id = $hrDept AND oc.deleted_at IS NULL ORDER BY oc.started_at DESC, cl.id DESC LIMIT 1)";
+        return "CASE WHEN $latestJob IN ('queued','sending','uncertain') AND COALESCE($latestJobAt, '') > COALESCE($latestCallAt, '') THEN 'Queued' "
+            . "WHEN $hasCall AND LOWER($latestCall) IN ('queued','initiated','ringing','in-progress','in_progress','ongoing') THEN 'Calling' "
+            . "WHEN $hasCall AND $latestOutcome IN ('Call Received','Call Failed','Not Received','Interview Interested','Not Interested','Wrong Number') THEN $latestOutcome "
+            . "WHEN $hasCall AND l.call_status <> 'Pending Call' THEN l.call_status "
+            . "WHEN $hasCall THEN 'Pending Call' "
+            . "WHEN $latestJob IN ('queued','sending','accepted','uncertain') THEN 'Queued' "
+            . "WHEN $latestJob = 'failed' THEN 'Dispatch Failed' ELSE 'Not Called' END";
+    }
+
+    /** Counts the same candidate scope used by the unified HR Calling list. */
+    public function hrActivitySummary(array $filters): array
+    {
+        unset($filters['stage']);
+        [$whereSql, $params] = $this->buildDirectoryWhere($filters);
+        $sql = 'SELECT activity_state, COUNT(*) AS total FROM (SELECT ' . $this->hrActivityStateSql()
+            . ' AS activity_state FROM `leads` l INNER JOIN `departments` d ON d.id = l.department_id '
+            . $whereSql . ') activity GROUP BY activity_state';
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        $counts = ['total' => 0];
+        foreach ($stmt->fetchAll() as $row) {
+            $counts[(string) $row['activity_state']] = (int) $row['total'];
+            $counts['total'] += (int) $row['total'];
+        }
+        return $counts;
     }
 
     /**

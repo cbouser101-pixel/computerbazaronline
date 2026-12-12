@@ -135,7 +135,7 @@ final class LeadController
             'department' => $deptName,
             'followup_consent' => $req->postString('followup_consent') === '1',
             'ai_notes' => 'Manual Entry',
-        ], $req->postString('auto_call', '1') === '1', (int) ($user['id'] ?? 0), (string) ($user['username'] ?? ''), $req->ip());
+        ], $req->postString('auto_call', '1') === '1', (int) ($user['id'] ?? 0), (string) ($user['username'] ?? ''), $req->ip(), null, 'manual');
 
         if (!$res['ok']) {
             $_SESSION['flash_err'] = $res['error'] ?? 'Unable to save contact.';

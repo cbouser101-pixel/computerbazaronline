@@ -166,7 +166,9 @@ final class CrmPullService
                 $actorUserId,
                 'crm_pull:' . $connectorId . ':' . $actorName,
                 $ip,
-                null
+                null,
+                'crm',
+                $connectorId
             );
             if (!$res['ok']) {
                 $failed++;

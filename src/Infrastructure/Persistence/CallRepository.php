@@ -618,9 +618,12 @@ final class CallRepository
             return [];
         }
         $placeholders = implode(',', array_fill(0, count($ids), '?'));
-        $sql = "SELECT c.* FROM `calls` c WHERE c.deleted_at IS NULL AND c.department_id = ?
-             AND c.lead_id IN ($placeholders)";
-        $params = array_merge([$departmentId], $ids);
+        $sql = "SELECT c.* FROM `calls` c WHERE c.deleted_at IS NULL AND c.lead_id IN ($placeholders)";
+        $params = $ids;
+        if ($departmentId > 0) {
+            $sql .= ' AND c.department_id = ?';
+            $params[] = $departmentId;
+        }
         if (trim($agentId) !== '') {
             $sql .= ' AND c.agent_id = ?';
             $params[] = trim($agentId);
@@ -633,6 +636,13 @@ final class CallRepository
             $grouped[(int) $call['lead_id']][] = $call;
         }
         return $grouped;
+    }
+
+    public function hasActiveForLead(int $leadId): bool
+    {
+        $stmt = $this->pdo->prepare("SELECT 1 FROM `calls` WHERE `lead_id` = ? AND `deleted_at` IS NULL AND LOWER(`status`) IN ('queued','initiated','ringing','in-progress','in_progress','ongoing') LIMIT 1");
+        $stmt->execute([$leadId]);
+        return $stmt->fetchColumn() !== false;
     }
 
     /**

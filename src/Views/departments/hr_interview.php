@@ -353,6 +353,9 @@ $interviewMetrics = [
                         <div class="call-log-status-pills">
                             <span class="stage-pill <?= $dotCls ?>"><i class="dot"></i> <?= $e($displayStage) ?></span>
                             <span class="badge badge-info"><?= $e((string) $iv['source']) ?></span>
+                            <?php foreach (array_filter(explode(',', (string) ($iv['origin_labels'] ?? ''))) as $origin): ?>
+                                <span class="badge <?= $origin === 'crm' ? 'badge-success' : 'badge-info' ?>"><?= $e($origin === 'crm' ? 'From CRM' : ucfirst($origin)) ?></span>
+                            <?php endforeach; ?>
                         </div>
                     </div>
 

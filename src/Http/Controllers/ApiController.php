@@ -133,7 +133,7 @@ final class ApiController
                     continue;
                 }
                 $normalized = CrmPullService::normalizeLeadRow($rawRow, [], $deptName, $defaultSource);
-                $res = $this->c->ingestionService->ingest($normalized, true, null, $actorName, $req->ip(), $apiKeyId);
+                $res = $this->c->ingestionService->ingest($normalized, true, null, $actorName, $req->ip(), $apiKeyId, 'crm');
                 if (!$res['ok']) {
                     $failed++;
                     $results[] = ['index' => $idx, 'ok' => false, 'error' => $res['error'] ?? 'Validation failed.'];
@@ -186,7 +186,7 @@ final class ApiController
 
         // Single lead push with smart field normalization
         $normalized = CrmPullService::normalizeLeadRow($payload, [], $deptName, $defaultSource);
-        $res = $this->c->ingestionService->ingest($normalized, true, null, $actorName, $req->ip(), $apiKeyId);
+        $res = $this->c->ingestionService->ingest($normalized, true, null, $actorName, $req->ip(), $apiKeyId, 'crm');
         if (!$res['ok']) {
             $this->c->crmConnectorRepo->logSync(
                 null,
