@@ -39,7 +39,6 @@ $renderNav = static function () use ($e, $user, $departments, $activeNav): strin
         ?>
         <a href="/department?name=<?= rawurlencode((string) $dept['name']) ?>" class="nav-item <?= $isActive ? 'active' : '' ?>">
             <span><?= $e((string) $dept['name']) ?></span>
-            <span class="nav-count"><?= (int) $dept['contact_count'] ?></span>
         </a>
     <?php endforeach; ?>
 
