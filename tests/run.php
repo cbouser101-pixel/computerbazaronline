@@ -2600,8 +2600,8 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
         'launch_agent_id' => 'agent_hr_live',
         'campaign_name' => 'CRM Not Called Batch',
     ], [], []));
-    // Note: HR Calling call-batch requires explicit selected_ids; selecting CRM lead dials immediately
     $t->assertSame(302, $crmBatchRes->status());
+    $t->assertSame($beforeCrmBatch + 1, $vozon->outboundCalls, 'Filtered CRM Not Called batch must dial automatically');
     $crmSelectedBatchRes = $kernel->handle(new Request('POST', '/department/call-batch', [], [
         '_csrf' => $csrf,
         'department' => 'HR Calling',
@@ -2611,7 +2611,7 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
         'campaign_name' => 'CRM Selected Batch',
     ], [], []));
     $t->assertSame(302, $crmSelectedBatchRes->status());
-    $t->assertSame($beforeCrmBatch + 1, $vozon->outboundCalls, 'Selected CRM lead batch must dial immediately');
+    $t->assertSame($beforeCrmBatch + 2, $vozon->outboundCalls, 'Selected CRM lead batch must dial immediately');
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

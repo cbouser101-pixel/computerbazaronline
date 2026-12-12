@@ -13,8 +13,11 @@ $deptOverview = $data['department_overview'] ?? [];
 $deptTotals = $data['department_totals'] ?? [];
 $todayIst = Clock::istTodayDate();
 
-$deptUrl = static function (string $deptName, string $stage = '', string $preset = '') use ($timeframe): string {
+$deptUrl = static function (string $deptName, string $stage = '', string $preset = '', string $view = '') use ($timeframe): string {
     $params = ['name' => $deptName];
+    if ($view !== '') {
+        $params['view'] = $view;
+    }
     if ($stage !== '') {
         $params['stage'] = $stage;
     }
@@ -225,25 +228,25 @@ $hrIvUrl = static function (array $extra = []): string {
                                 <a href="<?= $e($deptUrl($dName, 'Pending Call')) ?>"><?= (int) ($dRow['pending_calls'] ?? 0) ?></a>
                             </td>
                             <td class="pm-num-cell" title="Today calls: <?= $dCallsToday ?> / Period calls: <?= $dCallsAll ?>">
-                                <a href="<?= $e($deptUrl($dName, '', 'today')) ?>"><?= $dCallsToday ?>/<?= $dCallsAll ?></a>
+                                <a href="<?= $e($deptUrl($dName, '', 'today', $dName === 'HR Calling' ? '' : 'calls')) ?>"><?= $dCallsToday ?>/<?= $dCallsAll ?></a>
                             </td>
                             <td class="pm-num-cell" title="Calls: <?= $dCallsAll ?> / Received: <?= $dRecv ?>">
-                                <a href="<?= $e($deptUrl($dName, 'Call Received')) ?>"><?= $dCallsAll ?>/<?= $dRecv ?></a>
+                                <a href="<?= $e($deptUrl($dName, $dName === 'HR Calling' ? 'Call Received' : '', '', $dName === 'HR Calling' ? '' : 'calls')) ?>"><?= $dCallsAll ?>/<?= $dRecv ?></a>
                             </td>
                             <td class="pm-num-cell">
-                                <a href="<?= $e($deptUrl($dName, 'Not Received', ($timeframe === 'all' || $timeframe === 'today') ? 'today' : $timeframe)) ?>"><?= $dNotRecv ?></a>
+                                <a href="<?= $e($deptUrl($dName, $dName === 'HR Calling' ? 'Not Received' : '', ($timeframe === 'all' || $timeframe === 'today') ? 'today' : $timeframe, $dName === 'HR Calling' ? '' : 'calls')) ?>"><?= $dNotRecv ?></a>
                             </td>
                             <td class="pm-num-cell">
-                                <a href="<?= $e($deptUrl($dName, 'Call Failed')) ?>"><?= (int) ($dRow['call_failed'] ?? 0) ?></a>
+                                <a href="<?= $e($deptUrl($dName, $dName === 'HR Calling' ? 'Call Failed' : '', '', $dName === 'HR Calling' ? '' : 'calls')) ?>"><?= (int) ($dRow['call_failed'] ?? 0) ?></a>
                             </td>
                             <td class="pm-num-cell">
-                                <a href="<?= $e($deptUrl($dName, 'Interview Interested')) ?>"><?= (int) ($dRow['interested'] ?? 0) ?></a>
+                                <a href="<?= $e($deptUrl($dName, $dName === 'HR Calling' ? 'Interview Interested' : '', '', $dName === 'HR Calling' ? '' : 'calls')) ?>"><?= (int) ($dRow['interested'] ?? 0) ?></a>
                             </td>
                             <td class="pm-num-cell">
-                                <a href="<?= $e($deptUrl($dName, 'Not Interested')) ?>"><?= (int) ($dRow['not_interested'] ?? 0) ?></a>
+                                <a href="<?= $e($deptUrl($dName, $dName === 'HR Calling' ? 'Not Interested' : '', '', $dName === 'HR Calling' ? '' : 'calls')) ?>"><?= (int) ($dRow['not_interested'] ?? 0) ?></a>
                             </td>
                             <td class="pm-num-cell">
-                                <a href="<?= $e($deptUrl($dName, 'Wrong Number')) ?>"><?= (int) ($dRow['wrong_number'] ?? 0) ?></a>
+                                <a href="<?= $e($deptUrl($dName, $dName === 'HR Calling' ? 'Wrong Number' : '', '', $dName === 'HR Calling' ? '' : 'calls')) ?>"><?= (int) ($dRow['wrong_number'] ?? 0) ?></a>
                             </td>
                         </tr>
                     <?php endforeach; ?>

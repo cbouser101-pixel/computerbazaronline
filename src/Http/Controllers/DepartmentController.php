@@ -449,7 +449,8 @@ final class DepartmentController
         $rawIds = json_decode($req->postString('selected_ids', '[]'), true);
         $leadIds = is_array($rawIds) ? array_values(array_filter(array_map('intval', $rawIds), static fn (int $x): bool => $x > 0)) : [];
 
-        if ($deptName === 'HR Calling' && $leadIds === []) {
+        $isCrmBatch = $req->postString('filter_crm') === '1';
+        if ($deptName === 'HR Calling' && !$isCrmBatch && $leadIds === []) {
             $_SESSION['flash_err'] = 'Select one or more callable call cards before starting an HR Calling batch.';
             return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode($deptName)));
         }
