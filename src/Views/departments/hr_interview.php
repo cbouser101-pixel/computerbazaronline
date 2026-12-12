@@ -262,7 +262,7 @@ $interviewMetrics = [
         <span class="text-muted"><?= $hasOutboundPhone ? 'Tick cards or use <strong>Bulk Call</strong> above for follow-up calls' : 'Update stage, schedule slots, or review OpenAI notes &amp; transcripts below' ?></span>
     </div>
 
-    <div class="call-card-grid" role="list" aria-label="HR Interview pipeline">
+    <div class="call-card-grid hr-candidate-grid" role="list" aria-label="HR Interview pipeline">
         <?php if ($interviews === []): ?>
             <div class="call-log-empty">No candidates found in this stage or date.</div>
         <?php else: ?>
@@ -315,7 +315,7 @@ $interviewMetrics = [
                 $notesText = trim((string) ($iv['interview_notes'] ?? ''));
                 $isDnc = (int) ($iv['do_not_call'] ?? 0) === 1;
                 ?>
-                <article class="call-log-card iv-log-card <?= $cardTone ?>" role="listitem">
+                <article class="call-log-card iv-log-card hr-candidate-card <?= $cardTone ?>" role="listitem">
                     <div class="call-log-cell call-log-call-id">
                         <label class="call-log-select">
                             <input
@@ -335,13 +335,14 @@ $interviewMetrics = [
                             $ivPhoneCalls = $ivPhoneKey !== '' ? (int) ($phoneCallCounts[$ivPhoneKey] ?? 0) : 0;
                             ?>
                             <span class="call-log-label">Candidate</span>
+                            <strong class="call-log-value"><?= $e($displayName) ?></strong>
                             <div class="phone-line-with-count">
-                                <strong class="call-log-value mono"><?= $e((string) $iv['phone']) ?></strong>
+                                <span class="call-log-subvalue mono"><?= $e((string) $iv['phone']) ?></span>
                                 <span class="badge <?= $ivPhoneCalls > 0 ? 'badge-info' : 'badge-neutral' ?> call-count-badge" title="Total calls to this number"><?= $ivPhoneCalls ?> <?= $ivPhoneCalls === 1 ? 'call' : 'calls' ?></span>
                             </div>
-                            <span class="call-log-subvalue iv-subline" title="<?= $e($displayName . (!empty($iv['city']) ? ' · ' . (string) $iv['city'] : '')) ?>">
-                                <?= $e($displayName) ?><?= !empty($iv['city']) ? ' · ' . $e((string) $iv['city']) : '' ?>
-                            </span>
+                            <?php if (!empty($iv['city'])): ?>
+                                <span class="call-log-subvalue iv-subline" title="<?= $e((string) $iv['city']) ?>"><?= $e((string) $iv['city']) ?></span>
+                            <?php endif; ?>
                             <?php if ($isDnc): ?>
                                 <span class="badge badge-danger">Do Not Call</span>
                             <?php endif; ?>
@@ -380,7 +381,8 @@ $interviewMetrics = [
                         <span class="iv-notes-clamp" title="<?= $e($notesText) ?>"><?= $notesText !== '' ? $e($notesText) : '—' ?></span>
                     </div>
 
-                    <div class="call-log-actions">
+                    <div class="call-log-actions hr-candidate-actions">
+                        <button type="button" class="btn btn-secondary btn-sm" data-view-transcript data-lead-json="<?= $e($leadPayload) ?>">Details</button>
                         <?php if ($canEdit): ?>
                             <div class="status-menu-wrap">
                                 <button

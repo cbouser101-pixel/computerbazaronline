@@ -13,7 +13,7 @@ $leads = $leads ?? [];
 $callHistory = $callHistory ?? [];
 $phoneCallCounts = $phoneCallCounts ?? [];
 ?>
-<div class="call-card-grid" role="list" aria-label="HR Calling candidate activity">
+<div class="call-card-grid hr-candidate-grid" role="list" aria-label="HR Calling candidate activity">
     <?php if ($leads === []): ?>
         <div class="call-log-empty">
             No candidates match the selected filters in <?= $e($deptName) ?>.
@@ -93,7 +93,7 @@ $phoneCallCounts = $phoneCallCounts ?? [];
                 'call_history' => $historyItems,
             ]);
             ?>
-            <article class="call-log-card hr-activity-card <?= $statusClass === 'pill-dot-success' ? 'is-success' : ($statusClass === 'pill-dot-danger' ? 'is-failed' : '') ?>" role="listitem">
+            <article class="call-log-card hr-activity-card hr-candidate-card <?= $statusClass === 'pill-dot-success' ? 'is-success' : ($statusClass === 'pill-dot-danger' ? 'is-failed' : '') ?>" role="listitem">
                 <div class="call-log-cell call-log-call-id">
                     <label class="call-log-select">
                         <input
@@ -150,6 +150,7 @@ $phoneCallCounts = $phoneCallCounts ?? [];
                     <strong class="call-log-value"><?= $e($startedIst) ?> IST</strong>
                 </div>
                 <div class="call-log-recording">
+                    <span class="call-log-label">Call Audio</span>
                     <?php if ($hasRecording): ?>
                         <audio controls preload="none" class="mini-audio" src="/calls/<?= (int) ($primaryCall['call_id'] ?? $lead['call_id']) ?>/audio" data-audio-player aria-label="Call recording for <?= $e((string) $lead['name']) ?>"></audio>
                     <?php else: ?>

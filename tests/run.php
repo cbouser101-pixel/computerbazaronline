@@ -2605,7 +2605,7 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
     $t->assertTrue(str_contains($hrCrmPage->body(), 'CRM Fresh Candidate'), 'From CRM view must list newly pushed uncalled CRM lead');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'Queued'), 'CRM lead with automatic call job must show Queued status');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'badge-success">From CRM</span>'), 'CRM lead must display From CRM badge');
-    $t->assertTrue(str_contains($hrCrmPage->body(), 'class="call-card-grid"'), 'From CRM view must render unified call-log-card layout');
+    $t->assertTrue(str_contains($hrCrmPage->body(), 'class="call-card-grid hr-candidate-grid"'), 'From CRM view must render unified call-log-card layout');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'ALL CANDIDATES'), 'CRM filter must use the unified candidate summary');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'origin=crm&amp;view=contacts&amp;date_preset=today') || str_contains($hrCrmPage->body(), 'origin=crm&amp;date_preset=today'), 'Date filters must preserve CRM origin');
 
