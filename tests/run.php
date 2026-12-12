@@ -2583,6 +2583,9 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
     $t->assertTrue(str_contains($hrCrmPage->body(), 'CRM Fresh Candidate'), 'From CRM view must list newly pushed uncalled CRM lead');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'Not Called'), 'Uncalled CRM lead must show Not Called status');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'badge-success">From CRM</span>'), 'CRM lead must display From CRM badge');
+    $t->assertTrue(str_contains($hrCrmPage->body(), 'class="call-card-grid"'), 'From CRM view must render unified call-log-card layout');
+    $t->assertTrue(str_contains($hrCrmPage->body(), 'TOTAL CRM LEADS'), 'From CRM view must show CRM KPI strip');
+    $t->assertTrue(str_contains($hrCrmPage->body(), 'crm=1&amp;view=contacts&amp;date_preset=today') || str_contains($hrCrmPage->body(), 'crm=1&amp;date_preset=today'), 'Date filters inside From CRM must preserve crm=1');
 
     $hrNotCalledPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'crm' => '1', 'stage' => 'Not Called'], [], [], []));
     $t->assertSame(200, $hrNotCalledPage->status());

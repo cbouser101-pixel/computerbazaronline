@@ -338,6 +338,9 @@ final class DepartmentController
         }
         $phoneCallCounts = $this->c->callRepo->countByPhones($deptPhones);
         $crmLeadsCount = $this->c->leadRepo->countCrmLeads($deptId, $deptName === 'HR Calling');
+        $crmSummary = $crmOnly
+            ? $this->c->leadRepo->crmSummaryCounts($deptId, $filters, $deptName === 'HR Calling')
+            : [];
 
         return Response::html($this->c->view->render('departments/show', [
             'pageTitle' => $deptName . ' Lead Analyzer',
@@ -346,6 +349,7 @@ final class DepartmentController
             'allowedStages' => $allowedStages,
             'crmOnly' => $crmOnly,
             'crmLeadsCount' => $crmLeadsCount,
+            'crmSummary' => $crmSummary,
             'stageFilter' => $stageFilter,
             'sourceFilter' => $sourceFilter,
             'datePreset' => $datePreset,

@@ -710,6 +710,51 @@ final class LeadRepository
         return (int) $stmt->fetchColumn();
     }
 
+    /**
+     * Exact status breakdown for CRM leads in a department (respecting date/search/source filters).
+     *
+     * @param array<string, mixed> $filters
+     * @return array<string, int>
+     */
+    public function crmSummaryCounts(int $departmentId, array $filters = [], bool $excludeCompletedInterviews = false): array
+    {
+        $scoped = $filters;
+        $scoped['department_id'] = $departmentId;
+        $scoped['crm_only'] = true;
+        $scoped['exclude_completed_interviews'] = $excludeCompletedInterviews;
+        unset($scoped['stage'], $scoped['status']);
+
+        [$whereSql, $params] = $this->buildDirectoryWhere($scoped);
+        $hasCallsExpr = "EXISTS (SELECT 1 FROM `calls` c_nc WHERE c_nc.lead_id = l.id AND c_nc.deleted_at IS NULL)";
+        $sql = "SELECT
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN l.call_status = 'Pending Call' AND NOT ($hasCallsExpr) THEN 1 ELSE 0 END) AS not_called,
+                    SUM(CASE WHEN l.call_status = 'Pending Call' AND ($hasCallsExpr) THEN 1 ELSE 0 END) AS pending_call,
+                    SUM(CASE WHEN l.call_status = 'Call Received' THEN 1 ELSE 0 END) AS call_received,
+                    SUM(CASE WHEN l.call_status = 'Not Received' THEN 1 ELSE 0 END) AS not_received,
+                    SUM(CASE WHEN l.call_status = 'Call Failed' THEN 1 ELSE 0 END) AS call_failed,
+                    SUM(CASE WHEN l.call_status = 'Interview Interested' THEN 1 ELSE 0 END) AS interview_interested,
+                    SUM(CASE WHEN l.call_status = 'Not Interested' THEN 1 ELSE 0 END) AS not_interested,
+                    SUM(CASE WHEN l.call_status = 'Wrong Number' THEN 1 ELSE 0 END) AS wrong_number
+                FROM `leads` l
+                INNER JOIN `departments` d ON d.id = l.department_id
+                $whereSql";
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
+        return [
+            'total' => (int) ($row['total'] ?? 0),
+            'Not Called' => (int) ($row['not_called'] ?? 0),
+            'Pending Call' => (int) ($row['pending_call'] ?? 0),
+            'Call Received' => (int) ($row['call_received'] ?? 0),
+            'Not Received' => (int) ($row['not_received'] ?? 0),
+            'Call Failed' => (int) ($row['call_failed'] ?? 0),
+            'Interview Interested' => (int) ($row['interview_interested'] ?? 0),
+            'Not Interested' => (int) ($row['not_interested'] ?? 0),
+            'Wrong Number' => (int) ($row['wrong_number'] ?? 0),
+        ];
+    }
+
     /** @return array{total_data:int,today_data:int} */
     public function hrCallingBoardCounts(string $source = '', string $search = ''): array
     {

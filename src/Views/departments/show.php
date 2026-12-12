@@ -35,6 +35,7 @@ $phoneCallCounts = $phoneCallCounts ?? [];
 $showRecentCalls = !empty($showRecentCalls);
 $crmOnly = !empty($crmOnly);
 $crmLeadsCount = (int) ($crmLeadsCount ?? 0);
+$crmSummary = $crmSummary ?? [];
 
 $agentFilter = (string) ($agentFilter ?? '');
 $callAgents = $callAgents ?? [];
@@ -69,7 +70,7 @@ $stageFilterUrl = static function (string $targetStage) use ($currentParams, $de
 $dateFilterUrl = static function (string $preset) use ($currentParams, $deptName): string {
     $params = $currentParams;
     $params['name'] = $deptName;
-    unset($params['date_from'], $params['date_to'], $params['date_preset'], $params['call_page'], $params['crm']);
+    unset($params['date_from'], $params['date_to'], $params['date_preset'], $params['call_page']);
     if ($preset !== '') {
         $params['date_preset'] = $preset;
     }
@@ -224,9 +225,9 @@ $stageDotClass = static function (string $st): string {
     <?php if ($isHrCalling): ?>
         <div class="la-pill-group" role="navigation" aria-label="Call date filters">
             <?php foreach (['' => 'All time', 'today' => 'Today ' . $todayLabel, 'yesterday' => 'Yesterday ' . $yesterdayLabel, '7d' => 'Last 7 days', '30d' => 'Last 30 days'] as $preset => $label): ?>
-                <a href="<?= $e($dateFilterUrl($preset)) ?>" class="la-pill <?= !$crmOnly && $datePreset === $preset && ($preset !== '' || ($dateFrom === '' && $dateTo === '')) ? 'active' : '' ?>"><?= $e($label) ?><?php if ($preset === ''): ?> <span class="la-pill-cnt"><?= $allTimeCallsCount ?></span><?php elseif ($preset === 'today'): ?> <span class="la-pill-cnt"><?= (int) ($stats['today_calls'] ?? 0) ?></span><?php elseif ($preset === 'yesterday'): ?> <span class="la-pill-cnt"><?= (int) ($stats['yesterday_calls'] ?? 0) ?></span><?php endif; ?></a>
+                <a href="<?= $e($dateFilterUrl($preset)) ?>" class="la-pill <?= $datePreset === $preset && ($preset !== '' || ($dateFrom === '' && $dateTo === '')) ? 'active' : '' ?>"><?= $e($label) ?><?php if (!$crmOnly && $preset === ''): ?> <span class="la-pill-cnt"><?= $allTimeCallsCount ?></span><?php elseif (!$crmOnly && $preset === 'today'): ?> <span class="la-pill-cnt"><?= (int) ($stats['today_calls'] ?? 0) ?></span><?php elseif (!$crmOnly && $preset === 'yesterday'): ?> <span class="la-pill-cnt"><?= (int) ($stats['yesterday_calls'] ?? 0) ?></span><?php endif; ?></a>
             <?php endforeach; ?>
-            <a href="<?= $e($crmToggleUrl) ?>" class="la-pill <?= $crmOnly ? 'active' : '' ?>">
+            <a href="<?= $e($crmOnly ? $allCallsBackUrl : $crmToggleUrl) ?>" class="la-pill <?= $crmOnly ? 'active' : '' ?>" title="<?= $crmOnly ? 'Click to return to All Calls' : 'View leads pushed from CRM' ?>">
                 <span class="dot pill-dot-info"></span>
                 <span>From CRM</span>
                 <span class="la-pill-cnt"><?= $crmLeadsCount ?></span>
@@ -234,10 +235,10 @@ $stageDotClass = static function (string $st): string {
         </div>
         <?php if ($crmOnly): ?>
             <div class="la-pill-group" role="navigation" aria-label="CRM lead status filters">
-                <a href="<?= $e($stageFilterUrl('')) ?>" class="la-pill <?= $stageFilter === '' ? 'active' : '' ?>">All CRM Leads</a>
-                <a href="<?= $e($stageFilterUrl('Not Called')) ?>" class="la-pill <?= $stageFilter === 'Not Called' ? 'active' : '' ?>"><span class="dot pill-dot-muted"></span> Not Called</a>
-                <?php foreach ($allowedStages as $st): ?>
-                    <a href="<?= $e($stageFilterUrl($st)) ?>" class="la-pill <?= $stageFilter === $st ? 'active' : '' ?>"><span class="dot <?= $stageDotClass($st) ?>"></span> <?= $e($st) ?></a>
+                <a href="<?= $e($stageFilterUrl('')) ?>" class="la-pill <?= $stageFilter === '' ? 'active' : '' ?>">All <span class="la-pill-cnt"><?= (int) ($crmSummary['total'] ?? $totalMatching) ?></span></a>
+                <a href="<?= $e($stageFilterUrl('Not Called')) ?>" class="la-pill <?= $stageFilter === 'Not Called' ? 'active' : '' ?>"><span class="dot pill-dot-muted"></span> Not Called <span class="la-pill-cnt"><?= (int) ($crmSummary['Not Called'] ?? 0) ?></span></a>
+                <?php foreach (['Call Received', 'Not Received', 'Call Failed', 'Interview Interested', 'Not Interested', 'Wrong Number'] as $st): ?>
+                    <a href="<?= $e($stageFilterUrl($st)) ?>" class="la-pill <?= $stageFilter === $st ? 'active' : '' ?>"><span class="dot <?= $stageDotClass($st) ?>"></span> <?= $e($st) ?> <span class="la-pill-cnt"><?= (int) ($crmSummary[$st] ?? 0) ?></span></a>
                 <?php endforeach; ?>
             </div>
         <?php endif; ?>
@@ -294,7 +295,12 @@ $stageDotClass = static function (string $st): string {
         Connected Vozon agent <strong><?= $e($boundAgentLabel) ?></strong> has no Outbound/Both phone number linked in Vozon — outbound calls will fail until you link a number to <strong><?= $e($boundAgentLabel) ?></strong> in Vozon Dashboard → Phone Numbers<?= $phoneEnabledAgents !== [] ? (' (currently linked to: ' . $e(implode(', ', $phoneEnabledAgents)) . ')') : '' ?>.
     </div>
 <?php endif; ?>
-<?php if ($isHrCalling): ?>
+<?php if ($isHrCalling && $crmOnly): ?>
+    <div class="hr-scope-bar" role="status">
+        <span><strong>From CRM · <?= $e($periodLabel) ?> (IST)</strong> · <?= (int) $totalMatching ?> matching <?= (int) $totalMatching === 1 ? 'lead' : 'leads' ?><?= $stageFilter !== '' ? (' · ' . $e($stageFilter)) : '' ?></span>
+        <a href="<?= $e($allCallsBackUrl) ?>">← Back to All Calls</a>
+    </div>
+<?php elseif ($isHrCalling): ?>
     <div class="hr-scope-bar" role="status">
         <span><strong><?= $e($periodLabel) ?> (IST)</strong> · <?php if ($stageFilter !== ''): ?><?= (int) $totalCallsCount ?> matching <?= (int) $totalCallsCount === 1 ? 'call' : 'calls' ?> of <?= $allAgentCallsCount ?> · <?= $e($stageFilter) ?><?php else: ?><?= $allAgentCallsCount ?> <?= $allAgentCallsCount === 1 ? 'call' : 'calls' ?><?php endif; ?></span>
         <span>Latest saved call: <?= $e($lastCallLabel) ?> IST</span>
@@ -304,7 +310,50 @@ $stageDotClass = static function (string $st): string {
 <?php endif; ?>
 
 <!-- Call outcome KPI strip -->
-<?php if ($isHrCalling):
+<?php if ($isHrCalling && $crmOnly): ?>
+<div class="la-kpi-strip hr-calling-kpis hr-compact-kpis">
+    <a class="la-kpi kpi-top-blue <?= $stageFilter === '' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-primary"></span> TOTAL CRM LEADS</div>
+        <div class="la-kpi-val"><?= (int) ($crmSummary['total'] ?? $totalMatching) ?></div>
+        <div class="la-kpi-meta">From CRM in view</div>
+    </a>
+    <a class="la-kpi kpi-top-amber <?= $stageFilter === 'Not Called' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Not Called')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-warning"></span> NOT CALLED</div>
+        <div class="la-kpi-val"><?= (int) ($crmSummary['Not Called'] ?? 0) ?></div>
+        <div class="la-kpi-meta">0 calls yet · ready to dial</div>
+    </a>
+    <a class="la-kpi kpi-top-blue <?= $stageFilter === 'Call Received' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Call Received')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-primary"></span> CALL RECEIVED</div>
+        <div class="la-kpi-val"><?= (int) ($crmSummary['Call Received'] ?? 0) ?></div>
+        <div class="la-kpi-meta">Completed calls</div>
+    </a>
+    <a class="la-kpi kpi-top-cyan <?= $stageFilter === 'Not Received' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Not Received')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-info"></span> NOT RECEIVED</div>
+        <div class="la-kpi-val"><?= (int) ($crmSummary['Not Received'] ?? 0) ?></div>
+        <div class="la-kpi-meta">No answer</div>
+    </a>
+    <a class="la-kpi kpi-top-rose <?= $stageFilter === 'Call Failed' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Call Failed')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-danger"></span> CALL FAILED</div>
+        <div class="la-kpi-val"><?= (int) ($crmSummary['Call Failed'] ?? 0) ?></div>
+        <div class="la-kpi-meta">Failed calls</div>
+    </a>
+    <a class="la-kpi kpi-top-emerald <?= $stageFilter === 'Interview Interested' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Interview Interested')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-success"></span> INTERVIEW INTERESTED</div>
+        <div class="la-kpi-val"><?= (int) ($crmSummary['Interview Interested'] ?? 0) ?></div>
+        <div class="la-kpi-meta">Interested candidates</div>
+    </a>
+    <a class="la-kpi kpi-top-amber <?= $stageFilter === 'Not Interested' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Not Interested')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-warning"></span> NOT INTERESTED</div>
+        <div class="la-kpi-val"><?= (int) ($crmSummary['Not Interested'] ?? 0) ?></div>
+        <div class="la-kpi-meta">Not interested</div>
+    </a>
+    <a class="la-kpi kpi-top-rose <?= $stageFilter === 'Wrong Number' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Wrong Number')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-danger"></span> WRONG NUMBER</div>
+        <div class="la-kpi-val"><?= (int) ($crmSummary['Wrong Number'] ?? 0) ?></div>
+        <div class="la-kpi-meta">Invalid numbers</div>
+    </a>
+</div>
+<?php elseif ($isHrCalling):
     $boardScope = $hrCallingBoard['scope'] ?? [];
     $boardToday = $hrCallingBoard['today'] ?? [];
     $boardLeads = $hrCallingBoard['leads'] ?? [];
@@ -447,6 +496,7 @@ endif; ?>
         <div class="inline-form">
             <?php if ($isHrCalling && $crmOnly): ?>
                 <strong>HR Calling · From CRM Leads</strong>
+                <label class="inline-form text-muted"><input type="checkbox" id="selectVisibleContacts" aria-label="Select all visible CRM leads"> Select all callable</label>
                 <span class="text-muted"><?= (int) $totalMatching ?> CRM lead(s)</span>
                 <a href="<?= $e($allCallsBackUrl) ?>" class="btn btn-secondary btn-sm">← All Calls</a>
             <?php elseif ($isHrCalling): ?>
@@ -463,6 +513,8 @@ endif; ?>
 
     <?php if ($showRecentCalls): ?>
         <?php require __DIR__ . '/_recent_inline.php'; ?>
+    <?php elseif ($crmOnly): ?>
+        <?php require __DIR__ . '/_crm_leads_inline.php'; ?>
     <?php else: ?>
     <div tabindex="0" role="region" aria-labelledby="deptContactsCaption" class="table-wrapper responsive-stack">
         <table class="la-table">
