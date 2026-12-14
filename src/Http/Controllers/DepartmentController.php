@@ -48,9 +48,6 @@ final class DepartmentController
         $syncStatus = null;
         if (PHP_SAPI !== 'cli' && in_array($deptName, ['HR Calling', 'HR Interview'], true)) {
             $syncStatus = $this->c->syncService->syncStampStatus(5, $this->c->rootPath . '/storage/vozon_sync.stamp');
-            if ($this->c->callAnalysisService->pendingCount() > 0) {
-                $this->c->callAnalysisService->processPending(8);
-            }
         }
         $sourceFilter = trim($req->query('source'));
         if ($sourceFilter !== '') {
@@ -110,15 +107,19 @@ final class DepartmentController
             if ($callFilter !== '') {
                 $ivStage = '';
             }
-            $interviewBoard = $this->c->interviewRepo->filteredBoardCounts('', $sourceFilter, $q, $scheduledDate, null, $interestDate);
-            $counts = $this->c->interviewRepo->summaryCounts($sourceFilter, $q, $scheduledDate, $interestDate, $interviewBoard);
+            $branchFilter = trim($req->query('branch'));
+            if (!in_array($branchFilter, StageCatalog::INTERVIEW_BRANCHES, true)) {
+                $branchFilter = '';
+            }
+            $interviewBoard = $this->c->interviewRepo->filteredBoardCounts('', $sourceFilter, $q, $scheduledDate, null, $interestDate, $branchFilter);
+            $counts = $this->c->interviewRepo->summaryCounts($sourceFilter, $q, $scheduledDate, $interestDate, $interviewBoard, $branchFilter);
             $pendingInterviewCount = $scheduledDate === ''
                 ? (int) ($counts['Pending Scheduling'] ?? 0)
-                : $this->c->interviewRepo->filteredBoardCounts('Pending Scheduling', $sourceFilter, $q, '', null, $interestDate)['total'];
+                : $this->c->interviewRepo->filteredBoardCounts('Pending Scheduling', $sourceFilter, $q, '', null, $interestDate, $branchFilter)['total'];
             $interviewCallFilters = ['lead_ids' => $interviewBoard['lead_ids']];
             $interviewCallAll = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters);
             $interviewCallToday = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters + ['date_preset' => 'today']);
-            $interviews = $this->c->interviewRepo->listFiltered($ivStage, 500, $sourceFilter, $q, $scheduledDate, $interestDate, $callFilter);
+            $interviews = $this->c->interviewRepo->listFiltered($ivStage, 500, $sourceFilter, $q, $scheduledDate, $interestDate, $callFilter, $branchFilter);
             $campaigns = $this->c->campaignRepo->listAll($deptId, 'all', '');
             $recentCalls = $this->c->callRepo->recentWithLeads(
                 $deptId,
@@ -158,6 +159,8 @@ final class DepartmentController
                 'scheduledDate' => $scheduledDate,
                 'interestDate' => $interestDate,
                 'callFilter' => $callFilter,
+                'branchFilter' => $branchFilter,
+                'branches' => StageCatalog::INTERVIEW_BRANCHES,
                 'search' => $q,
                 'counts' => $counts,
                 'interviewBoard' => $interviewBoard,
@@ -244,8 +247,10 @@ final class DepartmentController
         $boundAgentId = trim((string) ($dept['vozon_agent_id'] ?? ''));
         $selectedAgentFilter = $boundAgentId !== '' ? $boundAgentId : trim($req->query('agent_id'));
         $callScopeDeptId = $deptId;
-        $stats = $this->c->leadRepo->departmentStats($deptId);
-        $stageCounts = $this->c->leadRepo->stageCounts($deptId);
+        $stats = $deptName === 'HR Calling'
+            ? ['total' => 0, 'added_today' => 0, 'today_calls' => 0, 'yesterday_calls' => 0, 'pending' => 0, 'received' => 0, 'failed' => 0, 'not_received' => 0, 'interested' => 0, 'not_interested' => 0, 'wrong_number' => 0]
+            : $this->c->leadRepo->departmentStats($deptId);
+        $stageCounts = $deptName === 'HR Calling' ? [] : $this->c->leadRepo->stageCounts($deptId);
         $agentCallSummary = null;
 
         if ($deptName === 'HR Calling') {

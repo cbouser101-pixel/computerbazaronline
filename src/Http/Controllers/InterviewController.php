@@ -25,13 +25,10 @@ final class InterviewController
         $syncStatus = PHP_SAPI !== 'cli'
             ? $this->c->syncService->syncStampStatus(60, $this->c->rootPath . '/storage/vozon_sync.stamp')
             : null;
-        if (PHP_SAPI !== 'cli' && $this->c->callAnalysisService->pendingCount() > 0) {
-            $this->c->callAnalysisService->processPending(8);
-        }
         $dept = $this->c->deptRepo->findByName('HR Interview');
         $deptId = $dept ? (int) $dept['id'] : 0;
         $stageFilter = $req->query('stage');
-        if ($stageFilter !== '' && $stageFilter !== 'Today Total' && !in_array($stageFilter, StageCatalog::INTERVIEW_STAGES, true)) {
+        if ($stageFilter !== '' && !in_array($stageFilter, ['Today Total', 'Today Interview Done'], true) && !in_array($stageFilter, StageCatalog::INTERVIEW_STAGES, true)) {
             $stageFilter = '';
         }
         $sourceFilter = trim($req->query('source'));
@@ -60,16 +57,21 @@ final class InterviewController
             $stageFilter = '';
         }
         $search = $req->query('q');
+        $branchFilter = trim($req->query('branch'));
+        if (!in_array($branchFilter, StageCatalog::INTERVIEW_BRANCHES, true)) {
+            $branchFilter = '';
+        }
 
-        $interviewBoard = $this->c->interviewRepo->filteredBoardCounts('', $sourceFilter, $search, $scheduledDate, null, $interestDate);
-        $counts = $this->c->interviewRepo->summaryCounts($sourceFilter, $search, $scheduledDate, $interestDate, $interviewBoard);
+        $interviewBoard = $this->c->interviewRepo->filteredBoardCounts('', $sourceFilter, $search, $scheduledDate, null, $interestDate, $branchFilter);
+        $counts = $this->c->interviewRepo->summaryCounts($sourceFilter, $search, $scheduledDate, $interestDate, $interviewBoard, $branchFilter);
         $pendingInterviewCount = $scheduledDate === ''
             ? (int) ($counts['Pending Scheduling'] ?? 0)
-            : $this->c->interviewRepo->filteredBoardCounts('Pending Scheduling', $sourceFilter, $search, '', null, $interestDate)['total'];
+            : $this->c->interviewRepo->filteredBoardCounts('Pending Scheduling', $sourceFilter, $search, '', null, $interestDate, $branchFilter)['total'];
         $interviewCallFilters = ['lead_ids' => $interviewBoard['lead_ids']];
         $interviewCallAll = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters);
         $interviewCallToday = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters + ['date_preset' => 'today']);
-        $rows = $this->c->interviewRepo->listFiltered($stageFilter, 500, $sourceFilter, $search, $scheduledDate, $interestDate, $callFilter);
+        $rows = $this->c->interviewRepo->listFiltered($stageFilter, 500, $sourceFilter, $search, $scheduledDate, $interestDate, $callFilter, $branchFilter);
+        $phoneCallCounts = $this->c->callRepo->countByPhones(array_map(static fn (array $r): string => (string) ($r['phone'] ?? ''), $rows));
         $campaigns = $deptId > 0 ? $this->c->campaignRepo->listAll($deptId, 'all', '') : [];
         $recentCalls = $deptId > 0 ? $this->c->callRepo->recentWithLeads($deptId, 15) : [];
 
@@ -86,6 +88,9 @@ final class InterviewController
             'scheduledDate' => $scheduledDate,
             'interestDate' => $interestDate,
             'callFilter' => $callFilter,
+            'branchFilter' => $branchFilter,
+            'branches' => StageCatalog::INTERVIEW_BRANCHES,
+            'phoneCallCounts' => $phoneCallCounts,
             'search' => $search,
             'counts' => $counts,
             'interviewBoard' => $interviewBoard,
@@ -128,12 +133,13 @@ final class InterviewController
         $user = $this->c->auth->user();
         $id = (int) $req->postString('interview_id', '0');
         $stage = $req->postString('stage');
+        $branch = $req->postString('branch');
         $date = $req->postString('scheduled_date');
         $time = $req->postString('scheduled_time');
         $notes = Sanitizer::cleanMultiline($req->postString('interview_notes'), 2000);
 
-        if ($id > 0 && $this->c->interviewRepo->updateInterview($id, $stage, $date !== '' ? $date : null, $time !== '' ? $time : null, $notes)) {
-            $this->c->auditRepo->log((int) ($user['id'] ?? 0), (string) ($user['username'] ?? ''), 'interview_updated', 'interview', (string) $id, ['stage' => $stage, 'date' => $date], $req->ip());
+        if ($id > 0 && $this->c->interviewRepo->updateInterview($id, $stage, $date !== '' ? $date : null, $time !== '' ? $time : null, $notes, $branch)) {
+            $this->c->auditRepo->log((int) ($user['id'] ?? 0), (string) ($user['username'] ?? ''), 'interview_updated', 'interview', (string) $id, ['stage' => $stage, 'branch' => $branch, 'date' => $date], $req->ip());
             $_SESSION['flash_msg'] = "Interview #{$id} updated to '{$stage}'.";
         } else {
             $_SESSION['flash_err'] = 'Could not update interview record.';

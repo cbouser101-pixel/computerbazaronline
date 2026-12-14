@@ -194,9 +194,23 @@ final class AnalyticsService
     /**
      * @return array<string, mixed>
      */
-    public function executiveMatrices(string $timeframe = 'all'): array
+    public function executiveMatrices(string $timeframe = 'all', bool $includeExtended = true): array
     {
         $timeframe = in_array($timeframe, ['today', 'yesterday', '7d', '30d', 'all'], true) ? $timeframe : 'all';
+        $cachePath = null;
+        $cacheSig = null;
+        if (PHP_SAPI !== 'cli') {
+            $cacheSig = $this->liveMatrixSignature($timeframe, $includeExtended);
+            $cacheDir = dirname(__DIR__, 2) . '/storage/cache';
+            $cachePath = $cacheDir . '/exec_matrices_' . $timeframe . '_' . ($includeExtended ? 'ext' : 'core') . '.json';
+            if (is_file($cachePath)) {
+                $raw = @file_get_contents($cachePath);
+                $decoded = is_string($raw) ? json_decode($raw, true) : null;
+                if (is_array($decoded) && ($decoded['sig'] ?? '') === $cacheSig && is_array($decoded['data'] ?? null)) {
+                    return $decoded['data'];
+                }
+            }
+        }
 
         $bucketDefs = [
             'fb' => ['label' => 'Job FB Data', 'source_query' => SourceCatalog::SOURCE_FB],
@@ -563,11 +577,15 @@ final class AnalyticsService
             $businessOverview[] = $summary;
         }
 
-        // 7-day IST daily trend (leads & outbound calls)
+        // 7-day IST daily trend (leads & outbound calls) + campaigns summary (only when extended analytics requested)
         $dailyTrend = [];
-        $istTz = new \DateTimeZone('Asia/Kolkata');
         $todayCalls = 0;
         $yesterdayCalls = 0;
+        $recentCampaigns = [];
+        $activeCampaigns = 0;
+        $queuedTotal = 0;
+        if ($includeExtended) {
+        $istTz = new \DateTimeZone('Asia/Kolkata');
         $trendDays = [];
         $leadExpressions = [];
         $leadParams = [];
@@ -637,8 +655,9 @@ final class AnalyticsService
             }
             $queuedTotal += (int) ($rc['queued_jobs'] ?? 0);
         }
+        }
 
-        return [
+        $result = [
             'timeframe' => $timeframe,
             'call_matrix' => $callMatrix,
             'totals_call' => $totalsCall,
@@ -656,5 +675,39 @@ final class AnalyticsService
             'active_campaigns_count' => $activeCampaigns,
             'queued_jobs_count' => $queuedTotal,
         ];
+        if ($cachePath !== null && $cacheSig !== null) {
+            $cacheDir = dirname($cachePath);
+            if (!is_dir($cacheDir)) {
+                @mkdir($cacheDir, 0775, true);
+            }
+            @file_put_contents($cachePath, (string) json_encode(['sig' => $cacheSig, 'data' => $result]), LOCK_EX);
+        }
+        return $result;
+    }
+
+    private function liveMatrixSignature(string $timeframe, bool $includeExtended): string
+    {
+        $row = $this->pdo->query(
+            "SELECT
+                (SELECT COALESCE(MAX(updated_at), '') FROM `calls` WHERE `deleted_at` IS NULL) AS c_upd,
+                (SELECT COUNT(*) FROM `calls` WHERE `deleted_at` IS NULL) AS c_cnt,
+                (SELECT COALESCE(MAX(updated_at), '') FROM `leads` WHERE `deleted_at` IS NULL) AS l_upd,
+                (SELECT COUNT(*) FROM `leads` WHERE `deleted_at` IS NULL) AS l_cnt,
+                (SELECT COALESCE(MAX(updated_at), '') FROM `interviews`) AS i_upd,
+                (SELECT COUNT(*) FROM `interviews`) AS i_cnt,
+                (SELECT COALESCE(MAX(updated_at), '') FROM `departments`) AS d_upd"
+        )->fetch(PDO::FETCH_ASSOC) ?: [];
+        return implode('|', [
+            Clock::istTodayDate(),
+            $timeframe,
+            $includeExtended ? '1' : '0',
+            (string) ($row['c_upd'] ?? ''),
+            (string) ($row['c_cnt'] ?? '0'),
+            (string) ($row['l_upd'] ?? ''),
+            (string) ($row['l_cnt'] ?? '0'),
+            (string) ($row['i_upd'] ?? ''),
+            (string) ($row['i_cnt'] ?? '0'),
+            (string) ($row['d_upd'] ?? ''),
+        ]);
     }
 }

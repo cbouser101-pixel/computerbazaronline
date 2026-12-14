@@ -90,6 +90,12 @@ final class StageCatalog
     ];
 
     /** @var list<string> */
+    public const INTERVIEW_BRANCHES = [
+        'Azad Nagar',
+        'Sabzi Mandi',
+    ];
+
+    /** @var list<string> */
     public const CALL_STATUSES = [
         'Pending Call',
         'Call Received',

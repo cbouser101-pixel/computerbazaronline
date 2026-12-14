@@ -11,10 +11,41 @@ use PDO;
 final class InterviewRepository
 {
     private PDO $pdo;
+    private bool $branchChecked = false;
 
     public function __construct(PDO $pdo)
     {
         $this->pdo = $pdo;
+    }
+
+    private function ensureBranchColumn(): void
+    {
+        if ($this->branchChecked) {
+            return;
+        }
+        $this->branchChecked = true;
+        try {
+            $driver = (string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+            if ($driver === 'sqlite') {
+                $cols = $this->pdo->query("PRAGMA table_info('interviews')")->fetchAll(PDO::FETCH_ASSOC);
+                foreach ($cols as $col) {
+                    if (strtolower((string) ($col['name'] ?? '')) === 'branch') {
+                        return;
+                    }
+                }
+                $this->pdo->exec("ALTER TABLE `interviews` ADD COLUMN `branch` VARCHAR(100) NOT NULL DEFAULT ''");
+                $this->pdo->exec('CREATE INDEX IF NOT EXISTS `idx_interviews_branch` ON `interviews` (`branch`)');
+            } else {
+                $stmt = $this->pdo->query("SHOW COLUMNS FROM `interviews` LIKE 'branch'");
+                if ($stmt && $stmt->fetch()) {
+                    return;
+                }
+                $this->pdo->exec("ALTER TABLE `interviews` ADD COLUMN `branch` VARCHAR(100) NOT NULL DEFAULT '' AFTER `stage`");
+                $this->pdo->exec('CREATE INDEX `idx_interviews_branch` ON `interviews` (`branch`)');
+            }
+        } catch (\Throwable $e) {
+            // Ignore if already exists or insufficient DDL privilege
+        }
     }
 
     public function ensureForLead(int $leadId, string $stage = 'Pending Scheduling', ?string $notes = null): bool
@@ -101,8 +132,9 @@ final class InterviewRepository
         }
     }
 
-    public function updateInterview(int $interviewId, string $stage, ?string $date, ?string $time, string $notes): bool
+    public function updateInterview(int $interviewId, string $stage, ?string $date, ?string $time, string $notes, ?string $branch = null): bool
     {
+        $this->ensureBranchColumn();
         if (!in_array($stage, StageCatalog::INTERVIEW_STAGES, true)) {
             return false;
         }
@@ -131,10 +163,21 @@ final class InterviewRepository
             $cleanTime = $slot['time'] ?? null;
         }
 
-        $upd = $this->pdo->prepare(
-            'UPDATE `interviews` SET `stage` = ?, `scheduled_date` = ?, `scheduled_time` = ?, `interview_notes` = ?, `updated_at` = ? WHERE `id` = ?'
-        );
-        $upd->execute([$stage, $cleanDate, $cleanTime, $notes, Clock::utcNow(), $interviewId]);
+        if ($branch !== null) {
+            $cleanBranch = trim($branch);
+            if ($cleanBranch !== '' && !in_array($cleanBranch, StageCatalog::INTERVIEW_BRANCHES, true)) {
+                $cleanBranch = '';
+            }
+            $upd = $this->pdo->prepare(
+                'UPDATE `interviews` SET `stage` = ?, `branch` = ?, `scheduled_date` = ?, `scheduled_time` = ?, `interview_notes` = ?, `updated_at` = ? WHERE `id` = ?'
+            );
+            $upd->execute([$stage, $cleanBranch, $cleanDate, $cleanTime, $notes, Clock::utcNow(), $interviewId]);
+        } else {
+            $upd = $this->pdo->prepare(
+                'UPDATE `interviews` SET `stage` = ?, `scheduled_date` = ?, `scheduled_time` = ?, `interview_notes` = ?, `updated_at` = ? WHERE `id` = ?'
+            );
+            $upd->execute([$stage, $cleanDate, $cleanTime, $notes, Clock::utcNow(), $interviewId]);
+        }
 
         if ($stage === 'Next Followup' && $date !== null && $date !== '') {
             $this->pdo->prepare('UPDATE `leads` SET `follow_up_date` = ?, `updated_at` = ? WHERE `id` = ?')
@@ -161,10 +204,10 @@ final class InterviewRepository
     /**
      * @return array<string, int>
      */
-    public function summaryCounts(string $source = '', string $search = '', string $date = '', string $interestDate = '', ?array $precomputedBoard = null): array
+    public function summaryCounts(string $source = '', string $search = '', string $date = '', string $interestDate = '', ?array $precomputedBoard = null, string $branch = ''): array
     {
-        if ($source !== '' || $search !== '' || $date !== '' || $interestDate !== '') {
-            $base = $precomputedBoard ?? $this->filteredBoardCounts('', $source, $search, $date, null, $interestDate);
+        if ($source !== '' || $search !== '' || $date !== '' || $interestDate !== '' || $branch !== '') {
+            $base = $precomputedBoard ?? $this->filteredBoardCounts('', $source, $search, $date, null, $interestDate, $branch);
             return [
                 'Total Interview' => $base['total'],
                 'Interested Candidates' => $base['interested'],
@@ -239,8 +282,9 @@ final class InterviewRepository
     /** @param list<int>|null $leadIds
      *  @return array{total:int,interested:int,scheduled:int,scheduled_all:int,confirmed:int,cancelled:int,completed:int,no_show:int,old_pending:int,next_followup:int,old_interested_followup:int,upcoming_interested:int,lead_ids:list<int>}
      */
-    public function filteredBoardCounts(string $stage = '', string $source = '', string $search = '', string $date = '', ?array $leadIds = null, string $interestDate = ''): array
+    public function filteredBoardCounts(string $stage = '', string $source = '', string $search = '', string $date = '', ?array $leadIds = null, string $interestDate = '', string $branch = ''): array
     {
+        $this->ensureBranchColumn();
         $empty = ['total' => 0, 'interested' => 0, 'today_interested' => 0, 'pending' => 0, 'scheduled' => 0, 'scheduled_all' => 0, 'confirmed' => 0, 'cancelled' => 0, 'completed' => 0, 'today_completed' => 0, 'no_show' => 0, 'old_pending' => 0, 'next_followup' => 0, 'old_interested_followup' => 0, 'upcoming_interested' => 0, 'lead_ids' => []];
         $where = ['l.deleted_at IS NULL'];
         $params = [];
@@ -272,6 +316,11 @@ final class InterviewRepository
         if ($source !== '') {
             $where[] = 'l.source = ?';
             $params[] = \LeadOps\Domain\Lead\SourceCatalog::normalize($source);
+        }
+        $branch = trim($branch);
+        if ($branch !== '' && in_array($branch, StageCatalog::INTERVIEW_BRANCHES, true)) {
+            $where[] = 'i.branch = ?';
+            $params[] = $branch;
         }
         if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
             $where[] = 'i.scheduled_date = ?';
@@ -385,8 +434,9 @@ final class InterviewRepository
     /**
      * @return list<array<string, mixed>>
      */
-    public function listFiltered(string $stageFilter = '', int $limit = 200, string $sourceFilter = '', string $search = '', string $scheduledDate = '', string $interestDate = '', string $callFilter = ''): array
+    public function listFiltered(string $stageFilter = '', int $limit = 200, string $sourceFilter = '', string $search = '', string $scheduledDate = '', string $interestDate = '', string $callFilter = '', string $branch = ''): array
     {
+        $this->ensureBranchColumn();
         $sql = "SELECT i.*, l.name, l.phone_e164 AS phone, l.source, l.city, l.call_status, l.call_duration,
                        (SELECT GROUP_CONCAT(DISTINCT lo.origin) FROM `lead_origins` lo WHERE lo.lead_id = l.id) AS origin_labels,
                        l.ai_notes, l.interest_summary, l.transcript, l.recording_url, l.vozon_call_id, l.do_not_call
@@ -420,6 +470,11 @@ final class InterviewRepository
         if ($sourceFilter !== '') {
             $clauses[] = 'l.source = ?';
             $params[] = \LeadOps\Domain\Lead\SourceCatalog::normalize($sourceFilter);
+        }
+        $branch = trim($branch);
+        if ($branch !== '' && in_array($branch, StageCatalog::INTERVIEW_BRANCHES, true)) {
+            $clauses[] = 'i.branch = ?';
+            $params[] = $branch;
         }
         $scheduledDate = trim($scheduledDate);
         if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $scheduledDate)) {
@@ -568,6 +623,11 @@ final class InterviewRepository
         if ($source !== '') {
             $where[] = 'l.source = ?';
             $params[] = \LeadOps\Domain\Lead\SourceCatalog::normalize($source);
+        }
+        $branch = trim($branch);
+        if ($branch !== '' && in_array($branch, StageCatalog::INTERVIEW_BRANCHES, true)) {
+            $where[] = 'i.branch = ?';
+            $params[] = $branch;
         }
         if (trim($search) !== '') {
             $term = '%' . trim($search) . '%';

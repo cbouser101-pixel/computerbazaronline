@@ -681,6 +681,32 @@ $t->run('Campaign CSV upload imports into its department and opens agent selecti
     $t->assertSame(1, (int) $c->db->pdo()->query("SELECT COUNT(*) FROM leads WHERE phone_e164 = '+919899900002' AND do_not_call = 1")->fetchColumn());
 });
 
+$t->run('Campaign wizard creates and launches in one step with the department agent', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $_SESSION = [];
+    $c->userRepo->create('wizard_admin', 'wizard_admin@test.local', 'Wizard Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('wizard_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $dept = $c->deptRepo->findByName('HR Calling');
+    $c->deptRepo->updateSettings((int) $dept['id'], '00:00', '23:59', 'agent_hr_live', true);
+    $leadId = (int) $c->ingestionService->ingest([
+        'name' => 'Wizard Candidate', 'phone' => '9812345799',
+        'source' => 'Job FB Data', 'department' => 'HR Calling',
+    ], false)['lead_id'];
+    $req = new Request('POST', '/campaigns/create', [], [
+        'department' => 'HR Calling', 'source_selection' => 'source',
+        'data_type' => 'All Department Contacts', 'name' => 'Wizard One Step Campaign',
+        'target_audience' => 'All HR contacts', 'campaign_action' => 'launch',
+    ], [], ['REMOTE_ADDR' => '127.0.0.1']);
+    $response = (new \LeadOps\Http\Controllers\CampaignController($c))->create($req);
+    $t->assertSame(302, $response->status());
+    $campaign = $c->campaignRepo->listAll((int) $dept['id'], 'all', 'Wizard One Step Campaign')[0] ?? null;
+    $t->assertTrue($campaign !== null, 'Wizard should create the campaign');
+    $t->assertSame('active', $campaign['status']);
+    $t->assertSame('agent_hr_live', $campaign['vozon_agent_id']);
+    $t->assertSame(1, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM campaign_contacts WHERE campaign_id = ' . (int) $campaign['id'] . ' AND lead_id = ' . $leadId)->fetchColumn());
+    $t->assertSame(1, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM outbound_call_jobs WHERE campaign_id = ' . (int) $campaign['id'])->fetchColumn());
+});
+
 $t->run('Security headers, CSP nonce, Clear-Site-Data on logout, and audio proxy work cleanly', function () use ($root, $t): void {
     [$c] = makeTestContainer($root);
     $_SESSION = [];
@@ -2622,6 +2648,7 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
     $t->assertSame(200, $hrDefaultPage->status());
     $t->assertTrue(str_contains($hrDefaultPage->body(), 'From CRM'), 'HR Calling must display From CRM filter pill');
     $t->assertTrue(str_contains($hrDefaultPage->body(), 'CRM Fresh Candidate'), 'Queued CRM candidate must appear in the default unified list');
+    $t->assertTrue(str_contains($hrDefaultPage->body(), 'Today Interview Done'), 'HR Calling colored report grid must include Today Interview Done card');
 
     $hrCrmPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'crm' => '1'], [], [], []));
     $t->assertSame(200, $hrCrmPage->status());
@@ -2630,6 +2657,7 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
     $t->assertTrue(str_contains($hrCrmPage->body(), 'badge-success">From CRM</span>'), 'CRM lead must display From CRM badge');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'class="call-card-grid hr-candidate-grid"'), 'From CRM view must render unified call-log-card layout');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'ALL CANDIDATES'), 'CRM filter must use the unified candidate summary');
+    $t->assertTrue(str_contains($hrCrmPage->body(), 'crm-status-menu-' . $crmLeadId), 'HR Calling card must include manual Update Status button');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'origin=crm&amp;view=contacts&amp;date_preset=today') || str_contains($hrCrmPage->body(), 'origin=crm&amp;date_preset=today'), 'Date filters must preserve CRM origin');
 
     $hrQueuedPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'origin' => 'crm', 'stage' => 'Queued'], [], [], []));
@@ -2683,6 +2711,29 @@ $t->run('Unified HR activity keeps CRM and manual origin, queue state, and same-
     $t->assertTrue(str_contains($queued->body(), 'Asha Example') && !str_contains($queued->body(), 'Different Applicant'));
     $uncalled = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'stage' => 'Not Called'], [], [], []));
     $t->assertTrue(str_contains($uncalled->body(), 'Different Applicant') && !str_contains($uncalled->body(), 'Asha Example'));
+
+    // HR Interview Branch filter (Azad Nagar & Sabzi Mandi)
+    $csrf = CsrfGuard::token();
+    $ivLeadId = (int) $other['lead_id'];
+    $c->interviewRepo->ensureForLead($ivLeadId, 'Pending Scheduling', 'Branch test');
+    $ivRow = $c->db->pdo()->query('SELECT id FROM interviews WHERE lead_id = ' . $ivLeadId)->fetch(PDO::FETCH_ASSOC);
+    $t->assertTrue($ivRow !== false);
+    $ivPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview'], [], [], []));
+    $t->assertTrue(str_contains($ivPage->body(), 'Azad Nagar') && str_contains($ivPage->body(), 'Sabzi Mandi'), 'HR Interview must render Azad Nagar and Sabzi Mandi branch filters');
+    $updRes = $kernel->handle(new Request('POST', '/interviews/update', [], [
+        '_csrf' => $csrf,
+        'interview_id' => (string) $ivRow['id'],
+        'stage' => 'Completed',
+        'branch' => 'Azad Nagar',
+        'scheduled_date' => Clock::istTodayDate(),
+        'scheduled_time' => '11:30',
+        'interview_notes' => 'Azad Nagar branch done.',
+    ], [], []));
+    $t->assertSame(302, $updRes->status());
+    $azadPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview', 'branch' => 'Azad Nagar'], [], [], []));
+    $t->assertTrue(str_contains($azadPage->body(), 'Different Applicant'), 'Azad Nagar filter must show Azad Nagar candidate');
+    $sabziPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview', 'branch' => 'Sabzi Mandi'], [], [], []));
+    $t->assertTrue(!str_contains($sabziPage->body(), 'Different Applicant'), 'Sabzi Mandi filter must exclude Azad Nagar candidate');
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

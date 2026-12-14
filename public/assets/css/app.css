@@ -545,6 +545,12 @@ audio.audio-player { width: 100%; height: 38px; }
 .flex-between { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
 .flex-gap { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .campaign-progress { width: 100%; height: 8px; }
+.campaign-wizard-steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0 0 20px; padding: 0; list-style: none; }
+.campaign-wizard-steps li { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 10px; border: 1px solid var(--border); border-radius: 10px; color: var(--text-secondary); font-size: .78rem; font-weight: 650; }
+.campaign-wizard-steps li span { display: grid; place-items: center; flex: 0 0 24px; height: 24px; border-radius: 50%; background: var(--bg-muted); font-size: .72rem; }
+.campaign-wizard-steps li.is-current { border-color: var(--primary); background: var(--primary-light); color: var(--primary); }
+.campaign-wizard-steps li.is-current span, .campaign-wizard-steps li.is-complete span { background: var(--primary); color: #fff; }
+@media (max-width: 600px) { .campaign-wizard-steps { gap: 4px; } .campaign-wizard-steps li { flex-direction: column; align-items: flex-start; font-size: .67rem; padding: 7px; } }
 .hidden { display: none !important; }
 
 /* SaaS Lead-Analysis KPIs & Interactive Charts */
@@ -771,7 +777,7 @@ a.kpi-card:hover { border-color: var(--primary); transform: translateY(-1px); }
     gap: 12px;
     margin-bottom: 18px;
 }
-.hr-report-grid { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.hr-report-grid { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
 .hr-report-metric { min-width: 0; background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; box-shadow: var(--shadow-card); display: flex; flex-direction: column; }
 a.hr-report-metric { text-decoration: none; color: inherit; transition: transform 0.12s ease, border-color 0.15s ease; }
 a.hr-report-metric:hover { transform: translateY(-1px); border-color: var(--primary); }

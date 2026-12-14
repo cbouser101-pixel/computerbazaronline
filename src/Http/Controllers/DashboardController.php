@@ -20,7 +20,7 @@ final class DashboardController
     public function index(Request $req): Response
     {
         $timeframe = $req->query('timeframe', 'all');
-        $data = $this->c->analyticsService->executiveMatrices($timeframe);
+        $data = $this->c->analyticsService->executiveMatrices($timeframe, false);
         return Response::html($this->c->view->render('dashboard/index', [
             'pageTitle' => 'Executive Performance Matrices',
             'activeNav' => 'index',

@@ -23,6 +23,8 @@ $sourceFilter = (string) ($sourceFilter ?? '');
 $scheduledDate = (string) ($scheduledDate ?? '');
 $interestDate = (string) ($interestDate ?? '');
 $callFilter = (string) ($callFilter ?? '');
+$branchFilter = (string) ($branchFilter ?? '');
+$branches = $branches ?? ['Azad Nagar', 'Sabzi Mandi'];
 $recentCalls = $recentCalls ?? [];
 $phoneCallCounts = $phoneCallCounts ?? [];
 $search = (string) ($search ?? '');
@@ -31,6 +33,7 @@ $currentParams = array_filter([
     'name' => 'HR Interview',
     'stage' => $stageFilter,
     'source' => $sourceFilter,
+    'branch' => $branchFilter,
     'scheduled_date' => $scheduledDate,
     'interest_date' => $interestDate,
     'call_filter' => $callFilter,
@@ -154,6 +157,13 @@ $hasOutboundPhone = $effectiveDisplayPhone !== '';
             <a href="<?= $e($filterUrl(['scheduled_date' => $todayIstDate], $stageFilter === 'Pending Scheduling' ? ['stage', 'interest_date'] : ['interest_date'])) ?>" class="la-pill <?= $scheduledDate === $todayIstDate ? 'active' : '' ?>">Scheduled Today <span class="la-pill-cnt"><?= (int) ($counts['Today Total'] ?? 0) ?></span></a>
             <a href="<?= $e($filterUrl(['scheduled_date' => $yesterdayIst], $stageFilter === 'Pending Scheduling' ? ['stage', 'interest_date'] : ['interest_date'])) ?>" class="la-pill <?= $scheduledDate === $yesterdayIst ? 'active' : '' ?>">Yesterday · <?= $e($yesterdayIst) ?></a>
         </div>
+        <div class="la-pill-group" aria-label="Branch filters">
+            <span class="text-muted">Branch:</span>
+            <a href="<?= $e($filterUrl([], ['branch'])) ?>" class="la-pill <?= $branchFilter === '' ? 'active' : '' ?>">All Branches</a>
+            <?php foreach ($branches as $br): ?>
+                <a href="<?= $e($filterUrl(['branch' => $br])) ?>" class="la-pill <?= $branchFilter === $br ? 'active' : '' ?>"><?= $e($br) ?></a>
+            <?php endforeach; ?>
+        </div>
     </div>
 
     <search>
@@ -167,6 +177,12 @@ $hasOutboundPhone = $effectiveDisplayPhone !== '';
             </div>
             <input id="ivScheduledDate" name="scheduled_date" type="date" value="<?= $e($scheduledDate) ?>" class="form-control" aria-label="Interview scheduled date" title="Scheduled date">
             <input name="interest_date" type="date" value="<?= $e($interestDate) ?>" class="form-control" aria-label="Interested call date" title="Interested call date">
+            <select id="ivBranchSel" name="branch" class="form-control" data-auto-submit="1" aria-label="Branch">
+                <option value="">All Branches</option>
+                <?php foreach ($branches as $br): ?>
+                    <option value="<?= $e($br) ?>" <?= $branchFilter === $br ? 'selected' : '' ?>><?= $e($br) ?></option>
+                <?php endforeach; ?>
+            </select>
             <select id="ivSourceSel" name="source" class="form-control" data-auto-submit="1" aria-label="Source">
                 <option value="">All Sources</option>
                 <?php foreach ($sources as $src): ?>
@@ -357,6 +373,9 @@ $interviewMetrics = [
                             <?php foreach (array_filter(explode(',', (string) ($iv['origin_labels'] ?? ''))) as $origin): ?>
                                 <span class="badge <?= $origin === 'crm' ? 'badge-success' : 'badge-info' ?>"><?= $e($origin === 'crm' ? 'From CRM' : ucfirst($origin)) ?></span>
                             <?php endforeach; ?>
+                            <?php if (!empty($iv['branch'])): ?>
+                                <span class="badge badge-success"><?= $e((string) $iv['branch']) ?></span>
+                            <?php endif; ?>
                         </div>
                     </div>
 
@@ -399,6 +418,7 @@ $interviewMetrics = [
                                     <form method="POST" action="/interviews/update" class="status-menu-form">
                                         <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
                                         <input type="hidden" name="interview_id" value="<?= $ivId ?>">
+                                        <input type="hidden" name="branch" value="<?= $e((string) ($iv['branch'] ?? '')) ?>">
                                         <input type="hidden" name="scheduled_date" value="<?= $e($ivDateVal) ?>">
                                         <input type="hidden" name="scheduled_time" value="<?= $e($ivTimeVal) ?>">
                                         <input type="hidden" name="interview_notes" value="<?= $e((string) $iv['interview_notes']) ?>">
@@ -462,13 +482,24 @@ $interviewMetrics = [
         <input type="hidden" name="return_stage" value="<?= $e($stageFilter) ?>">
         <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
         <div class="dialog-body">
-            <div class="field">
-                <label for="ivEditStage">Pipeline Stage *</label>
-                <select id="ivEditStage" name="stage" class="form-control" required>
-                    <?php foreach ($stages as $st): ?>
-                        <option value="<?= $e($st) ?>"><?= $e($st) ?></option>
-                    <?php endforeach; ?>
-                </select>
+            <div class="grid-2">
+                <div class="field">
+                    <label for="ivEditStage">Pipeline Stage *</label>
+                    <select id="ivEditStage" name="stage" class="form-control" required>
+                        <?php foreach ($stages as $st): ?>
+                            <option value="<?= $e($st) ?>"><?= $e($st) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <div class="field">
+                    <label for="ivEditBranch">Branch</label>
+                    <select id="ivEditBranch" name="branch" class="form-control">
+                        <option value="">Unassigned</option>
+                        <?php foreach ($branches as $br): ?>
+                            <option value="<?= $e($br) ?>"><?= $e($br) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
             </div>
             <div class="grid-2">
                 <div class="field"><label for="ivEditDate">Date</label><input id="ivEditDate" name="scheduled_date" type="date" class="form-control"></div>

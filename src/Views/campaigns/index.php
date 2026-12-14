@@ -167,6 +167,11 @@ $bootPayload = Sanitizer::jsonForScript([
         <input type="hidden" name="source_selection" id="wizSourceSelection" value="">
 
         <div class="dialog-body">
+            <ol class="campaign-wizard-steps" aria-label="Campaign setup steps">
+                <li class="is-current" aria-current="step"><span>1</span> Department &amp; data</li>
+                <li><span>2</span> Preview contacts</li>
+                <li><span>3</span> Agent &amp; launch</li>
+            </ol>
             <div id="wizStep1">
                 <?php if ($selectedDept === null): ?>
                     <div class="field">
@@ -253,13 +258,20 @@ $bootPayload = Sanitizer::jsonForScript([
                 <p>Name: <strong id="wizRevName"></strong></p>
                 <p>Data Source: <strong id="wizRevSource"></strong></p>
                 <p>Contacts Enrolled: <strong id="wizRevCount"></strong></p>
+                <div class="field mt-12">
+                    <label for="wizAgentSelect">Vozon agent for this campaign</label>
+                    <select id="wizAgentSelect" name="launch_agent_id" class="form-control"></select>
+                    <span id="wizAgentError" class="field-error"></span>
+                    <p class="text-muted">The department agent is selected automatically. Calls start only after you choose Create &amp; Launch and only within IST calling hours.</p>
+                </div>
             </div>
         </div>
 
         <div class="dialog-footer">
             <button type="button" id="wizBack" class="btn btn-secondary hidden">Back</button>
             <button type="button" id="wizNext" class="btn btn-primary">Next</button>
-            <button type="submit" id="wizSubmit" class="btn btn-success hidden">Create Campaign</button>
+            <button type="submit" id="wizSaveDraft" name="campaign_action" value="draft" class="btn btn-secondary hidden">Save Draft</button>
+            <button type="submit" id="wizSubmit" name="campaign_action" value="launch" class="btn btn-success hidden">Create &amp; Launch</button>
         </div>
     </form>
 </dialog>

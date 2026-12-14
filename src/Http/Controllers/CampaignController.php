@@ -171,16 +171,20 @@ final class CampaignController
             }
 
             $campaignId = (int) $created['campaign']['campaign_id'];
-            $_SESSION['auto_launch_campaign_id'] = $campaignId;
             $import = $created['import'];
-            $_SESSION['flash_msg'] = sprintf(
-                'Campaign created with %d contacts from CSV (%d new, %d matched, %d skipped, %d Do Not Call excluded). Confirm the department agent to continue.',
+            $createdMessage = sprintf(
+                'Campaign created with %d contacts from CSV (%d new, %d matched, %d skipped, %d Do Not Call excluded).',
                 count($import['lead_ids']),
                 (int) $import['imported'],
                 (int) $import['deduplicated'],
                 (int) $import['skipped'],
                 (int) ($import['excluded_do_not_call'] ?? 0)
             );
+            if ($req->postString('campaign_action') !== '') {
+                return $this->finishCreatedCampaign($req, $campaignId, (int) $dept['id'], $deptName, $createdMessage);
+            }
+            $_SESSION['auto_launch_campaign_id'] = $campaignId;
+            $_SESSION['flash_msg'] = $createdMessage . ' Confirm the department agent to continue.';
             return Response::redirect('/campaigns' . '?department=' . rawurlencode($deptName));
         }
 
@@ -206,6 +210,9 @@ final class CampaignController
         if (!$res['ok']) {
             $_SESSION['flash_err'] = $res['error'] ?? 'Could not create campaign.';
         } else {
+            if ($req->postString('campaign_action') !== '') {
+                return $this->finishCreatedCampaign($req, (int) $res['campaign_id'], (int) $dept['id'], $deptName, 'Campaign created.');
+            }
             if ($sourceSelection === 'directory' && !empty($res['campaign_id'])) {
                 $_SESSION['auto_launch_campaign_id'] = (int) $res['campaign_id'];
             }
@@ -344,6 +351,38 @@ final class CampaignController
             $_SESSION['flash_msg'] = 'Campaign deleted.';
         }
         return Response::redirect($this->safeRedirectTarget($req, $deptName));
+    }
+
+    private function finishCreatedCampaign(Request $req, int $campaignId, int $departmentId, string $deptName, string $createdMessage): Response
+    {
+        if ($req->postString('campaign_action') !== 'launch') {
+            $_SESSION['flash_msg'] = $createdMessage . ' Saved as Draft.';
+            return Response::redirect('/campaigns?department=' . rawurlencode($deptName));
+        }
+
+        $user = $this->c->auth->user();
+        $result = $this->c->campaignService->launchCampaign(
+            $campaignId,
+            $req->postString('launch_agent_id'),
+            $departmentId,
+            (int) ($user['id'] ?? 0),
+            (string) ($user['username'] ?? ''),
+            $req->ip()
+        );
+        if (!$result['ok']) {
+            $_SESSION['flash_err'] = $createdMessage . ' Saved as Draft; launch needs attention: ' . ($result['error'] ?? 'Unknown error.');
+            return Response::redirect('/campaigns?department=' . rawurlencode($deptName));
+        }
+
+        $dispatch = $this->dispatchCampaignNow($campaignId, $departmentId);
+        if ($dispatch['sent'] > 0) {
+            $_SESSION['flash_msg'] = $createdMessage . " Campaign launched: {$dispatch['sent']} call(s) started; the rest are queued within IST calling hours.";
+        } elseif (($dispatch['last_error'] ?? '') !== '') {
+            $_SESSION['flash_err'] = $createdMessage . ' Campaign queued, but the first call could not start: ' . $dispatch['last_error'];
+        } else {
+            $_SESSION['flash_msg'] = $createdMessage . ' Campaign launched; calls are queued within IST calling hours.';
+        }
+        return Response::redirect('/campaigns?department=' . rawurlencode($deptName));
     }
 
     private function safeRedirectTarget(Request $req, string $deptName): string

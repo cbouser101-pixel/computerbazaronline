@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 use LeadOps\Core\Clock;
 use LeadOps\Domain\Call\CallClassifier;
+use LeadOps\Domain\Department\StageCatalog;
 use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Infrastructure\Persistence\CallRepository;
 use LeadOps\Security\RbacPolicy;
@@ -158,6 +159,50 @@ $phoneCallCounts = $phoneCallCounts ?? [];
                     <?php endif; ?>
                 </div>
                 <div class="call-log-actions hr-activity-actions" aria-label="Actions for <?= $e((string) $lead['name']) ?>">
+                    <?php if ($canEditLead): ?>
+                        <div class="status-menu-wrap">
+                            <button
+                                type="button"
+                                id="crm-status-trigger-<?= $lid ?>"
+                                class="btn btn-secondary btn-sm status-menu-trigger"
+                                popovertarget="crm-status-menu-<?= $lid ?>"
+                                aria-haspopup="menu"
+                                aria-expanded="false"
+                            >
+                                Update Status <span class="status-caret" aria-hidden="true">&#9662;</span>
+                            </button>
+                            <div id="crm-status-menu-<?= $lid ?>" popover="auto" class="status-menu-popover">
+                                <form method="POST" action="/department/stage" class="status-menu-form">
+                                    <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                                    <input type="hidden" name="department" value="<?= $e((string) ($lead['department_name'] ?? $deptName)) ?>">
+                                    <input type="hidden" name="lead_id" value="<?= $lid ?>">
+                                    <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+                                    <div class="status-menu-list" focusgroup="menu nomemory" aria-labelledby="crm-status-trigger-<?= $lid ?>">
+                                        <?php foreach (StageCatalog::CALL_STATUSES as $outcomeOption):
+                                            $isCurrent = $st === $outcomeOption;
+                                            $optDot = match ($outcomeOption) {
+                                                'Interview Interested' => 'dot-success',
+                                                'Call Failed', 'Wrong Number', 'Not Interested' => 'dot-danger',
+                                                'Pending Call', 'Not Received' => 'dot-warning',
+                                                default => 'dot-info',
+                                            };
+                                            ?>
+                                            <button
+                                                type="submit"
+                                                name="department_stage"
+                                                value="<?= $e($outcomeOption) ?>"
+                                                class="status-menu-item<?= $isCurrent ? ' is-current' : '' ?>"
+                                                <?= $isCurrent ? 'aria-current="true"' : '' ?>
+                                            >
+                                                <span class="dot <?= $optDot ?>" aria-hidden="true"></span>
+                                                <span class="status-menu-label"><?= $e($outcomeOption) ?></span>
+                                            </button>
+                                        <?php endforeach; ?>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    <?php endif; ?>
                     <?php if ($canCall && !$isDnc && !$dialBlocked): ?>
                         <button type="button" class="btn btn-primary btn-sm" data-trigger-call data-lead-id="<?= $lid ?>" data-call-department="<?= $e($deptName) ?>" data-lead-name="<?= $e((string) $lead['name']) ?>" data-lead-phone="<?= $e((string) $lead['phone_e164']) ?>">Call</button>
                     <?php endif; ?>

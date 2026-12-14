@@ -765,6 +765,7 @@
         var btnBack = document.getElementById('wizBack');
         var btnNext = document.getElementById('wizNext');
         var btnSubmit = document.getElementById('wizSubmit');
+        var btnSaveDraft = document.getElementById('wizSaveDraft');
         var dataTypeSel = document.getElementById('wizDataType');
         var wizardDeptSel = document.getElementById('wizDept');
         var hiddenIds = document.getElementById('wizContactIdsJson');
@@ -790,6 +791,13 @@
             btnBack.classList.toggle('hidden', step === 1);
             btnNext.classList.toggle('hidden', step === 3);
             btnSubmit.classList.toggle('hidden', step !== 3);
+            btnSaveDraft.classList.toggle('hidden', step !== 3);
+            wizardDlg.querySelectorAll('.campaign-wizard-steps li').forEach(function (item, index) {
+                item.classList.toggle('is-current', index + 1 === step);
+                item.classList.toggle('is-complete', index + 1 < step);
+                if (index + 1 === step) item.setAttribute('aria-current', 'step');
+                else item.removeAttribute('aria-current');
+            });
             if (step === 2) {
                 var box = document.getElementById('wizContactsPreview');
                 box.replaceChildren();
@@ -816,6 +824,12 @@
                 document.getElementById('wizRevCount').textContent = dataTypeSel.value === 'CSV Upload'
                     ? ('CSV: ' + ((csvFileInput.files && csvFileInput.files[0]) ? csvFileInput.files[0].name : ''))
                     : String(wizardContacts.length);
+                populateAgentSelect(
+                    document.getElementById('wizAgentSelect'),
+                    document.getElementById('wizAgentError'),
+                    configuredAgentFor(reviewDepartment),
+                    ''
+                );
             }
         };
 
@@ -997,6 +1011,8 @@
         if (!ivEditDlg || !iv) return;
         document.getElementById('ivEditId').value = iv.id || '';
         document.getElementById('ivEditStage').value = iv.stage || 'Pending Scheduling';
+        var branchSel = document.getElementById('ivEditBranch');
+        if (branchSel) branchSel.value = iv.branch || '';
         document.getElementById('ivEditDate').value = iv.scheduled_date || '';
         document.getElementById('ivEditTime').value = (iv.scheduled_time || '').slice(0, 5);
         document.getElementById('ivEditNotes').value = iv.interview_notes || '';
