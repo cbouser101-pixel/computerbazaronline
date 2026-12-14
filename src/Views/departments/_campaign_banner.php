@@ -22,7 +22,7 @@ if ($activeOrPausedCamps !== []):
                 <span class="stage-pill <?= $badgeCls ?>"><i class="dot"></i> <?= $e(ucfirst($cst)) ?></span>
                 <strong><?= $e((string) $camp['name']) ?></strong>
                 <span class="text-muted mono"><?= (int) ($camp['contacted_count'] ?? 0) ?>/<?= (int) ($camp['total_contacts'] ?? 0) ?> dialed</span>
-                <?php if (!empty($canManageCampaigns)): ?>
+                <?php if (!empty($canManageCampaigns) || !empty($canLaunch)): ?>
                     <form method="POST" action="/campaigns/toggle" class="inline-form">
                         <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
                         <input type="hidden" name="department" value="<?= $e($deptName) ?>">

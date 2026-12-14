@@ -216,6 +216,7 @@ $stageDotClass = static function (string $st): string {
                     </select>
                 </form>
             <?php endif; ?>
+            <button type="button" class="btn btn-secondary btn-sm" data-open-dialog="deptCampaignDrawer">Campaigns (<?= count($campaigns ?? []) ?>)</button>
             <?php if ($canLaunch): ?>
                 <button type="button" id="btnOpenCallBatch" class="btn la-btn-call" data-default-count="<?= $callableCount ?>" <?= ($isHrCalling && !$crmOnly) ? 'data-require-selection="1"' : '' ?>>
                     <span class="dot dot-warning"></span>

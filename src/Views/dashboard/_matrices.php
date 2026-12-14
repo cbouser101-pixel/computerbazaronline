@@ -354,10 +354,11 @@ $ivFunnelSteps = [
                     <tr><td colspan="7">No bulk calling campaigns yet. Open any department (e.g. HR Calling) and click <strong>Call</strong> to start.</td></tr>
                 <?php else: ?>
                     <?php foreach ($recentCampaigns as $camp):
-                        $st = (string) $camp['status'];
+                        $st = strtolower((string) $camp['status']);
                         $badgeCls = match ($st) {
                             'active' => 'badge-success',
                             'paused' => 'badge-warning',
+                            'scheduled' => 'badge-info',
                             'completed' => 'badge-info',
                             default => 'badge-neutral',
                         };
@@ -371,13 +372,13 @@ $ivFunnelSteps = [
                             <td data-label="Concurrency"><?= (int) $camp['concurrency'] ?>x</td>
                             <td data-label="Actions">
                                 <div class="inline-form">
-                                    <?php if (in_array($st, ['active', 'paused'], true)): ?>
+                                    <?php if (in_array($st, ['active', 'paused', 'scheduled'], true)): ?>
                                         <form method="POST" action="/campaigns/toggle" class="inline-form">
                                             <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
                                             <input type="hidden" name="department" value="<?= $e((string) $camp['department_name']) ?>">
                                             <input type="hidden" name="campaign_id" value="<?= (int) $camp['id'] ?>">
                                             <input type="hidden" name="redirect_to" value="/">
-                                            <button type="submit" class="btn btn-secondary btn-sm"><?= $st === 'active' ? 'Pause' : 'Resume' ?></button>
+                                            <button type="submit" class="btn <?= $st === 'paused' ? 'btn-primary' : 'btn-warning' ?> btn-sm"><?= $st === 'paused' ? 'Resume' : 'Pause' ?></button>
                                         </form>
                                     <?php endif; ?>
                                     <a href="/department?name=<?= rawurlencode((string) $camp['department_name']) ?>" class="btn btn-secondary btn-sm">Open Dept</a>
