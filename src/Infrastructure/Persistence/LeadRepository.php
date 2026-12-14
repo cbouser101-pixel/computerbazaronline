@@ -843,7 +843,7 @@ final class LeadRepository
     }
 
     /** @return array{total_data:int,today_data:int} */
-    public function hrCallingBoardCounts(string $source = '', string $search = ''): array
+    public function hrCallingBoardCounts(string $source = '', string $search = '', string $origin = ''): array
     {
         [$startUtc, $endUtc] = Clock::istDayRangeUtc();
         $sql =
@@ -856,6 +856,10 @@ final class LeadRepository
         if ($source !== '') {
             $sql .= ' AND l.source = ?';
             $params[] = $source;
+        }
+        if (in_array($origin, ['crm', 'api', 'manual', 'csv', 'vozon'], true)) {
+            $sql .= ' AND EXISTS (SELECT 1 FROM `lead_origins` lo WHERE lo.lead_id = l.id AND lo.origin = ?)';
+            $params[] = $origin;
         }
         if ($search !== '') {
             $sql .= ' AND (l.name LIKE ? OR l.phone_e164 LIKE ? OR l.city LIKE ?)';

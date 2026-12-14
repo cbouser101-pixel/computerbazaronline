@@ -455,6 +455,11 @@ final class CallRepository
             $clauses[] = 'l.source = ?';
             $params[] = \LeadOps\Domain\Lead\SourceCatalog::normalize($source);
         }
+        $origin = trim((string) ($filters['origin'] ?? ''));
+        if (in_array($origin, ['crm', 'api', 'manual', 'csv', 'vozon'], true)) {
+            $clauses[] = 'EXISTS (SELECT 1 FROM `lead_origins` lo WHERE lo.lead_id = c.lead_id AND lo.origin = ?)';
+            $params[] = $origin;
+        }
         $stage = trim((string) ($filters['stage'] ?? ''));
         if ($stage !== '') {
             $clauses[] = '(l.department_stage = ? OR l.call_status = ?)';

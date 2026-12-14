@@ -270,6 +270,7 @@ final class DepartmentController
         $callLogFilters = ($showRecentCalls || $deptName === 'HR Calling') ? [
             'q' => $q,
             'source' => $sourceFilter,
+            'origin' => $originFilter,
             $deptName === 'HR Calling' ? 'outcome_stage' : 'stage' => $stageFilter,
             'date_preset' => $datePreset,
             'date_from' => $dateFrom,
@@ -311,8 +312,8 @@ final class DepartmentController
                 ? $this->c->callRepo->leadIdsForRecentCalls($callScopeDeptId, $summaryFilters)
                 : [];
             $hrCallingBoard = [
-                'leads' => $this->c->leadRepo->hrCallingBoardCounts($sourceFilter, $q),
-                'leads_in_calls' => $stageFilter === '' ? count($boardLeadIds) : $this->c->callRepo->countRecentWithLeads($callScopeDeptId, $callLogFilters, true),
+                'leads' => $this->c->leadRepo->hrCallingBoardCounts($sourceFilter, $q, $originFilter),
+                'leads_in_calls' => (int) $dir['total'],
                 'scope' => $boardSummary,
                 'today' => $this->c->callRepo->scopedOutcomeSummary($callScopeDeptId, $boardTodayFilters),
                 'interviews' => $this->c->interviewRepo->filteredBoardCounts('', '', '', '', $boardLeadIds),
