@@ -329,12 +329,14 @@ final class DepartmentController
             : $this->c->callRepo->countRecentWithLeads($callScopeDeptId, $callLogFilters);
         $callPageCount = max(1, (int) ceil($totalCallsCount / $callPageSize));
         $callPage = min($callPage, $callPageCount);
-        $recentCalls = $this->c->callRepo->recentWithLeads(
-            $callScopeDeptId,
-            $showRecentCalls ? $callPageSize : 100,
-            $callLogFilters,
-            $showRecentCalls ? (($callPage - 1) * $callPageSize) : 0
-        );
+        $recentCalls = $showRecentCalls
+            ? $this->c->callRepo->recentWithLeads(
+                $callScopeDeptId,
+                $callPageSize,
+                $callLogFilters,
+                ($callPage - 1) * $callPageSize
+            )
+            : [];
         $calendarDays = [];
         if ($deptName !== 'HR Calling' && ($showCalendar || $dateFrom !== '')) {
             $calendarDays = $this->c->leadRepo->dailyCountsForMonth($deptId, $calMonth);

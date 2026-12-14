@@ -256,6 +256,9 @@ final class CallController
     public function syncNow(Request $req): Response
     {
         $user = $this->c->auth->user();
+        if ($req->wantsJson() && session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
         $returnTo = trim($req->postString('return_to', '/calls'));
         if ($returnTo === '' || !str_starts_with($returnTo, '/') || str_starts_with($returnTo, '//')) {
             $returnTo = '/calls';
@@ -306,6 +309,9 @@ final class CallController
     public function analyzePending(Request $req): Response
     {
         $user = $this->c->auth->user();
+        if ($req->wantsJson() && session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
         $returnTo = trim($req->postString('return_to', '/settings'));
         if ($returnTo === '' || !str_starts_with($returnTo, '/') || str_starts_with($returnTo, '//')) {
             $returnTo = '/settings';
@@ -340,6 +346,9 @@ final class CallController
     public function liveStatus(Request $req): Response
     {
         $user = $this->c->auth->user();
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_write_close();
+        }
         $deptName = trim($req->query('department'));
         $agentId = trim($req->query('agent_id'));
         $deptId = null;

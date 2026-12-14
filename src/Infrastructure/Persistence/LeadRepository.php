@@ -167,25 +167,7 @@ final class LeadRepository
 
         $offset = max(0, ($page - 1) * $perPage);
         $dataSql = "SELECT l.*, d.name AS department_name,
-                           (SELECT GROUP_CONCAT(DISTINCT lo.origin) FROM `lead_origins` lo WHERE lo.lead_id = l.id) AS origin_labels,
-                           " . $this->hrActivityStateSql() . " AS activity_state,
-                           (SELECT j.last_error FROM `outbound_call_jobs` j WHERE j.lead_id = l.id ORDER BY j.id DESC LIMIT 1) AS latest_job_error,
-                           (SELECT MAX(cm.started_at) FROM `calls` cm WHERE cm.lead_id = l.id AND cm.deleted_at IS NULL) AS latest_call_at,
-                           (SELECT q.status FROM `outbound_call_jobs` q WHERE q.lead_id = l.id ORDER BY q.id DESC LIMIT 1) AS auto_call_status,
-                           COALESCE(
-                               (SELECT c1.id FROM `calls` c1 WHERE c1.provider_call_id = l.vozon_call_id AND l.vozon_call_id != '' AND c1.deleted_at IS NULL AND c1.recording_url IS NOT NULL AND c1.recording_url != '' ORDER BY c1.id DESC LIMIT 1),
-                               (SELECT c2.id FROM `calls` c2 WHERE c2.lead_id = l.id AND c2.deleted_at IS NULL AND c2.recording_url IS NOT NULL AND c2.recording_url != '' ORDER BY c2.id DESC LIMIT 1),
-                               (SELECT c3.id FROM `calls` c3 WHERE c3.provider_call_id = l.vozon_call_id AND l.vozon_call_id != '' AND c3.deleted_at IS NULL ORDER BY c3.id DESC LIMIT 1),
-                               (SELECT c4.id FROM `calls` c4 WHERE c4.lead_id = l.id AND c4.deleted_at IS NULL ORDER BY c4.id DESC LIMIT 1)
-                           ) AS call_id,
-                           COALESCE(
-                               (SELECT c1r.recording_url FROM `calls` c1r WHERE c1r.provider_call_id = l.vozon_call_id AND l.vozon_call_id != '' AND c1r.deleted_at IS NULL AND c1r.recording_url IS NOT NULL AND c1r.recording_url != '' ORDER BY c1r.id DESC LIMIT 1),
-                               (SELECT c2r.recording_url FROM `calls` c2r WHERE c2r.lead_id = l.id AND c2r.deleted_at IS NULL AND c2r.recording_url IS NOT NULL AND c2r.recording_url != '' ORDER BY c2r.id DESC LIMIT 1)
-                           ) AS call_recording_url,
-                           COALESCE(
-                               (SELECT c1t.transcription FROM `calls` c1t WHERE c1t.provider_call_id = l.vozon_call_id AND l.vozon_call_id != '' AND c1t.deleted_at IS NULL AND c1t.transcription IS NOT NULL AND c1t.transcription != '' ORDER BY c1t.id DESC LIMIT 1),
-                               (SELECT c2t.transcription FROM `calls` c2t WHERE c2t.lead_id = l.id AND c2t.deleted_at IS NULL AND c2t.transcription IS NOT NULL AND c2t.transcription != '' ORDER BY c2t.id DESC LIMIT 1)
-                           ) AS call_transcription
+                           " . $this->hrActivityStateSql() . " AS activity_state
                     FROM `leads` l
                     INNER JOIN `departments` d ON d.id = l.department_id
                     $whereSql
@@ -199,7 +181,7 @@ final class LeadRepository
         $stmt->bindValue($idx++, $perPage, PDO::PARAM_INT);
         $stmt->bindValue($idx, $offset, PDO::PARAM_INT);
         $stmt->execute();
-        $rows = $stmt->fetchAll();
+        $rows = $this->hydrateDirectoryRows($stmt->fetchAll());
 
         // Department-scoped KPIs & cities
         $deptId = (int) ($filters['department_id'] ?? 0);
@@ -238,6 +220,136 @@ final class LeadRepository
             ],
             'cities' => array_map('strval', $cities),
         ];
+    }
+
+    /**
+     * Batch-loads origins, latest job status, and latest call metadata for directory rows.
+     *
+     * @param list<array<string, mixed>> $rows
+     * @return list<array<string, mixed>>
+     */
+    private function hydrateDirectoryRows(array $rows): array
+    {
+        if ($rows === []) {
+            return [];
+        }
+        $leadIds = [];
+        $vozonCallIds = [];
+        foreach ($rows as $row) {
+            $lid = (int) ($row['id'] ?? 0);
+            if ($lid > 0) {
+                $leadIds[] = $lid;
+            }
+            $vcid = trim((string) ($row['vozon_call_id'] ?? ''));
+            if ($vcid !== '') {
+                $vozonCallIds[] = $vcid;
+            }
+        }
+        $leadIds = array_values(array_unique($leadIds));
+        $vozonCallIds = array_values(array_unique($vozonCallIds));
+        $phLeads = implode(',', array_fill(0, count($leadIds), '?'));
+
+        $originsByLead = [];
+        $oStmt = $this->pdo->prepare("SELECT `lead_id`, `origin` FROM `lead_origins` WHERE `lead_id` IN ($phLeads)");
+        $oStmt->execute($leadIds);
+        foreach ($oStmt->fetchAll() as $or) {
+            $lid = (int) $or['lead_id'];
+            $originsByLead[$lid][(string) $or['origin']] = true;
+        }
+
+        $jobsByLead = [];
+        $jStmt = $this->pdo->prepare(
+            "SELECT `lead_id`, `status`, `last_error` FROM `outbound_call_jobs`
+             WHERE `lead_id` IN ($phLeads) ORDER BY `id` DESC"
+        );
+        $jStmt->execute($leadIds);
+        foreach ($jStmt->fetchAll() as $jr) {
+            $lid = (int) $jr['lead_id'];
+            if (!isset($jobsByLead[$lid])) {
+                $jobsByLead[$lid] = $jr;
+            }
+        }
+
+        $callClauses = ["`lead_id` IN ($phLeads)"];
+        $callParams = $leadIds;
+        if ($vozonCallIds !== []) {
+            $phVozon = implode(',', array_fill(0, count($vozonCallIds), '?'));
+            $callClauses[] = "`provider_call_id` IN ($phVozon)";
+            array_push($callParams, ...$vozonCallIds);
+        }
+        $cStmt = $this->pdo->prepare(
+            'SELECT `id`, `lead_id`, `provider_call_id`, `recording_url`, `transcription`, `started_at`
+             FROM `calls`
+             WHERE `deleted_at` IS NULL AND (' . implode(' OR ', $callClauses) . ')
+             ORDER BY `id` DESC'
+        );
+        $cStmt->execute($callParams);
+        $callsByLead = [];
+        $callsByProvider = [];
+        foreach ($cStmt->fetchAll() as $cr) {
+            $lid = (int) ($cr['lead_id'] ?? 0);
+            if ($lid > 0) {
+                $callsByLead[$lid][] = $cr;
+            }
+            $pid = trim((string) ($cr['provider_call_id'] ?? ''));
+            if ($pid !== '') {
+                $callsByProvider[$pid][] = $cr;
+            }
+        }
+
+        foreach ($rows as &$row) {
+            $lid = (int) ($row['id'] ?? 0);
+            $vcid = trim((string) ($row['vozon_call_id'] ?? ''));
+            $row['origin_labels'] = isset($originsByLead[$lid]) ? implode(',', array_keys($originsByLead[$lid])) : null;
+            $row['latest_job_error'] = $jobsByLead[$lid]['last_error'] ?? null;
+            $row['auto_call_status'] = $jobsByLead[$lid]['status'] ?? null;
+
+            $leadCalls = $callsByLead[$lid] ?? [];
+            $provCalls = $vcid !== '' ? ($callsByProvider[$vcid] ?? []) : [];
+            $latestCallAt = null;
+            foreach ($leadCalls as $lc) {
+                $stAt = (string) ($lc['started_at'] ?? '');
+                if ($stAt !== '' && ($latestCallAt === null || $stAt > $latestCallAt)) {
+                    $latestCallAt = $stAt;
+                }
+            }
+            $row['latest_call_at'] = $latestCallAt;
+
+            $pickCallId = null;
+            $pickRec = null;
+            $pickTrans = null;
+            foreach ($provCalls as $pc) {
+                if ($pickRec === null && trim((string) ($pc['recording_url'] ?? '')) !== '') {
+                    $pickRec = $pc['recording_url'];
+                    $pickCallId ??= (int) $pc['id'];
+                }
+                if ($pickTrans === null && trim((string) ($pc['transcription'] ?? '')) !== '') {
+                    $pickTrans = $pc['transcription'];
+                }
+            }
+            foreach ($leadCalls as $lc) {
+                if ($pickRec === null && trim((string) ($lc['recording_url'] ?? '')) !== '') {
+                    $pickRec = $lc['recording_url'];
+                    $pickCallId ??= (int) $lc['id'];
+                }
+                if ($pickTrans === null && trim((string) ($lc['transcription'] ?? '')) !== '') {
+                    $pickTrans = $lc['transcription'];
+                }
+            }
+            if ($pickCallId === null) {
+                if ($provCalls !== []) {
+                    $pickCallId = (int) $provCalls[0]['id'];
+                } elseif ($leadCalls !== []) {
+                    $pickCallId = (int) $leadCalls[0]['id'];
+                }
+            }
+            $row['call_id'] = $pickCallId;
+            $row['call_recording_url'] = $pickRec;
+            $row['call_transcription'] = $pickTrans;
+        }
+        unset($row);
+
+        return $rows;
     }
 
     /**

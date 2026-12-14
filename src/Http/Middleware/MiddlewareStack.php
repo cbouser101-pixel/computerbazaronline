@@ -32,6 +32,14 @@ final class MiddlewareStack
                     'cspNonce' => $c->cspNonce,
                 ]), 403);
             }
+            if (session_status() === PHP_SESSION_ACTIVE
+                && in_array($req->method(), ['GET', 'HEAD'], true)
+                && empty($_SESSION['flash_msg'])
+                && empty($_SESSION['flash_err'])
+            ) {
+                CsrfGuard::token();
+                session_write_close();
+            }
             return $next($req);
         };
     }
