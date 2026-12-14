@@ -55,7 +55,7 @@ declare(strict_types=1);
                                 <td data-label="Agent" class="mono"><?= $e((string) ($camp['vozon_agent_name'] ?: ($camp['vozon_agent_id'] ?: 'Default'))) ?></td>
                                 <td data-label="Controls">
                                     <div class="inline-form">
-                                        <?php if (!empty($canManageCampaigns) && in_array($cst, ['active', 'paused', 'scheduled'], true)): ?>
+                                        <?php if ((!empty($canManageCampaigns) || !empty($canLaunch)) && in_array($cst, ['active', 'paused', 'scheduled'], true)): ?>
                                             <form method="POST" action="/campaigns/toggle" class="inline-form">
                                                 <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
                                                 <input type="hidden" name="department" value="<?= $e($deptName) ?>">

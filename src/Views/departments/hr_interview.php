@@ -245,24 +245,6 @@ $interviewMetrics = [
     <?php endforeach; ?>
 </section>
 
-<section class="la-kpi-strip interview-schedule-kpis hr-compact-kpis" aria-label="Interview schedule summary">
-    <?php foreach ([
-        ['value' => $counts['Total Interview'], 'label' => 'IN INTERVIEW PIPELINE', 'meta' => 'routed interview records', 'color' => 'blue', 'href' => $filterUrl([], ['stage', 'call_filter', 'scheduled_date']), 'active' => $stageFilter === '' && $callFilter === '' && $scheduledDate === ''],
-        ['value' => $counts['Today Total'], 'label' => 'SCHEDULED TODAY', 'meta' => $todayIstDate . ' · IST', 'color' => 'cyan', 'href' => $filterUrl(['stage' => 'Today Total', 'scheduled_date' => $todayIstDate], ['call_filter']), 'active' => $stageFilter === 'Today Total' && $scheduledDate === $todayIstDate],
-        ['value' => $counts['Pending Scheduling'], 'label' => 'NEEDS SCHEDULING', 'meta' => 'no interview slot saved', 'color' => 'amber', 'href' => $filterUrl(['stage' => 'Pending Scheduling'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Pending Scheduling'],
-        ['value' => $counts['Today Final Confirmed'], 'label' => 'CONFIRMED TODAY', 'meta' => 'confirmed interview stage', 'color' => 'emerald', 'href' => $filterUrl(['stage' => 'Today Final Confirmed'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Today Final Confirmed'],
-        ['value' => $counts['Today Interview Done'] ?? 0, 'label' => 'TODAY INTERVIEW DONE', 'meta' => 'completed today · IST', 'color' => 'emerald', 'href' => $filterUrl(['stage' => 'Today Interview Done'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Today Interview Done'],
-        ['value' => $counts['Next Followup'], 'label' => 'NEXT FOLLOW-UP', 'meta' => 'needs another contact', 'color' => 'cyan', 'href' => $filterUrl(['stage' => 'Next Followup'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Next Followup'],
-        ['value' => $counts['Cancelled'], 'label' => 'CANCELLED', 'meta' => 'cancelled interviews', 'color' => 'rose', 'href' => $filterUrl(['stage' => 'Cancelled'], ['scheduled_date', 'call_filter']), 'active' => $stageFilter === 'Cancelled'],
-    ] as $metric): ?>
-        <a class="la-kpi kpi-top-<?= $metric['color'] ?> <?= $metric['active'] ? 'kpi-active' : '' ?>" href="<?= $e($metric['href']) ?>">
-            <div class="la-kpi-lbl"><?= $e($metric['label']) ?></div>
-            <div class="la-kpi-val"><?= (int) $metric['value'] ?></div>
-            <div class="la-kpi-meta"><?= $e($metric['meta']) ?></div>
-        </a>
-    <?php endforeach; ?>
-</section>
-
 <section class="software-card flush" id="interviewLiveRoot" data-version="<?= $e((string) ($activityVersion ?? '')) ?>">
     <div class="pagination">
         <div class="inline-form">

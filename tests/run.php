@@ -1309,7 +1309,7 @@ $t->run('HR Calling date and outcome filters keep cards, call list, calendar, an
     $todayPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today'], [], [], []));
     $t->assertSame(200, $todayPage->status());
     $t->assertTrue(str_contains($todayPage->body(), 'Today (IST)') && str_contains($todayPage->body(), '2 saved call attempts'), 'Today summary must show two saved call attempts');
-    $t->assertTrue(str_contains($todayPage->body(), 'hr-calling-kpis'), 'Unified HR KPI strip must render');
+    $t->assertTrue(str_contains($todayPage->body(), 'hr-report-grid'), 'Unified HR colored report grid must render');
     $t->assertTrue(!str_contains($todayPage->body(), 'aria-label="Stage filters"'), 'HR Calling should not duplicate status filters above the cards');
     $t->assertTrue(str_contains($todayPage->body(), 'yesterday_failed'), 'Candidate history must retain older calls while latest activity matches today');
     $sourcePage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today', 'source' => 'Job FB Data'], [], [], []));
@@ -1675,7 +1675,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $t->assertSame(200, $ivRoute->status());
     $t->assertTrue(str_contains($ivRoute->body(), 'HR Interview Pipeline'), '/interviews should render unified HR Interview view');
     $t->assertTrue(str_contains($ivRoute->body(), 'hr-interview-report-grid'), 'HR Interview should render colored 10-card report section');
-    $t->assertTrue(str_contains($ivRoute->body(), 'interview-schedule-kpis'), 'HR Interview should render compact schedule KPI strip');
+    $t->assertTrue(!str_contains($ivRoute->body(), 'interview-schedule-kpis'), 'HR Interview should remove extra KPI strip');
     $t->assertTrue(str_contains($ivRoute->body(), 'class="status-menu-popover"'), 'HR Interview should render slim Update Status popover menu');
     $t->assertTrue(!str_contains($ivRoute->body(), 'status-update-menu'), 'HR Interview should not render legacy details status menu');
 
@@ -1730,7 +1730,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $hrCalRes = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'cal' => '1'], [], [], []));
     $t->assertSame(200, $hrCalRes->status());
     $t->assertTrue(!str_contains($hrCalRes->body(), 'Pipeline &amp; Calling Analytics'), 'HR Calling should not duplicate Pipeline & Calling Analytics');
-    $t->assertTrue(str_contains($hrCalRes->body(), 'hr-calling-kpis'), 'HR Calling should render candidate status summary');
+    $t->assertTrue(str_contains($hrCalRes->body(), 'hr-report-grid'), 'HR Calling should render colored report grid');
     $t->assertTrue(!str_contains($hrCalRes->body(), 'HR Calling Call Calendar'), 'HR Calling must not render calendar even when cal=1');
     $t->assertTrue(str_contains($hrCalRes->body(), 'aria-label="HR Calling candidate activity"'), 'Should show unified candidate activity');
     $t->assertTrue(str_contains($hrCalRes->body(), 'hr_failed_candidate_call'), 'Synced calls should appear in unified call log');
@@ -2591,7 +2591,7 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
 
     $ivBeforePage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview'], [], [], []));
     $t->assertTrue(str_contains($ivBeforePage->body(), '3 calls'), 'HR Interview card must show 3 calls count on candidate phone');
-    $t->assertTrue(str_contains($ivBeforePage->body(), 'TODAY INTERVIEW DONE'), 'HR Interview must show TODAY INTERVIEW DONE KPI');
+    $t->assertTrue(str_contains($ivBeforePage->body(), 'Today Interview Done'), 'HR Interview must show Today Interview Done card');
     $t->assertTrue(str_contains($ivBeforePage->body(), 'Interview Completed'), 'HR Interview must show Interview Completed filter');
 
     $completeRes = $kernel->handle(new Request('POST', '/interviews/update', [], [
@@ -2656,7 +2656,8 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
     $t->assertTrue(str_contains($hrCrmPage->body(), 'Queued'), 'CRM lead with automatic call job must show Queued status');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'badge-success">From CRM</span>'), 'CRM lead must display From CRM badge');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'class="call-card-grid hr-candidate-grid"'), 'From CRM view must render unified call-log-card layout');
-    $t->assertTrue(str_contains($hrCrmPage->body(), 'ALL CANDIDATES'), 'CRM filter must use the unified candidate summary');
+    $t->assertTrue(str_contains($hrCrmPage->body(), 'class="hr-report-grid"'), 'HR Calling must render the 9 colored report cards');
+    $t->assertTrue(!str_contains($hrCrmPage->body(), 'ALL CANDIDATES'), 'Removed redundant Candidate activity filter cards');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'crm-status-menu-' . $crmLeadId), 'HR Calling card must include manual Update Status button');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'origin=crm&amp;view=contacts&amp;date_preset=today') || str_contains($hrCrmPage->body(), 'origin=crm&amp;date_preset=today'), 'Date filters must preserve CRM origin');
 
@@ -2734,6 +2735,40 @@ $t->run('Unified HR activity keeps CRM and manual origin, queue state, and same-
     $t->assertTrue(str_contains($azadPage->body(), 'Different Applicant'), 'Azad Nagar filter must show Azad Nagar candidate');
     $sabziPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview', 'branch' => 'Sabzi Mandi'], [], [], []));
     $t->assertTrue(!str_contains($sabziPage->body(), 'Different Applicant'), 'Sabzi Mandi filter must exclude Azad Nagar candidate');
+
+    // OpenAI transcript analysis auto-extracts Sabzi Mandi branch into HR Interview
+    $sabziLeadId = (int) $c->ingestionService->ingest(['name' => 'Sabzi Candidate', 'phone' => '9812345999', 'department' => 'HR Calling'], false)['lead_id'];
+    $hrCallingId = (int) $c->deptRepo->findByName('HR Calling')['id'];
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'vz_sabzi_branch_1',
+        'lead_id' => $sabziLeadId,
+        'department_id' => $hrCallingId,
+        'agent_id' => 'agent_hr_live',
+        'to_number' => '+919812345999',
+        'direction' => 'outbound',
+        'status' => 'completed',
+        'duration_sec' => 60,
+        'transcription' => "Assistant: Kaunsi branch mein interview doge?\nUser: Main Sabzi Mandi branch mein kal aa jaunga.",
+        'started_at' => gmdate('Y-m-d H:i:s'),
+    ]);
+    $branchAi = new \LeadOps\Services\OpenAiCallAnalysisService($c->db->pdo(), $c->logger, 'test-key', 'gpt-4.1-mini', static function (): array {
+        return ['status' => 'completed', 'output' => [['content' => [['type' => 'output_text', 'text' => json_encode([
+            'summary' => 'Candidate confirmed Sabzi Mandi branch interview.',
+            'interest' => 'interested',
+            'interview_ready' => 'yes',
+            'reason' => 'Confirmed interview at Sabzi Mandi.',
+            'candidate_name' => 'Sabzi Candidate',
+            'city' => 'Jaipur',
+            'branch' => 'Sabzi Mandi',
+            'interview_notes' => 'Prefers Sabzi Mandi branch.',
+            'slot_agreed' => false,
+            'interview_date' => '',
+            'interview_time' => '',
+        ])]]]]];
+    }, $c->interviewRepo);
+    $t->assertSame(1, $branchAi->processPending(5));
+    $sabziFilteredAfterAi = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview', 'branch' => 'Sabzi Mandi'], [], [], []));
+    $t->assertTrue(str_contains($sabziFilteredAfterAi->body(), 'Sabzi Candidate'), 'Sabzi Mandi branch filter must show candidate routed with Sabzi Mandi branch from transcript');
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

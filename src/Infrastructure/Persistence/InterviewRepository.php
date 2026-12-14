@@ -89,8 +89,9 @@ final class InterviewRepository
     /**
      * Enriches an interview row with AI-analyzed call summary and optional scheduled slot.
      */
-    public function updateFromCallAnalysis(int $leadId, string $notes, ?string $date = null, ?string $time = null): void
+    public function updateFromCallAnalysis(int $leadId, string $notes, ?string $date = null, ?string $time = null, ?string $branch = null): void
     {
+        $this->ensureBranchColumn();
         $cleanNotes = trim($notes);
         if ($cleanNotes !== '') {
             $stmt = $this->pdo->prepare(
@@ -106,6 +107,12 @@ final class InterviewRepository
                         OR `interview_notes` LIKE 'Agreed interview slot%')"
             );
             $stmt->execute([mb_substr($cleanNotes, 0, 1500), Clock::utcNow(), $leadId]);
+        }
+        if ($branch !== null && in_array($branch, StageCatalog::INTERVIEW_BRANCHES, true)) {
+            $bStmt = $this->pdo->prepare(
+                "UPDATE `interviews` SET `branch` = ?, `updated_at` = ? WHERE `lead_id` = ? AND (`branch` IS NULL OR TRIM(`branch`) = '')"
+            );
+            $bStmt->execute([$branch, Clock::utcNow(), $leadId]);
         }
         if ($date !== null && $time !== null && $date !== '' && $time !== '') {
             $this->scheduleFromEvidence($leadId, $date, $time, $cleanNotes !== '' ? $cleanNotes : 'Agreed interview slot from analyzed call.');
