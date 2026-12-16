@@ -189,6 +189,10 @@ final class DepartmentController
                 : $this->c->vozon->listAgents();
         }
         $vozonAgents = $vozonAgentResult['agents'] ?? [];
+        if ($vozonAgents !== [] && trim((string) ($dept['vozon_agent_id'] ?? '')) === '') {
+            $this->c->syncService->bindDiscoveredAgentsToDepartments($vozonAgents);
+            $dept = $this->c->deptRepo->findByName($deptName) ?? $dept;
+        }
         $vozonKeyRejected = (int) ($vozonAgentResult['http_code'] ?? 0) === 401;
         $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($vozonAgents, (string) ($dept['vozon_agent_id'] ?? ''));
 
@@ -853,6 +857,14 @@ final class DepartmentController
 
     public function settings(Request $req): Response
     {
+        if ($this->c->vozon->isConfigured()) {
+            $agRes = method_exists($this->c->vozon, 'cachedAgentsResult')
+                ? $this->c->vozon->cachedAgentsResult()
+                : $this->c->vozon->listAgents();
+            if (!empty($agRes['agents'])) {
+                $this->c->syncService->bindDiscoveredAgentsToDepartments($agRes['agents']);
+            }
+        }
         return Response::html($this->c->view->render('departments/settings', [
             'pageTitle' => 'Calling & Agent Setup',
             'activeNav' => 'dept_settings',

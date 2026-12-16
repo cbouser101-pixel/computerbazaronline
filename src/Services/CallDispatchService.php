@@ -499,6 +499,9 @@ final class CallDispatchService
         if (strcasecmp($departmentName, 'Parcel') === 0) {
             return str_contains($an, 'parcel') || str_contains($an, 'courier') || str_contains($an, 'delivery') || str_contains($an, 'dispatch');
         }
+        if (strcasecmp($departmentName, 'Sales') === 0) {
+            return str_contains($an, 'sales') || str_contains($an, 'order');
+        }
         if (strcasecmp($departmentName, 'HR Calling') === 0 || strcasecmp($departmentName, 'HR Interview') === 0) {
             return str_contains($an, 'hr') || str_contains($an, 'cbo') || str_contains($an, 'hbo') || str_contains($an, 'recruit') || str_contains($an, 'hiring');
         }

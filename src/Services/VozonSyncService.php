@@ -1006,7 +1006,7 @@ final class VozonSyncService
      *
      * @param list<array{id: string, name: string, status: string, phone?: string}> $agents
      */
-    private function bindDiscoveredAgentsToDepartments(array $agents): void
+    public function bindDiscoveredAgentsToDepartments(array $agents): void
     {
         if ($agents === []) {
             return;
@@ -1059,10 +1059,11 @@ final class VozonSyncService
             $curAgent = trim((string) ($deptRow['vozon_agent_id'] ?? ''));
             $curAgentObj = $curAgent !== '' ? ($agentById[$curAgent] ?? null) : null;
             $curHasPhone = $curAgentObj !== null && trim((string) ($curAgentObj['phone'] ?? '')) !== '';
-            $shouldUpgradeHrCalling = $targetDeptName === 'HR Calling' && $isUsable && $hasPhone && !$curHasPhone;
+            $shouldUpgradeWithPhone = $isUsable && $hasPhone && !$curHasPhone
+                && in_array($targetDeptName, ['HR Calling', 'Parcel', 'Sales', 'Accounts', 'Field Payment', 'Feedback', 'Complaints'], true);
             $shouldUpgradeHrInterview = $targetDeptName === 'HR Interview' && $isUsable && stripos($aname, 'interview') !== false
                 && ($curAgentObj === null || stripos((string) ($curAgentObj['name'] ?? ''), 'interview') === false);
-            if ($curAgent === '' || !isset($liveIds[$curAgent]) || $shouldUpgradeHrCalling || $shouldUpgradeHrInterview) {
+            if ($curAgent === '' || !isset($liveIds[$curAgent]) || $shouldUpgradeWithPhone || $shouldUpgradeHrInterview) {
                 $this->departments->updateSettings(
                     (int) $deptRow['id'],
                     (string) $deptRow['calling_start'],
