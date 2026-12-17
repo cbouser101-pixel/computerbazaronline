@@ -320,12 +320,34 @@ final class CrmPullService
             if (in_array(strtolower($k), $reservedLower, true)) {
                 continue;
             }
+            if (is_array($v) && in_array(strtolower($k), ['order', 'payment', 'parcel', 'shipment', 'variables', 'data', 'meta', 'customer'], true)) {
+                $prefix = strtolower($k) === 'variables' ? '' : (strtolower($k) . '_');
+                foreach ($v as $nk => $nv) {
+                    if (!is_string($nk) || count($customFields) >= 50 || (!is_scalar($nv) && $nv !== null)) {
+                        continue;
+                    }
+                    $nKey = preg_replace('/[^A-Za-z0-9_]/', '_', trim($prefix . $nk));
+                    if (is_string($nKey) && preg_match('/^[A-Za-z][A-Za-z0-9_]{0,63}$/', $nKey) && !array_key_exists($nKey, $customFields)) {
+                        $customFields[$nKey] = $nv;
+                    }
+                }
+                continue;
+            }
             if (!is_scalar($v) && $v !== null) {
                 continue;
             }
             $cleanKey = preg_replace('/[^A-Za-z0-9_]/', '_', trim($k));
             if (is_string($cleanKey) && preg_match('/^[A-Za-z][A-Za-z0-9_]{0,63}$/', $cleanKey) && !array_key_exists($cleanKey, $customFields)) {
                 $customFields[$cleanKey] = $v;
+            }
+        }
+
+        $resolvedStage = self::resolveIncomingStage($departmentName, $row, $customFields);
+        if ($resolvedStage !== '') {
+            if (strcasecmp($departmentName, 'Sales') === 0 && !isset($customFields['lead_type'])) {
+                $customFields['lead_type'] = $resolvedStage === 'Failed Payment' ? 'Failed Payment' : 'Sales Customer';
+            } elseif (strcasecmp($departmentName, 'Parcel') === 0 && !isset($customFields['lead_type'])) {
+                $customFields['lead_type'] = $resolvedStage === 'Hold' ? 'Hold' : 'On the Way';
             }
         }
 
@@ -341,10 +363,81 @@ final class CrmPullService
             'do_not_call' => $row['do_not_call'] ?? false,
             'custom_fields' => $customFields,
         ];
+        if ($resolvedStage !== '') {
+            $result['department_stage'] = $resolvedStage;
+        }
         if ($notes !== '') {
             $result['ai_notes'] = $notes;
         }
         return $result;
+    }
+
+    /**
+     * Maps CRM order/payment/parcel/stage fields to a valid department stage.
+     *
+     * @param array<string, mixed> $row
+     * @param array<string, mixed> $customFields
+     */
+    private static function resolveIncomingStage(string $departmentName, array $row, array $customFields): string
+    {
+        $rawStage = trim((string) ($row['department_stage'] ?? ($row['stage'] ?? ($row['status'] ?? ''))));
+        $hint = strtolower(trim(implode(' ', array_filter([
+            $rawStage,
+            (string) ($row['lead_type'] ?? ($customFields['lead_type'] ?? '')),
+            (string) ($row['order_status'] ?? ($customFields['order_status'] ?? '')),
+            (string) ($row['payment_status'] ?? ($customFields['payment_status'] ?? '')),
+            (string) ($row['parcel_status'] ?? ($customFields['parcel_status'] ?? '')),
+        ]))));
+
+        $validStages = \LeadOps\Domain\Department\StageCatalog::stagesFor($departmentName);
+        foreach ($validStages as $vs) {
+            if ($rawStage !== '' && strcasecmp($rawStage, $vs) === 0) {
+                return $vs;
+            }
+        }
+
+        if (strcasecmp($departmentName, 'Sales') === 0) {
+            if (preg_match('/fail|failed.?pay|abandoned|unpaid|declined|incomplete/', $hint)) {
+                return 'Failed Payment';
+            }
+            if (preg_match('/order.?done|confirmed|success|completed|paid/', $hint)) {
+                return 'Order Done';
+            }
+            if (str_contains($hint, 'next day') || str_contains($hint, 'final')) {
+                return 'Final Customer Next Day';
+            }
+            if (str_contains($hint, 'not interested')) {
+                return 'Not Interested';
+            }
+            if (str_contains($hint, 'wrong')) {
+                return 'Wrong Number';
+            }
+            return 'Sales Customer';
+        }
+
+        if (strcasecmp($departmentName, 'Parcel') === 0) {
+            if (str_contains($hint, 'hold')) {
+                return 'Hold';
+            }
+            if (str_contains($hint, 'cancel')) {
+                return 'Order Cancelled';
+            }
+            if (str_contains($hint, 'deliver')) {
+                return 'Delivered';
+            }
+            if (str_contains($hint, 'all done') || str_contains($hint, 'no problem')) {
+                return 'All Done';
+            }
+            if (str_contains($hint, 'problem') || str_contains($hint, 'issue')) {
+                return 'Other Problem';
+            }
+            if (str_contains($hint, 'rto')) {
+                return 'RTO';
+            }
+            return 'On the Way';
+        }
+
+        return '';
     }
 
     /**

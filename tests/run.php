@@ -2771,5 +2771,67 @@ $t->run('Unified HR activity keeps CRM and manual origin, queue state, and same-
     $t->assertTrue(str_contains($sabziFilteredAfterAi->body(), 'Sabzi Candidate'), 'Sabzi Mandi branch filter must show candidate routed with Sabzi Mandi branch from transcript');
 });
 
+$t->run('Sales (Sales Customer + Failed Payment) and Parcel (On the Way + Hold) accept CRM order variables and filter accurately', static function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    [$c] = makeTestContainer($root, $vozon);
+    $_SESSION = [];
+    $uid = $c->userRepo->create('sales_parcel_admin', 'sales_parcel@test.local', 'Sales Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_SUPER_ADMIN, null);
+    $c->auth->attemptLogin('sales_parcel_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+
+    // 1. Ingest Sales Customer + Failed Payment via CRM normalizer
+    $salesCust = \LeadOps\Services\CrmPullService::normalizeLeadRow([
+        'customer_name' => 'Ravi Sales',
+        'mobile' => '9811223344',
+        'order' => ['id' => 'ORD-101', 'status' => 'pending', 'amount' => 1100],
+        'variables' => ['product_name' => '3 Month Pack'],
+    ], [], 'Sales', 'Client CRM');
+    $r1 = $c->ingestionService->ingest($salesCust, false, $uid, 'crm', '127.0.0.1', null, 'crm');
+    $t->assertTrue(!empty($r1['ok']), 'Sales Customer CRM lead must ingest');
+
+    $failedPay = \LeadOps\Services\CrmPullService::normalizeLeadRow([
+        'customer_name' => 'Neha FailedPay',
+        'mobile' => '9811223355',
+        'payment_status' => 'failed_payment',
+        'order_id' => 'ORD-102',
+        'order_amount' => '549',
+    ], [], 'Sales', 'Client CRM');
+    $r2 = $c->ingestionService->ingest($failedPay, false, $uid, 'crm', '127.0.0.1', null, 'crm');
+    $t->assertTrue(!empty($r2['ok']), 'Failed Payment CRM lead must ingest');
+
+    $salesAll = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales'], [], [], []));
+    $t->assertSame(200, $salesAll->status());
+    $t->assertTrue(str_contains($salesAll->body(), 'Ravi Sales') && str_contains($salesAll->body(), 'Neha FailedPay'), 'Sales workspace must show both Sales Customer and Failed Payment');
+    $t->assertTrue(str_contains($salesAll->body(), 'ORD-101') && str_contains($salesAll->body(), '3 Month Pack'), 'Sales workspace must show CRM order variables');
+
+    $salesFailedOnly = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales', 'sub_type' => 'Failed Payment'], [], [], []));
+    $t->assertTrue(str_contains($salesFailedOnly->body(), 'Neha FailedPay') && !str_contains($salesFailedOnly->body(), 'Ravi Sales'), 'Failed Payment tab must filter to Failed Payment leads');
+    $t->assertTrue(str_contains($salesFailedOnly->body(), 'OLD PENDING DATA'), 'Failed Payment tab must show Failed Payment card layout');
+
+    // 2. Ingest Parcel On the Way + Hold via CRM normalizer
+    $parcelWay = \LeadOps\Services\CrmPullService::normalizeLeadRow([
+        'name' => 'Aman ParcelWay',
+        'phone' => '9822334455',
+        'parcel_status' => 'on_the_way',
+        'awb_number' => 'AWB-7788',
+    ], [], 'Parcel', 'Client CRM');
+    $r3 = $c->ingestionService->ingest($parcelWay, false, $uid, 'crm', '127.0.0.1', null, 'crm');
+    $t->assertTrue(!empty($r3['ok']), 'Parcel On the Way lead must ingest');
+
+    $parcelHold = \LeadOps\Services\CrmPullService::normalizeLeadRow([
+        'name' => 'Pooja ParcelHold',
+        'phone' => '9822334466',
+        'parcel_status' => 'hold',
+        'awb_number' => 'AWB-9900',
+    ], [], 'Parcel', 'Client CRM');
+    $r4 = $c->ingestionService->ingest($parcelHold, false, $uid, 'crm', '127.0.0.1', null, 'crm');
+    $t->assertTrue(!empty($r4['ok']), 'Parcel Hold lead must ingest');
+
+    $parcelHoldPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'sub_type' => 'Hold'], [], [], []));
+    $t->assertSame(200, $parcelHoldPage->status());
+    $t->assertTrue(str_contains($parcelHoldPage->body(), 'Pooja ParcelHold') && !str_contains($parcelHoldPage->body(), 'Aman ParcelWay'), 'Parcel Hold tab must filter to Hold parcels');
+    $t->assertTrue(str_contains($parcelHoldPage->body(), 'DELIVERY DONE'), 'Parcel Hold tab must show DELIVERY DONE card');
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

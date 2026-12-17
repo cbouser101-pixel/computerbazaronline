@@ -778,6 +778,9 @@ a.kpi-card:hover { border-color: var(--primary); transform: translateY(-1px); }
     margin-bottom: 18px;
 }
 .hr-report-grid { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 8px; margin-bottom: 12px; }
+.hr-report-grid.hr-report-grid-8 { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+.hr-report-grid.hr-report-grid-7 { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.hr-report-grid.hr-report-grid-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
 .hr-report-metric { min-width: 0; background: var(--bg-surface); border: 1px solid var(--border); border-radius: var(--radius-md); overflow: hidden; box-shadow: var(--shadow-card); display: flex; flex-direction: column; }
 a.hr-report-metric { text-decoration: none; color: inherit; transition: transform 0.12s ease, border-color 0.15s ease; }
 a.hr-report-metric:hover { transform: translateY(-1px); border-color: var(--primary); }

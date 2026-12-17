@@ -428,6 +428,14 @@ final class LeadRepository
             $clauses[] = "NOT EXISTS (SELECT 1 FROM `calls` c_nc WHERE c_nc.lead_id = l.id AND c_nc.deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM `outbound_call_jobs` j_nc WHERE j_nc.lead_id = l.id AND j_nc.status IN ('queued','sending','accepted','uncertain'))";
         } elseif ($stage === 'Queued') {
             $clauses[] = "NOT EXISTS (SELECT 1 FROM `calls` c_q WHERE c_q.lead_id = l.id AND c_q.deleted_at IS NULL) AND EXISTS (SELECT 1 FROM `outbound_call_jobs` j_q WHERE j_q.lead_id = l.id AND j_q.status IN ('queued','sending','accepted','uncertain'))";
+        } elseif ($stage === 'Old Pending Followup') {
+            [$todayStartUtc] = Clock::istDayRangeUtc();
+            $clauses[] = "(l.department_stage = 'Old Pending Followup' OR (l.created_at < ? AND l.department_stage IN ('Sales Customer','Failed Payment','Pending Call','Not Received','Call Failed','On the Way','Hold')))";
+            $params[] = $todayStartUtc;
+        } elseif ($stage === 'Today Not Received') {
+            [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
+            $clauses[] = "(l.call_status = 'Not Received' OR l.department_stage = 'Not Received') AND COALESCE(NULLIF(l.updated_at, ''), l.created_at) BETWEEN ? AND ?";
+            array_push($params, $todayStartUtc, $todayEndUtc);
         } elseif ($stage !== '') {
             $clauses[] = '(l.department_stage = ? OR l.call_status = ?)';
             $params[] = $stage;
@@ -435,6 +443,16 @@ final class LeadRepository
         }
         if (!empty($filters['crm_only'])) {
             $clauses[] = "EXISTS (SELECT 1 FROM `lead_origins` lo_crm WHERE lo_crm.lead_id = l.id AND lo_crm.origin = 'crm')";
+        }
+        $subType = trim((string) ($filters['sub_type'] ?? ''));
+        if ($subType === 'Failed Payment') {
+            $clauses[] = "(l.department_stage = 'Failed Payment' OR l.custom_fields_json LIKE '%\"lead_type\":\"Failed Payment\"%')";
+        } elseif ($subType === 'Sales Customer') {
+            $clauses[] = "(l.department_stage != 'Failed Payment' AND (l.custom_fields_json IS NULL OR l.custom_fields_json NOT LIKE '%\"lead_type\":\"Failed Payment\"%'))";
+        } elseif ($subType === 'Hold') {
+            $clauses[] = "(l.department_stage = 'Hold' OR l.custom_fields_json LIKE '%\"lead_type\":\"Hold\"%')";
+        } elseif ($subType === 'On the Way') {
+            $clauses[] = "(l.department_stage != 'Hold' AND (l.custom_fields_json IS NULL OR l.custom_fields_json NOT LIKE '%\"lead_type\":\"Hold\"%'))";
         }
         if (!empty($filters['exclude_completed_interviews'])) {
             $clauses[] = "NOT EXISTS (SELECT 1 FROM `interviews` icomp WHERE icomp.lead_id = l.id AND icomp.stage = 'Completed')";
@@ -982,6 +1000,64 @@ final class LeadRepository
         $stmt->execute($params);
         $row = $stmt->fetch() ?: [];
         return ['total_data' => (int) ($row['total_data'] ?? 0), 'today_data' => (int) ($row['today_data'] ?? 0)];
+    }
+
+    /**
+     * Single-query board counts for Sales (Sales Customer + Failed Payment) and Parcel (On the Way + Hold).
+     *
+     * @param array<string, mixed> $filters
+     * @return array<string, int>
+     */
+    public function salesParcelBoardCounts(array $filters): array
+    {
+        $scopeFilters = $filters;
+        unset($scopeFilters['stage'], $scopeFilters['status']);
+        [$whereSql, $params] = $this->buildDirectoryWhere($scopeFilters);
+        [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
+        $sql =
+            "SELECT COUNT(*) AS total_data,
+                    SUM(CASE WHEN l.call_status = 'Call Received' OR l.department_stage = 'Call Received' THEN 1 ELSE 0 END) AS call_received,
+                    SUM(CASE WHEN (l.call_status = 'Not Received' OR l.department_stage = 'Not Received') AND COALESCE(NULLIF(l.updated_at, ''), l.created_at) BETWEEN ? AND ? THEN 1 ELSE 0 END) AS today_not_received,
+                    SUM(CASE WHEN l.call_status = 'Not Received' OR l.department_stage = 'Not Received' THEN 1 ELSE 0 END) AS not_received,
+                    SUM(CASE WHEN l.call_status = 'Not Interested' OR l.department_stage = 'Not Interested' THEN 1 ELSE 0 END) AS not_interested,
+                    SUM(CASE WHEN l.call_status = 'Wrong Number' OR l.department_stage = 'Wrong Number' THEN 1 ELSE 0 END) AS wrong_number,
+                    SUM(CASE WHEN l.department_stage = 'Order Done' THEN 1 ELSE 0 END) AS order_done,
+                    SUM(CASE WHEN l.department_stage = 'Final Customer Next Day' THEN 1 ELSE 0 END) AS next_day_followup,
+                    SUM(CASE WHEN l.department_stage = 'Old Pending Followup' OR (l.created_at < ? AND l.department_stage IN ('Sales Customer','Failed Payment','Pending Call','Not Received','Call Failed','On the Way','Hold')) THEN 1 ELSE 0 END) AS old_pending,
+                    SUM(CASE WHEN l.department_stage = 'Order Cancelled' THEN 1 ELSE 0 END) AS order_cancelled,
+                    SUM(CASE WHEN l.department_stage = 'Other Problem' THEN 1 ELSE 0 END) AS other_problem,
+                    SUM(CASE WHEN l.department_stage = 'All Done' THEN 1 ELSE 0 END) AS all_done,
+                    SUM(CASE WHEN l.department_stage = 'Delivered' THEN 1 ELSE 0 END) AS delivered,
+                    SUM(CASE WHEN l.department_stage = 'Failed Payment' OR l.custom_fields_json LIKE '%\"lead_type\":\"Failed Payment\"%' THEN 1 ELSE 0 END) AS failed_payment_count,
+                    SUM(CASE WHEN l.department_stage = 'Hold' OR l.custom_fields_json LIKE '%\"lead_type\":\"Hold\"%' THEN 1 ELSE 0 END) AS hold_count
+             FROM `leads` l
+             INNER JOIN `departments` d ON d.id = l.department_id
+             $whereSql";
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute(array_merge([$todayStartUtc, $todayEndUtc, $todayStartUtc], $params));
+        $row = $stmt->fetch(PDO::FETCH_ASSOC) ?: [];
+        $total = (int) ($row['total_data'] ?? 0);
+        $failedPaymentCount = (int) ($row['failed_payment_count'] ?? 0);
+        $holdCount = (int) ($row['hold_count'] ?? 0);
+        return [
+            'total_data' => $total,
+            'call_received' => (int) ($row['call_received'] ?? 0),
+            'today_not_received' => (int) ($row['today_not_received'] ?? 0),
+            'not_received' => (int) ($row['not_received'] ?? 0),
+            'not_interested' => (int) ($row['not_interested'] ?? 0),
+            'wrong_number' => (int) ($row['wrong_number'] ?? 0),
+            'order_done' => (int) ($row['order_done'] ?? 0),
+            'next_day_followup' => (int) ($row['next_day_followup'] ?? 0),
+            'old_pending' => (int) ($row['old_pending'] ?? 0),
+            'order_cancelled' => (int) ($row['order_cancelled'] ?? 0),
+            'other_problem' => (int) ($row['other_problem'] ?? 0),
+            'all_done' => (int) ($row['all_done'] ?? 0),
+            'delivered' => (int) ($row['delivered'] ?? 0),
+            'failed_payment_count' => $failedPaymentCount,
+            'sales_customer_count' => max(0, $total - $failedPaymentCount),
+            'hold_count' => $holdCount,
+            'on_the_way_count' => max(0, $total - $holdCount),
+        ];
     }
 
     /**

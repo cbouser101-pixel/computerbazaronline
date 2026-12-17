@@ -69,6 +69,15 @@ final class LeadIngestionService
         $resolvedDeptName = (string) $dept['name'];
         $source = SourceCatalog::normalize((string) ($input['source'] ?? SourceCatalog::SOURCE_OTHER));
         $initialStage = StageCatalog::initialStageFor($resolvedDeptName);
+        $requestedStage = Sanitizer::cleanString((string) ($input['department_stage'] ?? ''), 80);
+        if ($requestedStage !== '') {
+            foreach (StageCatalog::stagesFor($resolvedDeptName) as $allowedStage) {
+                if (strcasecmp($requestedStage, $allowedStage) === 0) {
+                    $initialStage = $allowedStage;
+                    break;
+                }
+            }
+        }
         $notes = Sanitizer::cleanString((string) ($input['ai_notes'] ?? 'Ingested into LeadOps'), 500);
         $consent = self::inputFlag($input['followup_consent'] ?? false) ? 1 : 0;
         $doNotCall = self::inputFlag($input['do_not_call'] ?? false);

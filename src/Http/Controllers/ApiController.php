@@ -40,8 +40,16 @@ final class ApiController
             }
         }
 
+        $targetDept = trim((string) ($payload['department'] ?? 'HR Calling'));
+        $defaultSrc = trim((string) ($payload['source'] ?? (is_array($apiKey) ? (string) ($apiKey['default_source'] ?? '') : '')));
+        $normalized = CrmPullService::normalizeLeadRow($payload, [], $targetDept, $defaultSrc !== '' ? $defaultSrc : 'Other Data');
+        if (isset($payload['custom_fields']) && is_array($payload['custom_fields'])) {
+            $normalized['custom_fields'] = array_merge($normalized['custom_fields'] ?? [], $payload['custom_fields']);
+        }
+        $normalized['department'] = $targetDept;
+
         $res = $this->c->ingestionService->ingest(
-            $payload,
+            $normalized,
             true,
             null,
             is_array($apiKey) ? ('api_key:' . $apiKey['key_prefix']) : 'api',

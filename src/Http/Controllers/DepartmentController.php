@@ -205,8 +205,17 @@ final class DepartmentController
         if ($deptName === 'HR Calling') {
             $crmOnly = $originFilter === 'crm';
         }
+        $subType = trim($req->query('sub_type'));
+        if ($deptName === 'Sales' && !in_array($subType, StageCatalog::SALES_TYPES, true)) {
+            $subType = '';
+        } elseif ($deptName === 'Parcel' && !in_array($subType, StageCatalog::PARCEL_TYPES, true)) {
+            $subType = '';
+        } elseif (!in_array($deptName, ['Sales', 'Parcel'], true)) {
+            $subType = '';
+        }
         $stageFilter = $req->query('stage', $req->query('status'));
-        if ($stageFilter !== '' && !($deptName === 'HR Calling' && in_array($stageFilter, ['Not Called', 'Queued', 'Calling', 'Dispatch Failed'], true)) && !in_array($stageFilter, $allowedStages, true)) {
+        $extraFilterStages = ['Not Called', 'Queued', 'Calling', 'Dispatch Failed', 'Today Not Received', 'Old Pending Followup'];
+        if ($stageFilter !== '' && !in_array($stageFilter, $extraFilterStages, true) && !in_array($stageFilter, $allowedStages, true)) {
             $stageFilter = '';
         }
 
@@ -215,8 +224,10 @@ final class DepartmentController
 
         $filters = [
             'department_id' => $deptId,
+            'sub_type' => $subType,
             'stage' => $stageFilter,
             'source' => $sourceFilter,
+            'origin' => $originFilter,
             'date_preset' => $datePreset,
             'date_from' => $dateFrom,
             'date_to' => $dateTo,
@@ -369,11 +380,17 @@ final class DepartmentController
             ? $this->c->leadRepo->crmSummaryCounts($deptId, $filters, $deptName === 'HR Calling')
             : [];
         $hrActivitySummary = $deptName === 'HR Calling' ? $this->c->leadRepo->hrActivitySummary($filters) : [];
+        $salesParcelBoard = in_array($deptName, ['Sales', 'Parcel'], true)
+            ? $this->c->leadRepo->salesParcelBoardCounts($filters)
+            : [];
 
-        return Response::html($this->c->view->render('departments/show', [
+        $viewName = in_array($deptName, ['Sales', 'Parcel'], true) ? 'departments/sales_parcel' : 'departments/show';
+        return Response::html($this->c->view->render($viewName, [
             'pageTitle' => $deptName . ' Lead Analyzer',
             'activeNav' => 'dept:' . $dept['slug'],
             'dept' => $dept,
+            'subType' => $subType,
+            'salesParcelBoard' => $salesParcelBoard,
             'allowedStages' => $allowedStages,
             'crmOnly' => $crmOnly,
             'originFilter' => $originFilter,

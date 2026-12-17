@@ -69,12 +69,24 @@ final class StageCatalog
     public const STAGES_BY_DEPARTMENT = [
         'HR Calling' => ['Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Interview Interested', 'Not Interested', 'Wrong Number'],
         'HR Interview' => ['Interview Pending', 'Today Final Confirmed', 'Completed', 'No Show', 'Cancelled', 'Old Pending Interview', 'Next Follow-up Interview'],
-        'Parcel' => ['On the Way', 'Hold', 'RTO', 'Delivered', 'Order Cancelled', 'Other Problem', 'All Done'],
+        'Parcel' => ['On the Way', 'Hold', 'Call Received', 'Not Received', 'Order Cancelled', 'Other Problem', 'All Done', 'Delivered', 'RTO'],
         'Accounts' => ['Payment Pending', 'Payment Received', 'Payment Failed', 'Refund Pending', 'Reconciled'],
-        'Sales' => ['Lead Pending', 'Contacted', 'Follow-up', 'Order Done', 'Final Customer', 'Not Interested', 'Wrong Number'],
+        'Sales' => ['Sales Customer', 'Failed Payment', 'Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Order Done', 'Final Customer Next Day', 'Old Pending Followup', 'Not Interested', 'Wrong Number'],
         'Field Payment' => ['Pending Payment', 'Payment Received', 'Payment Failed', 'Disputed'],
         'Feedback' => ['Pending Feedback', 'Satisfied', 'Not Satisfied', 'Complaint Registered', 'Resolved'],
         'Complaints' => ['Open', 'In Progress', 'Waiting for Customer', 'Resolved', 'Escalated'],
+    ];
+
+    /** @var list<string> */
+    public const SALES_TYPES = [
+        'Sales Customer',
+        'Failed Payment',
+    ];
+
+    /** @var list<string> */
+    public const PARCEL_TYPES = [
+        'On the Way',
+        'Hold',
     ];
 
     /** @var list<string> */

@@ -175,6 +175,7 @@ final class CallDispatchService
             $customFields = json_decode((string) ($job['custom_fields_json'] ?? ''), true);
             if (is_array($customFields) && $customFields !== []) {
                 $metadata['customFields'] = $customFields;
+                $metadata['variables'] = $customFields;
             }
             if ($campaignId !== null) {
                 $metadata['campaignId'] = (string) $campaignId;

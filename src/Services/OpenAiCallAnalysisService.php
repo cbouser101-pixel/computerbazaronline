@@ -207,21 +207,29 @@ final class OpenAiCallAnalysisService
                             $this->pdo->prepare('INSERT INTO `call_logs` (`lead_id`, `call_id`, `provider_call_id`, `duration_sec`, `status_assigned`, `recording_url`, `transcript`, `called_at`) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
                                 ->execute([$leadId, $id, $current['provider_call_id'], (int) ($call['duration_sec'] ?? 0), $outcome, $call['recording_url'] ?? null, $current['transcription'], $call['started_at']]);
                         }
-                        $leadStmt = $this->pdo->prepare('SELECT `name`, `city`, `vozon_call_id` FROM `leads` WHERE `id` = ? AND `deleted_at` IS NULL LIMIT 1');
+                        $leadStmt = $this->pdo->prepare('SELECT l.`name`, l.`city`, l.`vozon_call_id`, l.`department_stage`, d.`name` AS `department_name` FROM `leads` l INNER JOIN `departments` d ON d.`id` = l.`department_id` WHERE l.`id` = ? AND l.`deleted_at` IS NULL LIMIT 1');
                         $leadStmt->execute([$leadId]);
                         $leadRow = $leadStmt->fetch(PDO::FETCH_ASSOC) ?: null;
                         $isCurrentLeadCall = $leadRow !== null && (string) ($leadRow['vozon_call_id'] ?? '') === (string) $current['provider_call_id'];
                         if ($leadRow !== null) {
+                            $deptName = (string) ($leadRow['department_name'] ?? '');
                             $extractedName = \LeadOps\Domain\Call\CallClassifier::validContactName((string) ($result['candidate_name'] ?? ''));
                             $currentNameValid = \LeadOps\Domain\Call\CallClassifier::validContactName((string) ($leadRow['name'] ?? ''));
                             $finalLeadName = ($currentNameValid === '' && $extractedName !== '') ? $extractedName : (string) ($leadRow['name'] ?? '');
                             $extractedCity = trim((string) ($result['city'] ?? ''));
                             $finalLeadCity = trim((string) ($leadRow['city'] ?? '')) === '' && $extractedCity !== '' ? mb_substr($extractedCity, 0, 80) : (string) ($leadRow['city'] ?? '');
+                            $nextDeptStage = self::resolveDepartmentStageFromAnalysis(
+                                $deptName,
+                                (string) ($leadRow['department_stage'] ?? ''),
+                                $outcome,
+                                $result,
+                                (string) ($call['transcription'] ?? '')
+                            );
                             if ($isCurrentLeadCall) {
                                 $this->pdo->prepare(
-                                    'UPDATE `leads` SET `name` = ?, `city` = ?, `call_status` = ?, `interest_summary` = ?, `updated_at` = ?
+                                    'UPDATE `leads` SET `name` = ?, `city` = ?, `call_status` = ?, `department_stage` = ?, `interest_summary` = ?, `updated_at` = ?
                                      WHERE `id` = ? AND `vozon_call_id` = ?'
-                                )->execute([$finalLeadName, $finalLeadCity, $outcome, $result['summary'], Clock::utcNow(), $leadId, $current['provider_call_id']]);
+                                )->execute([$finalLeadName, $finalLeadCity, $outcome, $nextDeptStage, $result['summary'], Clock::utcNow(), $leadId, $current['provider_call_id']]);
                             } elseif ($finalLeadName !== (string) ($leadRow['name'] ?? '') || $finalLeadCity !== (string) ($leadRow['city'] ?? '')) {
                                 $this->pdo->prepare(
                                     'UPDATE `leads` SET `name` = ?, `city` = ?, `updated_at` = ? WHERE `id` = ?'
@@ -489,5 +497,50 @@ final class OpenAiCallAnalysisService
             throw new RuntimeException('OpenAI response is not JSON');
         }
         return $response;
+    }
+
+    /** @param array<string, mixed> $analysis */
+    private static function resolveDepartmentStageFromAnalysis(
+        string $deptName,
+        string $currentStage,
+        string $outcome,
+        array $analysis,
+        string $transcript
+    ): string {
+        $text = strtolower($transcript . "\n" . (string) ($analysis['summary'] ?? '') . "\n" . (string) ($analysis['reason'] ?? ''));
+        if (strcasecmp($deptName, 'Sales') === 0) {
+            if ($outcome === 'Wrong Number' || preg_match('/wrong number|galat number/', $text)) {
+                return 'Wrong Number';
+            }
+            if ($outcome === 'Not Interested') {
+                return 'Not Interested';
+            }
+            if ($outcome === 'Interview Interested' || preg_match('/order confirm|order done|book kar|pack bhej|cod|address|payment done/', $text)) {
+                if (preg_match('/kal|tomorrow|next day|baad mein|parso/', $text)) {
+                    return 'Final Customer Next Day';
+                }
+                return 'Order Done';
+            }
+            return $currentStage !== '' ? $currentStage : 'Sales Customer';
+        }
+        if (strcasecmp($deptName, 'Parcel') === 0) {
+            if (preg_match('/cancel|nahi chahiye|return kar|refuse/', $text)) {
+                return 'Order Cancelled';
+            }
+            if (preg_match('/deliver|mil gaya|receive ho gaya|parcel aa gaya/', $text)) {
+                return 'Delivered';
+            }
+            if (preg_match('/hold|ruka|pending/', $text)) {
+                return 'Hold';
+            }
+            if (preg_match('/problem|issue|broken|damage|complaint/', $text)) {
+                return 'Other Problem';
+            }
+            if ($outcome === 'Call Received' || $outcome === 'Interview Interested') {
+                return 'All Done';
+            }
+            return $currentStage !== '' ? $currentStage : 'On the Way';
+        }
+        return $currentStage !== '' ? $currentStage : $outcome;
     }
 }
