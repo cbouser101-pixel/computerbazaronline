@@ -365,13 +365,19 @@ final class CallDispatchService
         }
 
         $idemKey = 'manual:lead:' . $leadId . ':' . gmdate('YmdHi') . ':' . bin2hex(random_bytes(3));
-        $callRes = $this->vozon->triggerOutboundCall($agentId, $phone, [
+        $manualMetadata = [
             'leadId' => (string) $leadId,
             'name' => (string) $lead['name'],
             'department' => $deptName,
             'source' => (string) $lead['source'],
             'trigger' => 'manual_dashboard',
-        ], $idemKey, $phoneNumberId);
+        ];
+        $customFields = json_decode((string) ($lead['custom_fields_json'] ?? ''), true);
+        if (is_array($customFields) && $customFields !== []) {
+            $manualMetadata['customFields'] = $customFields;
+            $manualMetadata['variables'] = $customFields;
+        }
+        $callRes = $this->vozon->triggerOutboundCall($agentId, $phone, $manualMetadata, $idemKey, $phoneNumberId);
 
         if (!$callRes['success']) {
             $errText = $this->enrichPhoneNumberError((string) $callRes['error'], $agentName, $agentPhone, $agentsResp['agents']);

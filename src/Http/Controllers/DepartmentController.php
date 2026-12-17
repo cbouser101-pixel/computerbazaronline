@@ -189,12 +189,13 @@ final class DepartmentController
                 : $this->c->vozon->listAgents();
         }
         $vozonAgents = $vozonAgentResult['agents'] ?? [];
-        if ($vozonAgents !== [] && trim((string) ($dept['vozon_agent_id'] ?? '')) === '') {
+        $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($vozonAgents, (string) ($dept['vozon_agent_id'] ?? ''));
+        if ($vozonAgents !== [] && (trim((string) ($dept['vozon_agent_id'] ?? '')) === '' || $sharedOutboundPhone === '')) {
             $this->c->syncService->bindDiscoveredAgentsToDepartments($vozonAgents);
             $dept = $this->c->deptRepo->findByName($deptName) ?? $dept;
+            $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($vozonAgents, (string) ($dept['vozon_agent_id'] ?? ''));
         }
         $vozonKeyRejected = (int) ($vozonAgentResult['http_code'] ?? 0) === 401;
-        $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($vozonAgents, (string) ($dept['vozon_agent_id'] ?? ''));
 
         $allowedStages = StageCatalog::stagesFor($deptName);
         $crmOnly = $req->query('crm') === '1';

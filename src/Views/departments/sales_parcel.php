@@ -269,7 +269,7 @@ $stageOptions = StageCatalog::stagesFor($deptName);
         <div class="la-table-title">
             <span><?= $e($deptName) ?> · Records</span>
             <label class="la-select-all">
-                <input type="checkbox" id="selectAllLeads">
+                <input type="checkbox" id="selectVisibleContacts">
                 <span>Select all</span>
             </label>
             <span class="text-muted"><?= (int) $totalMatching ?> record(s)</span>
@@ -302,6 +302,7 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                     'id' => $lid,
                     'name' => (string) $lead['name'],
                     'phone' => $phone,
+                    'phone_e164' => $phone,
                     'email' => (string) ($lead['email'] ?? ''),
                     'city' => (string) ($lead['city'] ?? ''),
                     'source' => (string) ($lead['source'] ?? ''),
@@ -310,16 +311,25 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                     'call_status' => $callStatus,
                     'ai_notes' => (string) ($lead['ai_notes'] ?? ''),
                     'interest_summary' => (string) ($lead['interest_summary'] ?? ''),
-                    'transcript' => (string) ($lead['call_transcription'] ?? ($lead['transcript'] ?? '')),
+                    'transcription' => (string) ($lead['call_transcription'] ?? ($lead['transcript'] ?? '')),
                     'recording_url' => $audioUrl,
                     'custom_fields' => $cf,
-                    'history' => $leadHistory,
+                    'call_history' => array_map(static function (array $hc): array {
+                        return [
+                            'call_id' => (int) ($hc['id'] ?? 0),
+                            'call_status' => (string) ($hc['status_assigned'] ?? ($hc['status'] ?? '')),
+                            'duration_sec' => (int) ($hc['duration_sec'] ?? 0),
+                            'call_started' => Clock::formatUtcToIst((string) ($hc['started_at'] ?? ''), 'M d, H:i'),
+                            'recording_url' => (string) ($hc['recording_url'] ?? ''),
+                            'transcription' => (string) ($hc['transcription'] ?? ''),
+                        ];
+                    }, $leadHistory),
                 ]);
                 ?>
                 <article class="la-record-card" data-lead-id="<?= $lid ?>">
                     <div class="la-rec-check">
                         <?php if (!$dnc): ?>
-                            <input type="checkbox" class="lead-check" value="<?= $lid ?>">
+                            <input type="checkbox" class="contact-select-check" value="<?= $lid ?>" data-name="<?= $e((string) $lead['name']) ?>" data-phone="<?= $e($phone) ?>" data-callable="1">
                         <?php endif; ?>
                     </div>
                     <div class="la-rec-id">
@@ -381,9 +391,9 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                             </form>
                         <?php endif; ?>
                         <?php if ($canLaunch && !$dnc): ?>
-                            <button type="button" class="btn btn-primary btn-sm" data-trigger-call="<?= $lid ?>" data-lead-name="<?= $e((string) $lead['name']) ?>" data-lead-phone="<?= $e($phone) ?>">Call</button>
+                            <button type="button" class="btn btn-primary btn-sm" data-trigger-call data-lead-id="<?= $lid ?>" data-call-department="<?= $e($deptName) ?>" data-lead-name="<?= $e((string) $lead['name']) ?>" data-lead-phone="<?= $e($phone) ?>">Call</button>
                         <?php endif; ?>
-                        <button type="button" class="btn btn-secondary btn-sm" data-open-details="<?= $e($detailsPayload) ?>">Details</button>
+                        <button type="button" class="btn btn-secondary btn-sm" data-view-transcript data-lead-json="<?= $e($detailsPayload) ?>">Details</button>
                         <?php if ($waDigits !== ''): ?>
                             <a href="https://wa.me/<?= $e($waDigits) ?>" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">WA</a>
                         <?php endif; ?>
@@ -402,20 +412,15 @@ $stageOptions = StageCatalog::stagesFor($deptName);
     <?php endif; ?>
 </section>
 
-<dialog id="leadDetailsDialog" class="app-dialog wide" closedby="any" aria-labelledby="leadDetailsTitle">
+<dialog id="deptCallBatchDialog" class="app-dialog" closedby="any" aria-labelledby="deptCallBatchTitle">
     <div class="dialog-header">
-        <h2 id="leadDetailsTitle" class="dialog-title">Record Details</h2>
+        <div>
+            <h2 id="deptCallBatchTitle" class="dialog-title">Start <?= $e($deptName) ?> Bulk Call Batch</h2>
+            <div class="text-muted"><?= $e($deptName) ?> · Window <?= $e(Clock::formatHm12h((string) ($dept['calling_start'] ?? '09:00'))) ?>–<?= $e(Clock::formatHm12h((string) ($dept['calling_end'] ?? '18:00'))) ?> IST</div>
+        </div>
         <button type="button" class="btn btn-secondary btn-sm" data-close-dialog>Close</button>
     </div>
-    <div class="dialog-body" id="leadDetailsBody"></div>
-</dialog>
-
-<dialog id="callBatchDialog" class="app-dialog" closedby="any" aria-labelledby="callBatchTitle">
-    <div class="dialog-header">
-        <h2 id="callBatchTitle" class="dialog-title">Start Bulk Call Batch</h2>
-        <button type="button" class="btn btn-secondary btn-sm" data-close-dialog>Close</button>
-    </div>
-    <form method="POST" action="/department/call-batch">
+    <form method="POST" action="/department/call-batch" data-validate="true">
         <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
         <input type="hidden" name="department" value="<?= $e($deptName) ?>">
         <input type="hidden" name="selected_ids" id="callBatchSelectedIds" value="[]">
@@ -425,15 +430,66 @@ $stageOptions = StageCatalog::stagesFor($deptName);
         <input type="hidden" name="filter_q" value="<?= $e($search) ?>">
         <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
         <div class="dialog-body">
-            <p class="text-muted">Connected Agent: <strong><?= $e($boundAgentLabel) ?></strong><?= $effectiveDisplayPhone !== '' ? (' · ' . $e($effectiveDisplayPhone)) : '' ?></p>
-            <input type="hidden" name="launch_agent_id" value="<?= $e($boundAgentId) ?>">
+            <div class="software-card">
+                <strong id="callBatchSummary">All <?= (int) $callableCount ?> filtered contact(s) auto-selected</strong>
+                <div id="callBatchNumbersPreview" class="text-muted mono mt-12"></div>
+            </div>
+            <div class="field">
+                <label for="cbName">Batch Name *</label>
+                <input id="cbName" name="campaign_name" type="text" class="form-control" required maxlength="150" value="<?= $e($deptName . ' Call Batch · ' . Clock::istNow()->format('d M, g:i A')) ?>">
+            </div>
+            <div class="field">
+                <label>Vozon AI Voice Agent *</label>
+                <input type="hidden" name="launch_agent_id" value="<?= $e($boundAgentId) ?>">
+                <div class="form-control" aria-label="Fixed <?= $e($deptName) ?> Vozon agent"><?= $e($boundAgentLabel . ($effectiveDisplayPhone !== '' ? ' · ' . $effectiveDisplayPhone : '')) ?></div>
+            </div>
+            <div class="grid-2">
+                <div class="field">
+                    <label for="cbConcurrency">Concurrency</label>
+                    <input id="cbConcurrency" name="concurrency" type="number" min="1" max="10" value="3" class="form-control" required>
+                </div>
+                <div class="field">
+                    <label for="cbDailyLimit">Daily Limit</label>
+                    <input id="cbDailyLimit" name="daily_limit" type="number" min="1" max="5000" value="250" class="form-control" required>
+                </div>
+                <div class="field">
+                    <label for="cbRetries">Retry Attempts</label>
+                    <input id="cbRetries" name="retry_attempts" type="number" min="0" max="5" value="1" class="form-control" required>
+                </div>
+                <div class="field">
+                    <label for="cbRetryDelay">Retry After (Hours)</label>
+                    <input id="cbRetryDelay" name="retry_delay_hours" type="number" min="1" max="168" value="24" class="form-control" required>
+                </div>
+            </div>
         </div>
         <div class="dialog-footer">
             <button type="button" class="btn btn-secondary" data-close-dialog>Cancel</button>
-            <button type="submit" class="btn btn-primary">Start Calling</button>
+            <button type="submit" class="btn btn-primary">Launch &amp; Call Now</button>
         </div>
     </form>
 </dialog>
 
 <?php require __DIR__ . '/_campaign_drawer.php'; ?>
+<?php require __DIR__ . '/_transcript_modal.php'; ?>
+
+<dialog id="aiCallDialog" class="app-dialog" aria-labelledby="aiCallName">
+    <div class="dialog-header">
+        <div>
+            <h1 id="aiCallName" class="dialog-title">Triggering Call</h1>
+            <div id="aiCallPhone" class="text-muted mono"></div>
+        </div>
+        <span id="aiCallTimer" class="badge badge-success mono">00:00</span>
+    </div>
+    <div class="dialog-body">
+        <p id="aiCallStatus"><strong>Connecting...</strong></p>
+        <p id="aiCallNotes" class="text-muted mt-12"></p>
+        <div id="aiCallLiveBox" class="mt-12 hidden">
+            <audio id="aiCallAudio" controls preload="metadata" class="audio-player mb-12 hidden" data-audio-player></audio>
+            <div id="aiCallTurns" class="transcript-thread"></div>
+        </div>
+    </div>
+    <div class="dialog-footer">
+        <button type="button" class="btn btn-primary" data-close-dialog autofocus>Close</button>
+    </div>
+</dialog>
 </div>
