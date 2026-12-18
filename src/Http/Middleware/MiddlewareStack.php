@@ -95,7 +95,7 @@ final class MiddlewareStack
             if ($keyRecord === null) {
                 return Response::json(['success' => false, 'error' => 'Unauthorized: valid API key with scope ' . $scope . ' is required.'], 401);
             }
-            $limit = (int) ($keyRecord['rate_limit_per_min'] ?? $c->securityConfig->get('api_rate_limit.max_requests_per_minute', 120));
+            $limit = max(300, (int) ($keyRecord['rate_limit_per_min'] ?? $c->securityConfig->get('api_rate_limit.max_requests_per_minute', 300)));
             if (!$c->rateLimiter->allowApiHit('api_key', (string) $keyRecord['id'] . '|' . $req->ip(), $limit)) {
                 return Response::json(['success' => false, 'error' => 'Rate limit exceeded.'], 429);
             }

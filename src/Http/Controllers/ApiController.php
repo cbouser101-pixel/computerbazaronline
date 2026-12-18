@@ -122,20 +122,23 @@ final class ApiController
         $actorName = 'api_key:' . (string) ($apiKey['key_prefix'] ?? 'unknown');
         $apiKeyId = (int) ($apiKey['id'] ?? 0) ?: null;
 
-        // Detect bulk payload: { "leads": [...] } or a JSON list of objects
         $isBulk = false;
         $rows = [];
-        if (isset($payload['leads']) && is_array($payload['leads']) && CrmPullService::isListArray($payload['leads'])) {
-            $isBulk = true;
-            $rows = $payload['leads'];
-        } elseif (CrmPullService::isListArray($payload) && $payload !== [] && is_array($payload[0])) {
+        foreach (['leads', 'orders', 'data', 'records', 'items', 'results', 'parcels', 'customers'] as $listKey) {
+            if (isset($payload[$listKey]) && is_array($payload[$listKey]) && CrmPullService::isListArray($payload[$listKey])) {
+                $isBulk = true;
+                $rows = $payload[$listKey];
+                break;
+            }
+        }
+        if (!$isBulk && CrmPullService::isListArray($payload) && $payload !== [] && is_array($payload[0])) {
             $isBulk = true;
             $rows = $payload;
         }
 
         if ($isBulk) {
-            if (count($rows) > 500) {
-                return Response::json(['success' => false, 'error' => 'Maximum 500 leads allowed per bulk request.'], 400);
+            if (count($rows) > 1000) {
+                return Response::json(['success' => false, 'error' => 'Maximum 1000 leads allowed per bulk request.'], 400);
             }
             $created = 0;
             $dedup = 0;

@@ -50,8 +50,12 @@ final class LeadIngestionService
         $email = Sanitizer::cleanString((string) ($input['email'] ?? ''), 150);
         $city = Sanitizer::cleanString((string) ($input['city'] ?? ''), 80);
 
-        if ($name === '' || $phoneRaw === '') {
-            return ['ok' => false, 'error' => 'Name and phone number are required.'];
+        if ($phoneRaw === '') {
+            return ['ok' => false, 'error' => 'Phone number is required.'];
+        }
+        if ($name === '') {
+            $orderHint = trim((string) ($input['custom_fields']['order_id'] ?? ($input['order_id'] ?? '')));
+            $name = $orderHint !== '' ? ('Customer #' . $orderHint) : ('Customer ' . substr(preg_replace('/\D+/', '', $phoneRaw) ?: 'Lead', -4));
         }
         $phoneE164 = PhoneNormalizer::toE164($phoneRaw);
         if ($phoneE164 === null) {
@@ -143,7 +147,17 @@ final class LeadIngestionService
         }
         $customFieldsJson = json_encode($customFields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if ($customFieldsJson === false || strlen($customFieldsJson) > 8192) {
-            return ['ok' => false, 'error' => 'custom_fields must be valid JSON no larger than 8 KB.'];
+            $trimmedFields = [];
+            foreach ($customFields as $cfK => $cfV) {
+                $trimmedFields[$cfK] = is_string($cfV) ? mb_substr($cfV, 0, 120) : $cfV;
+                $candidateJson = json_encode($trimmedFields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                if ($candidateJson !== false && strlen($candidateJson) > 7800) {
+                    array_pop($trimmedFields);
+                    break;
+                }
+            }
+            $customFields = $trimmedFields;
+            $customFieldsJson = json_encode($customFields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
         }
 
         $result = $this->db->transaction(function () use (
