@@ -202,6 +202,7 @@ $hasOutboundPhone = $effectiveDisplayPhone !== '';
                 <?php endforeach; ?>
             </select>
             <button type="submit" class="btn btn-primary btn-sm">Filter</button>
+            <a href="<?= $e($filterUrl(['export' => 'csv'])) ?>" class="btn btn-secondary btn-sm" data-no-spa download>Export CSV</a>
             <a href="/department?name=HR+Interview" class="btn btn-secondary btn-sm">Reset</a>
         </form>
     </search>
@@ -230,7 +231,7 @@ $interviewMetrics = [
     ['Call Received', (int) ($interviewFilterCounts['received'] ?? 0), 'Received calls for selected candidates', 'cyan', $filterUrl(['call_filter' => 'received'], ['stage']), $callFilter === 'received'],
     ['Today Call Not Received', $todayMissedCalls, 'Unanswered calls today · IST', 'yellow', $filterUrl(['call_filter' => 'today_not_received'], ['stage']), $callFilter === 'today_not_received'],
     [$scheduledDate !== '' ? 'Interviews on Selected Date' : 'Today Total Interview', (int) ($interviewFilterCounts['Today Total'] ?? 0), $targetSchedDate . ' · scheduled & confirmed', 'indigo', $filterUrl(['stage' => 'Today Total', 'scheduled_date' => $targetSchedDate], ['call_filter']), $stageFilter === 'Today Total' && $scheduledDate === $targetSchedDate],
-    [$scheduledDate !== '' ? 'Confirmed on Selected Date' : 'Today Final Confirmation Interview', (int) ($interviewFilterCounts['Today Final Confirmed'] ?? 0), 'Confirmed interviews in selected view', 'amber', $filterUrl(['stage' => 'Today Final Confirmed'], ['call_filter']), $stageFilter === 'Today Final Confirmed'],
+    ['Total Interview Done', (int) ($interviewFilterCounts['Completed'] ?? 0), 'Total completed interviews', 'lime', $filterUrl(['stage' => 'Completed'], ['call_filter']), $stageFilter === 'Completed'],
     ['Cancel Interview', (int) ($interviewFilterCounts['Cancelled'] ?? 0), 'Cancelled interviews in selected view', 'pink', $filterUrl(['stage' => 'Cancelled'], ['call_filter']), $stageFilter === 'Cancelled'],
     ['Old Pending Interview', (int) ($interviewFilterCounts['Old Pending'] ?? 0), 'Old pending in selected view', 'yellow', $filterUrl(['stage' => 'Old Pending'], ['call_filter']), $stageFilter === 'Old Pending'],
     ['Next Followup Interview', (int) ($interviewFilterCounts['Next Followup'] ?? 0), 'Follow-ups in selected view', 'cyan', $filterUrl(['stage' => 'Next Followup'], ['call_filter']), $stageFilter === 'Next Followup'],

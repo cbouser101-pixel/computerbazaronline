@@ -258,6 +258,7 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                 <option value="name_asc" <?= $sort === 'name_asc' ? 'selected' : '' ?>>Sort: Name A–Z</option>
             </select>
             <button type="submit" class="btn btn-primary btn-sm">Filter</button>
+            <a href="<?= $e($buildUrl(['export' => 'csv'])) ?>" class="btn btn-secondary btn-sm" data-no-spa download>Export CSV</a>
             <?php if ($subType !== '' || $stageFilter !== '' || $sourceFilter !== '' || $originFilter !== '' || $datePreset !== '' || $dateFrom !== '' || $dateTo !== '' || $search !== ''): ?>
                 <a href="/department?name=<?= rawurlencode($deptName) ?>" class="btn btn-secondary btn-sm">Reset</a>
             <?php endif; ?>

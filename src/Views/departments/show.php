@@ -309,6 +309,7 @@ $stageDotClass = static function (string $st): string {
                 <option value="name_asc" <?= $sort === 'name_asc' ? 'selected' : '' ?>>Sort: Name A–Z</option>
             </select>
             <button type="submit" class="btn btn-primary btn-sm">Filter</button>
+            <a href="<?= $e($currentUrl . (str_contains($currentUrl, '?') ? '&' : '?') . 'export=csv') ?>" class="btn btn-secondary btn-sm" data-no-spa download>Export CSV</a>
             <?php if (!$isHrCalling): ?>
                 <a href="<?= $e($calToggleUrl) ?>" class="btn btn-secondary btn-sm"><?= $showCalendar ? 'Hide Calendar' : 'Calendar' ?></a>
             <?php endif; ?>

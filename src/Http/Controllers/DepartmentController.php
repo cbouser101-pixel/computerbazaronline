@@ -121,6 +121,29 @@ final class DepartmentController
             $interviewCallAll = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters);
             $interviewCallToday = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters + ['date_preset' => 'today']);
             $interviews = $this->c->interviewRepo->listFiltered($ivStage, 500, $sourceFilter, $q, $scheduledDate, $interestDate, $callFilter, $branchFilter);
+            if ($req->query('export') === 'csv') {
+                $exportRows = $this->c->interviewRepo->listFiltered($ivStage, 5000, $sourceFilter, $q, $scheduledDate, $interestDate, $callFilter, $branchFilter);
+                $csvRows = [];
+                foreach ($exportRows as $er) {
+                    $csvRows[] = [
+                        (string) ($er['lead_id'] ?? ''),
+                        (string) ($er['name'] ?? ''),
+                        (string) ($er['phone'] ?? ''),
+                        (string) ($er['city'] ?? ''),
+                        (string) ($er['source'] ?? ''),
+                        (string) ($er['branch'] ?? ''),
+                        (string) ($er['stage'] ?? ''),
+                        (string) ($er['scheduled_date'] ?? ''),
+                        (string) ($er['scheduled_time'] ?? ''),
+                        (string) ($er['interview_notes'] ?? ($er['ai_notes'] ?? '')),
+                    ];
+                }
+                return Response::csv(
+                    'hr_interview_' . Clock::istTodayDate() . '.csv',
+                    ['Lead ID', 'Name', 'Phone', 'City', 'Source', 'Branch', 'Stage', 'Scheduled Date', 'Scheduled Time', 'Notes'],
+                    $csvRows
+                );
+            }
             $interviewFilterCounts = [];
             foreach (array_merge(['', 'Today Total'], StageCatalog::INTERVIEW_STAGES) as $targetStage) {
                 $interviewFilterCounts[$targetStage] = $this->c->interviewRepo->listFiltered($targetStage, 1, $sourceFilter, $q, $scheduledDate, $interestDate, '', $branchFilter, true)[0]['total'];
@@ -257,6 +280,33 @@ final class DepartmentController
             unset($filters['department_id'], $filters['exclude_completed_interviews']);
             $filters['hr_calling_activity'] = $deptId;
             $filters['origin'] = $originFilter;
+        }
+        if ($req->query('export') === 'csv') {
+            $exportRows = $this->c->leadRepo->exportDirectory($filters, 5000);
+            $csvRows = [];
+            foreach ($exportRows as $er) {
+                $csvRows[] = [
+                    (string) ($er['id'] ?? ''),
+                    (string) ($er['name'] ?? ''),
+                    (string) ($er['phone_e164'] ?? ''),
+                    (string) ($er['email'] ?? ''),
+                    (string) ($er['city'] ?? ''),
+                    (string) ($er['source'] ?? ''),
+                    (string) ($er['department_name'] ?? $deptName),
+                    (string) ($er['department_stage'] ?? ''),
+                    (string) ($er['call_status'] ?? ''),
+                    (string) ($er['call_duration'] ?? 0),
+                    (string) ($er['ai_notes'] ?? ''),
+                    (string) ($er['interest_summary'] ?? ''),
+                    Clock::formatUtcToIst((string) ($er['created_at'] ?? ''), 'Y-m-d H:i'),
+                ];
+            }
+            $slug = strtolower(trim((string) preg_replace('/[^a-z0-9]+/i', '_', $deptName), '_'));
+            return Response::csv(
+                ($slug !== '' ? $slug : 'department') . '_' . Clock::istTodayDate() . '.csv',
+                ['ID', 'Name', 'Phone', 'Email', 'City', 'Source', 'Department', 'Stage', 'Call Status', 'Duration (s)', 'Notes', 'Summary', 'Created (IST)'],
+                $csvRows
+            );
         }
 
         $view = $req->query('view');

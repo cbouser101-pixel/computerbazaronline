@@ -15,9 +15,6 @@ $boardMetrics = [
     ['Wrong Number', (int) ($candidateCounts['Wrong Number'] ?? 0), $periodLabel . ' | wrong numbers', 'red', $stageFilterUrl('Wrong Number'), $stageFilter === 'Wrong Number'],
     ['Old Data Followup', (int) ($candidateCounts['Old Pending Followup'] ?? 0), 'Earlier pending candidates available for follow-up', 'magenta', $stageFilterUrl('Old Pending Followup'), $stageFilter === 'Old Pending Followup'],
 ];
-foreach (['Not Called' => 'blue', 'Queued' => 'yellow', 'Calling' => 'cyan', 'Pending Call' => 'yellow', 'Dispatch Failed' => 'red', 'Retry Needed' => 'magenta', 'Followup Due' => 'amber', 'Do Not Call' => 'red'] as $status => $color) {
-    $boardMetrics[] = [$status, (int) ($candidateCounts[$status] ?? 0), $periodLabel . ' | candidates by latest HR status', $color, $stageFilterUrl($status), $stageFilter === $status];
-}
 ?>
 <div class="hr-scope-bar" role="status">
     <span><strong>HR Calling activity</strong> · <?= (int) $totalMatching ?> matching candidate(s) · <?= $e($periodLabel) ?> (IST)</span>

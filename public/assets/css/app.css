@@ -784,7 +784,7 @@ a.kpi-card:hover { border-color: var(--primary); transform: translateY(-1px); }
     gap: 12px;
     margin-bottom: 18px;
 }
-.hr-report-grid { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; align-items: stretch; }
+.hr-report-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; align-items: stretch; }
 .hr-report-grid.hr-report-grid-8 { grid-template-columns: repeat(8, minmax(0, 1fr)); }
 .hr-report-grid.hr-report-grid-7 { grid-template-columns: repeat(7, minmax(0, 1fr)); }
 .hr-report-grid.hr-report-grid-6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
