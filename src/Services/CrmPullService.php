@@ -620,15 +620,15 @@ final class CrmPullService
             return array_values(array_filter($decoded, 'is_array'));
         }
 
-        foreach (['leads', 'data.leads', 'data.items', 'data.records', 'data', 'items', 'records', 'results', 'rows'] as $candidate) {
+        foreach (['leads', 'orders', 'parcels', 'shipments', 'customers', 'data.leads', 'data.orders', 'data.parcels', 'data.shipments', 'data.customers', 'data.items', 'data.records', 'data.results', 'data', 'items', 'records', 'results', 'rows', 'list', 'payload'] as $candidate) {
             $val = self::getByDotPath($decoded, $candidate);
             if (is_array($val) && self::isListArray($val)) {
                 return array_values(array_filter($val, 'is_array'));
             }
         }
 
-        // Single lead object
-        if (isset($decoded['phone']) || isset($decoded['mobile']) || isset($decoded['name']) || isset($decoded['full_name'])) {
+        // Single lead / order object
+        if (isset($decoded['phone']) || isset($decoded['mobile']) || isset($decoded['phone_number']) || isset($decoded['mobile_number']) || isset($decoded['name']) || isset($decoded['full_name']) || isset($decoded['customer_name']) || isset($decoded['customer'])) {
             return [$decoded];
         }
 
