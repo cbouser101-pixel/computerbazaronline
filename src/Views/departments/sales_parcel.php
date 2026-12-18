@@ -16,7 +16,8 @@ $deptName = (string) $dept['name'];
 $deptId = (int) $dept['id'];
 $isSales = strcasecmp($deptName, 'Sales') === 0;
 $isFeedback = $deptName === 'Feedback';
-$displayTitle = $isFeedback ? 'Feedback & Complaints' : $deptName;
+$isFailedPayment = strcasecmp($deptName, 'Field Payment') === 0;
+$displayTitle = $isFailedPayment ? 'Failed Payment' : ($isFeedback ? 'Feedback & Complaints' : $deptName);
 
 $canManageCampaigns = RbacPolicy::can($user, 'campaigns.manage');
 $canLaunch = RbacPolicy::can($user, 'campaigns.launch');
@@ -108,7 +109,7 @@ $otherProblem = (int) ($board['other_problem'] ?? 0);
 $allDone = (int) ($board['all_done'] ?? 0);
 $delivered = (int) ($board['delivered'] ?? 0);
 
-if ($isSales && $subType === 'Failed Payment') {
+if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
     $cards = [
         ['TOTAL DATA', $totalData, 'Failed Payment leads', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
         ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
@@ -160,13 +161,13 @@ if ($isFeedback) {
         $cards[] = [$feedbackStage, (int) ($filterCounts[$feedbackStage] ?? 0), 'Feedback & complaints in selected filters', 'cyan', $buildUrl(['stage' => $feedbackStage]), $stageFilter === $feedbackStage];
     }
 }
-$typeTabs = $isFeedback
+$typeTabs = ($isFeedback)
     ? [
         '' => ['label' => 'All Feedback & Complaints', 'cnt' => (int) ($typeCounts[''] ?? 0)],
         'Feedback' => ['label' => 'Feedback', 'cnt' => (int) ($typeCounts['Feedback'] ?? 0)],
         'Complaints' => ['label' => 'Complaints', 'cnt' => (int) ($typeCounts['Complaints'] ?? 0)],
     ]
-    : ($isSales
+    : ($isFailedPayment ? [] : ($isSales
     ? [
         '' => ['label' => 'All Sales', 'cnt' => (int) ($board['total_data'] ?? 0)],
         'Sales Customer' => ['label' => 'Sales Customer', 'cnt' => (int) ($board['sales_customer_count'] ?? 0)],
@@ -176,7 +177,7 @@ $typeTabs = $isFeedback
         '' => ['label' => 'All Parcel', 'cnt' => (int) ($board['total_data'] ?? 0)],
         'On the Way' => ['label' => 'On the Way', 'cnt' => (int) ($board['on_the_way_count'] ?? 0)],
         'Hold' => ['label' => 'Hold', 'cnt' => (int) ($board['hold_count'] ?? 0)],
-    ]);
+    ]));
 foreach ($typeTabs as $typeKey => &$typeMeta) {
     $typeMeta['cnt'] = (int) ($typeCounts[$typeKey] ?? 0);
 }

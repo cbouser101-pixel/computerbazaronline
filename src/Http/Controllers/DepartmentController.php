@@ -24,6 +24,9 @@ final class DepartmentController
     public function show(Request $req): Response
     {
         $name = $req->query('name', 'HR Calling');
+        if (strcasecmp(trim($name), 'Failed Payment') === 0) {
+            $name = 'Field Payment';
+        }
         $dept = $this->c->deptRepo->findByName($name);
         if ($dept === null) {
             return Response::html($this->c->view->render('errors/404', [
@@ -461,7 +464,7 @@ final class DepartmentController
         $filterCounts['total'] = $this->c->leadRepo->countForFilter(array_merge($filters, ['stage' => '']));
         $todayActivityFilters = array_merge($filters, ['stage' => '', 'date_preset' => 'today', 'date_from' => '', 'date_to' => '']);
         $todayActivitySummary = $deptName === 'HR Calling' ? $this->c->leadRepo->hrActivitySummary($todayActivityFilters) : [];
-        $salesParcelBoard = in_array($deptName, ['Sales', 'Parcel'], true)
+        $salesParcelBoard = in_array($deptName, ['Sales', 'Parcel', 'Field Payment'], true)
             ? $this->c->leadRepo->salesParcelBoardCounts($filters)
             : [];
         $typeCounts = [];
@@ -474,7 +477,7 @@ final class DepartmentController
             $typeCounts[$type] = $this->c->leadRepo->countForFilter(array_merge($filters, ['stage' => '', 'sub_type' => $type]));
         }
 
-        $viewName = in_array($deptName, ['Sales', 'Parcel', 'Feedback'], true) ? 'departments/sales_parcel' : 'departments/show';
+        $viewName = in_array($deptName, ['Sales', 'Parcel', 'Feedback', 'Field Payment'], true) ? 'departments/sales_parcel' : 'departments/show';
         $workerStamp = $this->c->rootPath . '/storage/worker-heartbeat.json';
         $workerHealth = is_file($workerStamp) ? (json_decode((string) file_get_contents($workerStamp), true) ?: []) : [];
         return Response::html($this->c->view->render($viewName, [

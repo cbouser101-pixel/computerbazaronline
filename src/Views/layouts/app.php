@@ -39,7 +39,9 @@ $renderNav = static function () use ($e, $user, $departments, $activeNav): strin
         if (in_array(strtolower($dName), ['complaints', 'accounts'], true)) {
             continue;
         }
-        $displayNavName = strcasecmp($dName, 'Feedback') === 0 ? 'Feedback & Complaints' : $dName;
+        $displayNavName = strcasecmp($dName, 'Feedback') === 0
+            ? 'Feedback & Complaints'
+            : (strcasecmp($dName, 'Field Payment') === 0 ? 'Failed Payment' : $dName);
         $isActive = $activeNav === ('dept:' . $dept['slug']);
         if ($dName === 'Parcel') {
             foreach (['On the Way' => 'Parcel On the Way', 'Hold' => 'Parcel Hold'] as $parcelType => $parcelLabel): ?>
