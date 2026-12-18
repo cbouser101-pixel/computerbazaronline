@@ -91,8 +91,16 @@ $csrf = CsrfGuard::token();
                     <label for="kDept">Scoped Department</label>
                     <select id="kDept" name="department_id" class="form-control">
                         <option value="0">Allow Payload Department</option>
-                        <?php foreach ($departments as $d): ?>
-                            <option value="<?= (int) $d['id'] ?>"><?= $e((string) $d['name']) ?></option>
+                        <?php foreach ($departments as $d):
+                            $dName = (string) $d['name'];
+                            if (in_array(strtolower($dName), ['accounts', 'complaints'], true)) {
+                                continue;
+                            }
+                            $dLabel = strcasecmp($dName, 'Field Payment') === 0
+                                ? 'Failed Payment'
+                                : (strcasecmp($dName, 'Feedback') === 0 ? 'Feedback & Complaints' : $dName);
+                            ?>
+                            <option value="<?= (int) $d['id'] ?>"><?= $e($dLabel) ?></option>
                         <?php endforeach; ?>
                     </select>
                 </div>
@@ -134,7 +142,13 @@ $csrf = CsrfGuard::token();
                         <tr>
                             <td data-label="Label"><strong><?= $e((string) $k['label']) ?></strong></td>
                             <td data-label="Prefix" class="mono"><?= $e((string) $k['key_prefix']) ?>...</td>
-                            <td data-label="Department"><?= $e((string) ($k['department_name'] ?: 'Dynamic')) ?></td>
+                            <?php
+                            $kDeptRaw = (string) ($k['department_name'] ?: 'Dynamic');
+                            $kDeptLabel = strcasecmp($kDeptRaw, 'Field Payment') === 0
+                                ? 'Failed Payment'
+                                : (strcasecmp($kDeptRaw, 'Feedback') === 0 ? 'Feedback & Complaints' : $kDeptRaw);
+                            ?>
+                            <td data-label="Department"><?= $e($kDeptLabel) ?></td>
                             <td data-label="Source"><?= $e((string) $k['default_source']) ?></td>
                             <td data-label="Rate"><?= (int) $k['rate_limit_per_min'] ?>/min</td>
                             <td data-label="Last Used"><?= $e(Clock::formatUtcToIst($k['last_used_at'] ? (string) $k['last_used_at'] : null)) ?></td>

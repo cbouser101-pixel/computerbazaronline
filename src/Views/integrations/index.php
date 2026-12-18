@@ -21,7 +21,10 @@ if ($activeDept === null && $departments !== []) {
 }
 
 $activeDeptId = $activeDept ? (int) $activeDept['id'] : 0;
-$activeDeptName = $activeDept ? (string) $activeDept['name'] : 'HR Calling';
+$activeDeptRawName = $activeDept ? (string) $activeDept['name'] : 'HR Calling';
+$activeDeptName = strcasecmp($activeDeptRawName, 'Field Payment') === 0
+    ? 'Failed Payment'
+    : (strcasecmp($activeDeptRawName, 'Feedback') === 0 ? 'Feedback & Complaints' : $activeDeptRawName);
 $activeSlug = $activeDept ? (string) $activeDept['slug'] : 'hr-calling';
 $deptKeys = $keysByDept[$activeDeptId] ?? [];
 $deptConnectors = $connectorsByDept[$activeDeptId] ?? [];
@@ -32,8 +35,8 @@ $sampleCustomBySlug = [
     'hr-interview' => ['job_title' => 'Sales Associate', 'interview_round' => 'Round 1', 'interviewer' => 'HR Team'],
     'parcel' => ['order_id' => 'ORD-93831', 'tracking_number' => 'TRK-7812', 'parcel_status' => 'On the Way', 'current_location' => 'Jaipur Hub', 'tracking_updated_at' => Clock::istNow()->format(DATE_ATOM)],
     'accounts' => ['invoice_number' => 'INV-2026-441', 'amount_due' => 14500, 'due_date' => '2026-12-15'],
-    'sales' => ['order_id' => 'ORD-93831', 'lead_type' => 'Failed Payment', 'payment_status' => 'failed', 'order_amount' => 45000],
-    'field-payment' => ['invoice_number' => 'FP-8812', 'amount_due' => 8200, 'visit_zone' => 'North Zone'],
+    'sales' => ['order_id' => 'ORD-93831', 'lead_type' => 'Sales Customer', 'order_status' => 'confirmed', 'order_amount' => 45000],
+    'field-payment' => ['order_id' => 'ORD-8812', 'lead_type' => 'Failed Payment', 'payment_status' => 'failed_payment', 'order_amount' => 8200],
     'feedback' => ['order_id' => 'ORD-7712', 'order_status' => 'completed', 'order_completed_at' => Clock::istNow()->format(DATE_ATOM), 'feedback_topic' => 'Delivery experience'],
     'complaints' => ['ticket_id' => 'CMP-5501', 'issue_category' => 'Damaged Item', 'severity' => 'High'],
 ];
@@ -129,6 +132,13 @@ foreach ($keysByDept as $list) {
     </div>
     <div class="integration-dept-tabs" role="tablist">
         <?php foreach ($departments as $d):
+            $rawName = (string) $d['name'];
+            if (in_array(strtolower($rawName), ['accounts', 'complaints'], true)) {
+                continue;
+            }
+            $tabName = strcasecmp($rawName, 'Field Payment') === 0
+                ? 'Failed Payment'
+                : (strcasecmp($rawName, 'Feedback') === 0 ? 'Feedback & Complaints' : $rawName);
             $slug = (string) $d['slug'];
             $dId = (int) $d['id'];
             $isCurrent = $slug === $activeSlug;
@@ -144,7 +154,7 @@ foreach ($keysByDept as $list) {
                class="integration-dept-tab <?= $isCurrent ? 'active' : '' ?>"
                role="tab"
                aria-selected="<?= $isCurrent ? 'true' : 'false' ?>">
-                <span class="integration-tab-name"><?= $e((string) $d['name']) ?></span>
+                <span class="integration-tab-name"><?= $e($tabName) ?></span>
                 <span class="integration-tab-meta mono"><?= $e($slug) ?> · <?= $dKeyCount ?> key<?= $dKeyCount === 1 ? '' : 's' ?> · <?= $dConnCount ?> pull</span>
             </a>
         <?php endforeach; ?>

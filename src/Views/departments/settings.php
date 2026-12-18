@@ -38,10 +38,16 @@ $minutes60 = array_map(static fn (int $m): string => str_pad((string) $m, 2, '0'
                     $startParts = Clock::splitHm12h((string) $d['calling_start']) ?? ['hour' => '09', 'minute' => '00', 'ampm' => 'AM'];
                     $endParts = Clock::splitHm12h((string) $d['calling_end']) ?? ['hour' => '06', 'minute' => '00', 'ampm' => 'PM'];
                     $deptLabel = (string) $d['name'];
+                    if (in_array(strtolower($deptLabel), ['accounts', 'complaints'], true)) {
+                        continue;
+                    }
+                    $deptDisplay = strcasecmp($deptLabel, 'Field Payment') === 0
+                        ? 'Failed Payment'
+                        : (strcasecmp($deptLabel, 'Feedback') === 0 ? 'Feedback & Complaints' : $deptLabel);
                     ?>
                     <tr>
                         <td data-label="Department">
-                            <strong><?= $e($deptLabel) ?></strong>
+                            <strong><?= $e($deptDisplay) ?></strong>
                             <input type="hidden" name="name[<?= $i ?>]" value="<?= $e($deptLabel) ?>">
                         </td>
                         <td data-label="Contacts"><?= (int) $d['contact_count'] ?></td>
