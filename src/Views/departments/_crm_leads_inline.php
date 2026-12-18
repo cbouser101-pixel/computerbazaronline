@@ -24,6 +24,12 @@ $phoneCallCounts = $phoneCallCounts ?? [];
             $lid = (int) $lead['id'];
             $st = (string) ($lead['activity_state'] ?? $lead['call_status'] ?? 'Not Called');
             $leadCalls = $callHistory[$lid] ?? [];
+            $latestHrCall = $leadCalls[0] ?? null;
+            $lead['call_id'] = $latestHrCall['id'] ?? null;
+            $lead['call_recording_url'] = $latestHrCall['recording_url'] ?? '';
+            $lead['recording_url'] = $latestHrCall['recording_url'] ?? '';
+            $lead['call_duration'] = $latestHrCall['duration_sec'] ?? 0;
+            $lead['latest_call_at'] = $latestHrCall['started_at'] ?? null;
             $leadPhoneCalls = count($leadCalls);
             $isUncalled = $st === 'Not Called';
             $displayStage = $st;
@@ -151,11 +157,13 @@ $phoneCallCounts = $phoneCallCounts ?? [];
                     <strong class="call-log-value"><?= $e($startedIst) ?> IST</strong>
                 </div>
                 <div class="call-log-recording">
+                    <span class="call-log-label">Notes / नोट्स</span>
+                    <p class="hr-candidate-notes"><?= nl2br($e($summaryText)) ?></p>
                     <span class="call-log-label">Call Audio</span>
                     <?php if ($hasRecording): ?>
                         <audio controls preload="none" class="mini-audio" src="/calls/<?= (int) ($primaryCall['call_id'] ?? $lead['call_id']) ?>/audio" data-audio-player aria-label="Call recording for <?= $e((string) $lead['name']) ?>"></audio>
                     <?php else: ?>
-                        <span class="call-log-no-audio" title="<?= $e($summaryText) ?>"><?= $e(mb_strimwidth($summaryText, 0, 48, '…')) ?></span>
+                        <span class="call-log-no-audio">No recording</span>
                     <?php endif; ?>
                 </div>
                 <div class="call-log-actions hr-activity-actions" aria-label="Actions for <?= $e((string) $lead['name']) ?>">

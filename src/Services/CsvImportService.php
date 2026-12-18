@@ -76,6 +76,7 @@ final class CsvImportService
         $fallbackSource = SourceCatalog::normalize($defaultSource);
 
         $headerMap = [];
+        $allHeaders = [];
         $rowIndex = 0;
         $dataRowCount = 0;
         $imported = 0;
@@ -91,17 +92,18 @@ final class CsvImportService
             if ($rowIndex === 1) {
                 foreach ($row as $idx => $col) {
                     $clean = strtolower(trim((string) preg_replace('/^\xEF\xBB\xBF/', '', (string) $col)));
-                    if (str_contains($clean, 'name')) {
+                    $allHeaders[$idx] = str_replace(' ', '_', $clean);
+                    if (in_array($clean, ['name', 'full_name', 'full name', 'candidate_name', 'customer_name'], true)) {
                         $headerMap['name'] = $idx;
                     } elseif (str_contains($clean, 'phone') || str_contains($clean, 'mobile')) {
                         $headerMap['phone'] = $idx;
                     } elseif (str_contains($clean, 'email')) {
                         $headerMap['email'] = $idx;
-                    } elseif (str_contains($clean, 'city') || str_contains($clean, 'location')) {
+                    } elseif (in_array($clean, ['city', 'location'], true)) {
                         $headerMap['city'] = $idx;
                     } elseif (str_contains($clean, 'source')) {
                         $headerMap['source'] = $idx;
-                    } elseif (str_contains($clean, 'department') || str_contains($clean, 'team')) {
+                    } elseif (in_array($clean, ['department', 'team'], true)) {
                         $headerMap['department'] = $idx;
                     } elseif (str_contains($clean, 'do_not_call') || str_contains($clean, 'do not call') || $clean === 'dnc') {
                         $headerMap['do_not_call'] = $idx;
@@ -137,7 +139,14 @@ final class CsvImportService
             $doNotCall = isset($headerMap['do_not_call'], $row[$headerMap['do_not_call']])
                 && in_array(strtolower(trim((string) $row[$headerMap['do_not_call']])), ['1', 'true', 'yes', 'y'], true);
 
-            $res = $this->ingestion->ingest([
+            $extraRow = [];
+            foreach ($allHeaders as $headerIndex => $headerName) {
+                if ($headerName !== '') {
+                    $extraRow[$headerName] = trim((string) ($row[$headerIndex] ?? ''));
+                }
+            }
+            $mapped = CrmPullService::normalizeLeadRow($extraRow, [], $dept, $source);
+            $res = $this->ingestion->ingest(array_merge($mapped, [
                 'name' => $name,
                 'phone' => $phone,
                 'email' => $email,
@@ -146,7 +155,7 @@ final class CsvImportService
                 'source' => $source,
                 'ai_notes' => 'Ingested via CSV Upload',
                 'do_not_call' => $doNotCall,
-            ], $enqueueAutoCalls, $actorUserId, $actorName, $ip, null, 'csv');
+            ]), $enqueueAutoCalls, $actorUserId, $actorName, $ip, null, 'csv');
 
             if (!$res['ok']) {
                 $skipped++;

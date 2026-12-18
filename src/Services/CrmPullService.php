@@ -342,11 +342,15 @@ final class CrmPullService
             }
         }
 
+        $customFields = self::canonicalOrderFields($customFields);
+        if (!empty($fieldMap['department_stage'])) {
+            $row['department_stage'] = self::pickValue($row, (string) $fieldMap['department_stage'], []);
+        }
         $resolvedStage = self::resolveIncomingStage($departmentName, $row, $customFields);
         if ($resolvedStage !== '') {
             if (strcasecmp($departmentName, 'Sales') === 0 && !isset($customFields['lead_type'])) {
                 $customFields['lead_type'] = $resolvedStage === 'Failed Payment' ? 'Failed Payment' : 'Sales Customer';
-            } elseif (strcasecmp($departmentName, 'Parcel') === 0 && !isset($customFields['lead_type'])) {
+            } elseif (strcasecmp($departmentName, 'Parcel') === 0 && in_array($resolvedStage, ['On the Way', 'Hold'], true)) {
                 $customFields['lead_type'] = $resolvedStage === 'Hold' ? 'Hold' : 'On the Way';
             }
         }
@@ -387,7 +391,11 @@ final class CrmPullService
             (string) ($row['order_status'] ?? ($customFields['order_status'] ?? '')),
             (string) ($row['payment_status'] ?? ($customFields['payment_status'] ?? '')),
             (string) ($row['parcel_status'] ?? ($customFields['parcel_status'] ?? '')),
+            (string) ($row['delivery_status'] ?? ($customFields['delivery_status'] ?? '')),
         ]))));
+        if ($hint === '') {
+            return '';
+        }
 
         $validStages = \LeadOps\Domain\Department\StageCatalog::stagesFor($departmentName);
         foreach ($validStages as $vs) {
@@ -416,14 +424,17 @@ final class CrmPullService
         }
 
         if (strcasecmp($departmentName, 'Parcel') === 0) {
+            if (\LeadOps\Domain\Department\OrderWorkflow::completed($customFields, $rawStage)) {
+                return 'Delivered';
+            }
             if (str_contains($hint, 'hold')) {
                 return 'Hold';
             }
             if (str_contains($hint, 'cancel')) {
                 return 'Order Cancelled';
             }
-            if (str_contains($hint, 'deliver')) {
-                return 'Delivered';
+            if (preg_match('/on.?hold|exception|attempt.?failed|undelivered|address.?issue/', $hint)) {
+                return 'Hold';
             }
             if (str_contains($hint, 'all done') || str_contains($hint, 'no problem')) {
                 return 'All Done';
@@ -438,6 +449,36 @@ final class CrmPullService
         }
 
         return '';
+    }
+
+    /** Canonical variables used by the voice agents, regardless of the CRM's spelling. */
+    public static function canonicalOrderFields(array $fields): array
+    {
+        foreach ([
+            'order_status' => ['order_state', 'status'],
+            'order_id' => ['order_number', 'order_reference', 'orderId'],
+            'tracking_number' => ['awb', 'awb_number', 'tracking_id', 'shipment_tracking_number', 'parcel_tracking_number'],
+            'current_location' => ['shipment_current_location', 'parcel_current_location', 'last_location', 'tracking_location'],
+            'tracking_updated_at' => ['shipment_updated_at', 'parcel_updated_at', 'last_tracking_update'],
+            'tracking_url' => ['shipment_tracking_url', 'parcel_tracking_url'],
+            'courier_name' => ['courier', 'shipment_courier', 'parcel_courier'],
+            'expected_delivery_date' => ['estimated_delivery_date', 'shipment_expected_delivery_date', 'parcel_expected_delivery_date'],
+            'delivery_status' => ['shipment_status', 'parcel_status'],
+            'delivered_at' => ['shipment_delivered_at', 'parcel_delivered_at', 'delivery_completed_at'],
+            'order_completed_at' => ['order_completedAt', 'order_completion_time'],
+            'hold_reason' => ['exception_reason', 'parcel_hold_reason', 'shipment_hold_reason'],
+        ] as $canonical => $aliases) {
+            if (isset($fields[$canonical]) && trim((string) $fields[$canonical]) !== '') {
+                continue;
+            }
+            foreach ($aliases as $alias) {
+                if (isset($fields[$alias]) && is_scalar($fields[$alias]) && trim((string) $fields[$alias]) !== '') {
+                    $fields[$canonical] = $fields[$alias];
+                    break;
+                }
+            }
+        }
+        return $fields;
     }
 
     /**

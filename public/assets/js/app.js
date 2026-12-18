@@ -1647,6 +1647,7 @@
                 document.getElementById('mapEmail').value = fm.email || '';
                 document.getElementById('mapCity').value = fm.city || '';
                 document.getElementById('mapExternalId').value = fm.external_id || '';
+                document.getElementById('mapStage').value = fm.department_stage || '';
                 document.getElementById('mapSource').value = fm.source || '';
                 document.getElementById('mapCustomFields').value = typeof fm.custom_fields === 'string' ? fm.custom_fields : '';
                 var formTitle = document.getElementById('connectorFormTitle');

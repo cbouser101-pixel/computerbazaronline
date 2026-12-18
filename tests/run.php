@@ -705,6 +705,12 @@ $t->run('Campaign wizard creates and launches in one step with the department ag
     $t->assertSame('agent_hr_live', $campaign['vozon_agent_id']);
     $t->assertSame(1, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM campaign_contacts WHERE campaign_id = ' . (int) $campaign['id'] . ' AND lead_id = ' . $leadId)->fetchColumn());
     $t->assertSame(1, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM outbound_call_jobs WHERE campaign_id = ' . (int) $campaign['id'])->fetchColumn());
+    $t->assertSame(1, (int) $campaign['pending_count'], 'Provider acceptance must remain pending until the call finishes');
+    $c->db->pdo()->prepare("UPDATE campaign_contacts SET status='completed' WHERE campaign_id=?")->execute([(int) $campaign['id']]);
+    $c->campaignRepo->refreshAggregates((int) $campaign['id']);
+    $finished = $c->campaignRepo->findById((int) $campaign['id']);
+    $t->assertSame('completed', $finished['status']);
+    $t->assertSame(0, (int) $finished['pending_count']);
 });
 
 $t->run('Security headers, CSP nonce, Clear-Site-Data on logout, and audio proxy work cleanly', function () use ($root, $t): void {
@@ -891,7 +897,7 @@ $t->run('CsvImportService imports valid rows, normalizes phones/sources, and ski
     [$c] = makeTestContainer($root);
     $uid = $c->userRepo->create('imp', 'imp@test.local', 'Importer', 'VeryStrongPass123!', RbacPolicy::ROLE_MANAGER, null);
     $csvFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'lo_csv_' . bin2hex(random_bytes(6)) . '.csv';
-    file_put_contents($csvFile, "Name,Phone,Email,City,Source,Department\nAsha,9876512345,asha@example.com,Delhi,Work India Data,Parcel\nBadRow,123,bad,,Other Data,HR Calling\n");
+    file_put_contents($csvFile, "Name,Phone,Email,City,Source,Department,order_id,tracking_number\nAsha,9876512345,asha@example.com,Delhi,Work India Data,Parcel,CSV-ORD-1,CSV-AWB-1\nBadRow,123,bad,,Other Data,HR Calling,,\n");
     $res = $c->csvImportService->importUploadedFile([
         'name' => 'leads.csv',
         'tmp_name' => $csvFile,
@@ -1076,6 +1082,8 @@ $t->run('Single Vozon key routes HBO/HR and Parcel agents cleanly to their own d
     $t->assertTrue($hrLead !== null && $parcelLead !== null);
     $t->assertTrue((int) $hrLead['id'] !== (int) $parcelLead['id'], 'HR and Parcel leads must remain isolated');
 
+    // Provider-only history has no order context; CRM must supply it before a new parcel notification.
+    $c->db->pdo()->prepare('UPDATE leads SET custom_fields_json=? WHERE id=?')->execute([json_encode(['order_id' => 'POLL-ORDER-1', 'tracking_number' => 'POLL-AWB-1', 'workflow_stage' => 'On the Way']), $parcelLead['id']]);
     // End-to-end manual call + /calls/poll/{id}
     $_SESSION = [];
     $c->userRepo->create('caller1', 'caller1@test.local', 'Caller', 'VeryStrongPass123!', RbacPolicy::ROLE_MANAGER, null);
@@ -1738,7 +1746,9 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $t->assertTrue(!str_contains($hrCalRes->body(), 'status-update-menu'), 'HR Calling should not render legacy details status menu');
     $t->assertTrue(!str_contains($hrCalRes->body(), 'HR Calling Recent Calls &amp; Recordings'), 'Should avoid a duplicate calls section');
 
-    $failedCallRow = $c->callRepo->findByProviderCallId('hr_failed_candidate_call');
+    // Finish the queued retry fixture before testing a manual result on the latest call.
+    $c->db->pdo()->prepare("UPDATE outbound_call_jobs SET status = 'accepted' WHERE lead_id = ? AND status IN ('queued','sending','uncertain')")->execute([$hrFailedId]);
+    $failedCallRow = $c->db->pdo()->query('SELECT * FROM calls WHERE lead_id = ' . $hrFailedId . ' AND deleted_at IS NULL ORDER BY started_at DESC, id DESC LIMIT 1')->fetch(PDO::FETCH_ASSOC);
     $t->assertTrue($failedCallRow !== null, 'Seeded HR Calling call must exist');
     $outcomeRes = $kernel->handle(new Request('POST', '/calls/outcome', [], [
         '_csrf' => $csrf,
@@ -2591,7 +2601,7 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
 
     $ivBeforePage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview'], [], [], []));
     $t->assertTrue(str_contains($ivBeforePage->body(), '3 calls'), 'HR Interview card must show 3 calls count on candidate phone');
-    $t->assertTrue(str_contains($ivBeforePage->body(), 'Today Interview Done'), 'HR Interview must show Today Interview Done card');
+    $t->assertTrue(!str_contains($ivBeforePage->body(), 'Today Interview Done'), 'HR Interview must remove Today Interview Done card');
     $t->assertTrue(str_contains($ivBeforePage->body(), 'Interview Completed'), 'HR Interview must show Interview Completed filter');
 
     $completeRes = $kernel->handle(new Request('POST', '/interviews/update', [], [
@@ -2619,7 +2629,7 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
     $t->assertTrue(str_contains($ivCompFilter->body(), 'Repeat Caller'), 'Completed filter must show completed candidate');
 
     $dashAfter = $kernel->handle(new Request('GET', '/', [], [], [], []));
-    $t->assertTrue(str_contains($dashAfter->body(), 'TODAY INTERVIEW DONE'), 'Performance Matrices must include TODAY INTERVIEW DONE column');
+    $t->assertTrue(!str_contains($dashAfter->body(), 'TODAY INTERVIEW DONE'), 'Performance Matrices must remove TODAY INTERVIEW DONE column');
 
     // 6. CRM Push to HR Calling -> From CRM filter, Not Called status, and Campaign Call Batch
     $hrCallingDept = $c->deptRepo->findByName('HR Calling');
@@ -2648,7 +2658,7 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
     $t->assertSame(200, $hrDefaultPage->status());
     $t->assertTrue(str_contains($hrDefaultPage->body(), 'From CRM'), 'HR Calling must display From CRM filter pill');
     $t->assertTrue(str_contains($hrDefaultPage->body(), 'CRM Fresh Candidate'), 'Queued CRM candidate must appear in the default unified list');
-    $t->assertTrue(str_contains($hrDefaultPage->body(), 'Today Interview Done'), 'HR Calling colored report grid must include Today Interview Done card');
+    $t->assertTrue(!str_contains($hrDefaultPage->body(), 'Today Interview Done'), 'HR Calling must remove Today Interview Done card');
 
     $hrCrmPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'crm' => '1'], [], [], []));
     $t->assertSame(200, $hrCrmPage->status());
@@ -2831,6 +2841,247 @@ $t->run('Sales (Sales Customer + Failed Payment) and Parcel (On the Way + Hold) 
     $t->assertSame(200, $parcelHoldPage->status());
     $t->assertTrue(str_contains($parcelHoldPage->body(), 'Pooja ParcelHold') && !str_contains($parcelHoldPage->body(), 'Aman ParcelWay'), 'Parcel Hold tab must filter to Hold parcels');
     $t->assertTrue(str_contains($parcelHoldPage->body(), 'DELIVERY DONE'), 'Parcel Hold tab must show DELIVERY DONE card');
+});
+
+$t->run('Candidate filter totals deduplicate retries and preserve HR date, source, branch and notes', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $_SESSION = [];
+    $c->userRepo->create('count_admin', 'count@test.local', 'Count Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('count_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $hr = (int) $c->deptRepo->findByName('HR Calling')['id'];
+    $ivDept = (int) $c->deptRepo->findByName('HR Interview')['id'];
+    $lead = (int) $c->ingestionService->ingest(['name' => 'Retry Candidate', 'phone' => '9812345432', 'source' => 'WorkIndia Data', 'department' => 'HR Calling'], false)['lead_id'];
+    $yesterday = Clock::istNow()->modify('-1 day')->format('Y-m-d');
+    [$old] = Clock::istDayRangeUtc($yesterday);
+    [$today] = Clock::istDayRangeUtc();
+    foreach (['retry_one', 'retry_two'] as $providerId) {
+        $c->callRepo->upsertByProviderCallId(['provider_call_id' => $providerId, 'lead_id' => $lead, 'department_id' => $hr, 'status' => 'failed', 'started_at' => $old, 'to_number' => '+919812345432']);
+    }
+    $filters = ['hr_calling_activity' => $hr, 'source' => 'WorkIndia Data', 'date_preset' => 'yesterday'];
+    $summary = $c->leadRepo->hrActivitySummary($filters);
+    $t->assertSame(1, $summary['total']);
+    $t->assertSame(1, $summary['Call Failed']);
+    $t->assertSame(1, $c->leadRepo->countForFilter($filters + ['stage' => 'Retry Needed']));
+    // Interview calls must not change the latest HR Calling activity date or outcome.
+    $c->callRepo->upsertByProviderCallId(['provider_call_id' => 'interview_received', 'lead_id' => $lead, 'department_id' => $ivDept, 'status' => 'completed', 'started_at' => $today, 'to_number' => '+919812345432']);
+    $t->assertSame(1, $c->leadRepo->countForFilter($filters + ['stage' => 'Call Failed']));
+    $c->db->pdo()->prepare('UPDATE leads SET interest_summary = ? WHERE id = ?')->execute(['उम्मीदवार को दोबारा कॉल करें', $lead]);
+    $kernel = new AppKernel($c);
+    $page = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'stage' => 'Call Failed', 'date_preset' => 'yesterday'], [], [], []));
+    $t->assertTrue(str_contains($page->body(), '1 matching candidate(s)'));
+    $t->assertTrue(str_contains($page->body(), 'उम्मीदवार को दोबारा कॉल करें'), 'Notes must remain visible independently of audio');
+    $c->leadRepo->setComplianceFlags($lead, true, false);
+    $t->assertSame(0, $c->leadRepo->countForFilter($filters + ['stage' => 'Retry Needed']));
+    $t->assertSame(1, $c->leadRepo->countForFilter($filters + ['stage' => 'Do Not Call']));
+    $c->interviewRepo->ensureForLead($lead);
+    $c->db->pdo()->prepare('UPDATE interviews SET branch = ?, stage = ?, scheduled_date = ?, scheduled_time = ? WHERE lead_id = ?')->execute(['Azad Nagar', 'Scheduled', Clock::istTodayDate(), '11:30', $lead]);
+    $rows = $c->interviewRepo->listFiltered('', 500, 'WorkIndia Data', '', Clock::istTodayDate(), '', 'failed', 'Azad Nagar');
+    $count = $c->interviewRepo->listFiltered('', 1, 'WorkIndia Data', '', Clock::istTodayDate(), '', 'failed', 'Azad Nagar', true)[0]['total'];
+    $t->assertSame(1, $count);
+    $t->assertSame(count($rows), $count);
+    $t->assertSame(0, $c->interviewRepo->listFiltered('', 1, 'WorkIndia Data', '', Clock::istTodayDate(), '', 'failed', 'Sabzi Mandi', true)[0]['total']);
+});
+
+$t->run('Parcel CRM transitions schedule one current notification and Feedback waits exactly three hours', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    [$c] = makeTestContainer($root, $vozon);
+    $c->db->pdo()->exec("UPDATE departments SET auto_call_enabled=1,vozon_agent_id='agent_hr_live',calling_start='00:00',calling_end='23:59'");
+    $send = static function (array $row, string $department = 'Parcel') use ($c): array {
+        return $c->ingestionService->ingest(\LeadOps\Services\CrmPullService::normalizeLeadRow($row, [], $department, 'Client CRM'), true, null, 'crm_test', '', null, 'crm', 7);
+    };
+    $row = ['external_id' => 'order-a', 'name' => 'Parcel Customer', 'phone' => '9812345670', 'order_id' => 'ORD-A', 'tracking_number' => 'AWB-A', 'parcel_status' => 'On the Way', 'current_location' => 'Jaipur Hub'];
+    $first = $send($row);
+    $t->assertTrue($first['ok'] && $first['auto_call_queued']);
+    $leadId = (int) $first['lead_id'];
+    $t->assertTrue(!$send($row)['auto_call_queued'], 'Repeated CRM snapshots must not enqueue repeated calls');
+    $row['parcel_status'] = 'Hold';
+    $row['hold_reason'] = 'Address confirmation required';
+    $row['current_location'] = 'Delhi Hub';
+    $hold = $send($row);
+    $t->assertSame($leadId, (int) $hold['lead_id']);
+    $t->assertTrue($hold['auto_call_queued']);
+    $t->assertSame('Hold', $c->leadRepo->findById($leadId)['department_stage']);
+    $t->assertSame(1, (int) $c->db->pdo()->query("SELECT COUNT(*) FROM outbound_call_jobs WHERE lead_id=$leadId AND status='queued'")->fetchColumn());
+    $t->assertSame(1, (int) $c->db->pdo()->query("SELECT COUNT(*) FROM outbound_call_jobs WHERE lead_id=$leadId AND status='cancelled'")->fetchColumn());
+    $parcelId = (int) $c->deptRepo->findByName('Parcel')['id'];
+    $t->assertSame(0, $c->leadRepo->countForFilter(['department_id' => $parcelId, 'sub_type' => 'On the Way']));
+    $t->assertSame(1, $c->leadRepo->countForFilter(['department_id' => $parcelId, 'sub_type' => 'Hold']));
+    $dispatch = $c->dispatchService->dispatchDueJobs();
+    $t->assertSame(1, $dispatch['sent']);
+    $variables = $vozon->outboundRequests[0]['metadata']['variables'];
+    $t->assertSame('parcel_hold_notification', $variables['call_purpose']);
+    $t->assertSame('ORD-A', $variables['order_id']);
+    $t->assertSame('AWB-A', $variables['tracking_number']);
+    $t->assertSame('Delhi Hub', $variables['current_location']);
+    // A second order for the same phone must get its own record and context.
+    $other = $row;
+    $other['external_id'] = 'order-b'; $other['order_id'] = 'ORD-B'; $other['tracking_number'] = 'AWB-B';
+    $other['do_not_call'] = true;
+    $second = $send($other);
+    $t->assertTrue((int) $second['lead_id'] !== $leadId);
+    $t->assertTrue(!$second['auto_call_queued']);
+    // A verified completion event creates Feedback without moving the Parcel record.
+    $row['parcel_status'] = 'Delivered';
+    $row['delivered_at'] = (new DateTimeImmutable('now', new DateTimeZone('UTC')))->format('Y-m-d\TH:i:s\Z');
+    $send($row);
+    $feedbackId = (int) $c->deptRepo->findByName('Feedback')['id'];
+    $feedback = $c->leadRepo->findByOrderReference($feedbackId, '+919812345670', 'ORD-A');
+    $t->assertTrue($feedback !== null);
+    $job = $c->db->pdo()->query('SELECT * FROM outbound_call_jobs WHERE lead_id=' . (int) $feedback['id'] . ' ORDER BY id DESC LIMIT 1')->fetch(PDO::FETCH_ASSOC);
+    $expectedDue = (new DateTimeImmutable($row['delivered_at']))->modify('+3 hours')->format('Y-m-d H:i:s');
+    $t->assertSame($expectedDue, $job['run_after']);
+    $t->assertSame(0, $c->dispatchService->dispatchDueJobs()['sent']);
+    // Even a manually backdated queue row cannot bypass the completion delay.
+    $c->db->pdo()->prepare('UPDATE outbound_call_jobs SET run_after=? WHERE id=?')->execute([Clock::utcNow(), $job['id']]);
+    $t->assertSame(0, $c->dispatchService->dispatchDueJobs()['sent']);
+    $manual = $c->dispatchService->triggerManualCall((int) $feedback['id'], 1, 'test', '127.0.0.1');
+    $t->assertSame(422, $manual['http_code']);
+    // Corrected CRM completion time is reflected in the existing delayed job.
+    $row['delivered_at'] = (new DateTimeImmutable('-4 hours', new DateTimeZone('UTC')))->format('Y-m-d\TH:i:s\Z');
+    $send($row);
+    $t->assertSame(1, $c->dispatchService->dispatchDueJobs()['sent']);
+    $t->assertSame('post_delivery_feedback', $vozon->outboundRequests[count($vozon->outboundRequests) - 1]['metadata']['variables']['call_purpose']);
+    $send($row);
+    $c->orderAutomationService->reconcile();
+    $t->assertSame(0, $c->dispatchService->dispatchDueJobs()['sent'], 'Repeated completed events must not call again');
+});
+
+$t->run('Feedback requires completion evidence, preserves the original delay and respects automation opt-out', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $row = ['name' => 'Feedback Customer', 'phone' => '9812345671', 'external_id' => 'feedback-order-1', 'department' => 'Feedback', 'custom_fields' => ['order_id' => 'F-1']];
+    $pending = $c->ingestionService->ingest($row, true, null, 'crm', '', null, 'crm');
+    $t->assertTrue(!$pending['auto_call_queued']);
+    $t->assertTrue(str_contains($pending['auto_call_reason'], 'completed/delivered'));
+    $row['custom_fields']['order_status'] = 'completed';
+    $ready = $c->ingestionService->ingest($row, true, null, 'crm', '', null, 'crm');
+    $t->assertTrue($ready['auto_call_queued']);
+    $saved = $c->leadRepo->findById((int) $ready['lead_id']);
+    $fields = json_decode($saved['custom_fields_json'], true);
+    $t->assertTrue(!empty($fields['order_completed_at']), 'Missing completion time uses first confirmed receipt');
+    $again = $c->ingestionService->ingest($row, true, null, 'crm', '', null, 'crm');
+    $t->assertSame($ready['auto_call_due_at'], $again['auto_call_due_at']);
+    $row['custom_fields']['order_id'] = 'F-2'; $row['external_id'] = 'feedback-order-2';
+    $optOut = $c->ingestionService->ingest($row, false, null, 'crm', '', null, 'crm');
+    $c->orderAutomationService->reconcile();
+    $t->assertSame(0, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM outbound_call_jobs WHERE lead_id=' . (int) $optOut['lead_id'])->fetchColumn());
+    $bad = \LeadOps\Domain\Department\OrderWorkflow::callPlan('Feedback', ['order_id' => 'F-3', 'order_status' => 'completed', 'delivered_at' => '2026-02-31T10:00:00Z']);
+    $t->assertTrue(!$bad['eligible']);
+    $paidOnly = \LeadOps\Domain\Department\OrderWorkflow::callPlan('Feedback', ['order_id' => 'F-4', 'order_status' => 'paid']);
+    $t->assertTrue(!$paidOnly['eligible'], 'Payment success alone is not delivery completion');
+});
+
+$t->run('Order API and workspaces preserve department scope, order identity and delayed Feedback', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $_SESSION = [];
+    $uid = $c->userRepo->create('workflow_admin', 'workflow@test.local', 'Workflow Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('workflow_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+    $key = $c->apiKeyRepo->create('Order workflows', null, 'Client CRM', ['leads:ingest'], 120, $uid);
+    $push = static function (string $dept, array $payload) use ($kernel, $key): \LeadOps\Core\Response {
+        return $kernel->handle(new Request('POST', '/api/v1/crm/' . $dept, [], [], [], ['HTTP_X_API_KEY' => $key['raw_key'], 'REMOTE_ADDR' => '127.0.0.1'], json_encode($payload)));
+    };
+    $payload = ['external_id' => 'SHARED-ORDER', 'name' => 'Customer One', 'phone' => '9812345672', 'order_id' => 'SHARED-ORDER', 'parcel_status' => 'on_the_way', 'awb' => 'AWB-SHARED'];
+    $parcel = $push('parcel', $payload);
+    $t->assertSame(202, $parcel->status(), $parcel->body());
+    $parcelData = json_decode($parcel->body(), true);
+    $t->assertSame('queued', $parcelData['automatic_call_status']);
+    $t->assertTrue(isset($parcelData['automatic_call_reason']));
+    $feedbackPayload = $payload;
+    unset($feedbackPayload['parcel_status']);
+    $feedbackPayload['order_status'] = 'completed';
+    $feedbackPayload['order_completed_at'] = Clock::istNow()->format(DATE_ATOM);
+    $feedback = $push('feedback', $feedbackPayload);
+    $t->assertSame(202, $feedback->status(), $feedback->body());
+    $feedbackData = json_decode($feedback->body(), true);
+    $t->assertTrue($feedbackData['lead_id'] !== $parcelData['lead_id']);
+    $t->assertTrue($feedbackData['automatic_call_due_at_utc'] > Clock::utcNow());
+    $otherOrder = $payload;
+    $otherOrder['order_id'] = 'OTHER-ORDER';
+    $t->assertSame(400, $push('parcel', $otherOrder)->status(), 'A stable external reference cannot switch to another order');
+    $holdPayload = $payload;
+    $holdPayload['external_id'] = 'SECOND-ORDER'; $holdPayload['order_id'] = 'SECOND-ORDER'; $holdPayload['parcel_status'] = 'Hold'; $holdPayload['name'] = 'Customer Two';
+    $t->assertSame(202, $push('parcel', $holdPayload)->status());
+    $wayPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'sub_type' => 'On the Way'], [], [], []));
+    $t->assertSame(200, $wayPage->status());
+    $t->assertTrue(str_contains($wayPage->body(), 'Parcel On the Way') && str_contains($wayPage->body(), 'Parcel Hold'));
+    $t->assertTrue(str_contains($wayPage->body(), 'Customer One') && !str_contains($wayPage->body(), 'Customer Two'));
+    $t->assertTrue(str_contains($wayPage->body(), 'name="tracking_number"') && str_contains($wayPage->body(), 'name="hold_reason"'));
+    $feedbackPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Feedback', 'stage' => 'Scheduled Call'], [], [], []));
+    $t->assertSame(200, $feedbackPage->status());
+    $t->assertTrue(str_contains($feedbackPage->body(), 'Customer One') && str_contains($feedbackPage->body(), 'Due:'));
+    // An older, still-open Sales snapshot must not revoke a delivered Parcel's feedback.
+    $sales = $payload; unset($sales['parcel_status']); $sales['order_status'] = 'pending';
+    $t->assertSame(202, $push('sales', $sales)->status());
+    $c->orderAutomationService->reconcile();
+    $feedbackLead = $c->leadRepo->findById((int) $feedbackData['lead_id']);
+    $t->assertSame('completed', json_decode($feedbackLead['custom_fields_json'], true)['order_status']);
+    $t->assertSame(1, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM outbound_call_jobs WHERE lead_id=' . (int) $feedbackData['lead_id'] . " AND status='queued'")->fetchColumn());
+    $normal = \LeadOps\Services\CrmPullService::normalizeLeadRow(['name' => 'Tracking', 'phone' => '9812345673', 'order_id' => 'TRACK-1', 'delivery_status' => 'out for delivery'], [], 'Parcel', 'Client CRM');
+    $t->assertSame('On the Way', $normal['department_stage']);
+    $normal = \LeadOps\Services\CrmPullService::normalizeLeadRow(['name' => 'Tracking', 'phone' => '9812345673', 'order_id' => 'TRACK-1', 'delivery_status' => 'undelivered'], [], 'Parcel', 'Client CRM');
+    $t->assertSame('Hold', $normal['department_stage']);
+});
+
+$t->run('Feedback result analysis uses customer context and Parcel AI does not invent delivery', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $feedbackDept = (int) $c->deptRepo->findByName('Feedback')['id'];
+    $parcelDept = (int) $c->deptRepo->findByName('Parcel')['id'];
+    $feedbackId = (int) $c->ingestionService->ingest(['name' => 'Feedback Result', 'phone' => '9812345680', 'department' => 'Feedback', 'custom_fields' => ['order_id' => 'AI-FEEDBACK', 'order_status' => 'completed']], false)['lead_id'];
+    $parcelId = (int) $c->ingestionService->ingest(['name' => 'Parcel Result', 'phone' => '9812345681', 'department' => 'Parcel', 'custom_fields' => ['order_id' => 'AI-PARCEL', 'tracking_number' => 'AI-AWB']], false)['lead_id'];
+    foreach ([[$feedbackId, $feedbackDept, 'feedback_ai_result'], [$parcelId, $parcelDept, 'parcel_ai_result']] as [$leadId, $deptId, $providerId]) {
+        $c->callRepo->upsertByProviderCallId(['provider_call_id' => $providerId, 'lead_id' => $leadId, 'department_id' => $deptId, 'status' => 'completed', 'transcription' => 'Assistant: Your parcel will be delivered. Customer: Thank you, I am happy with the service.', 'started_at' => Clock::utcNow()]);
+        $c->db->pdo()->prepare('UPDATE leads SET vozon_call_id=? WHERE id=?')->execute([$providerId, $leadId]);
+    }
+    $prompts = [];
+    $analysis = new \LeadOps\Services\OpenAiCallAnalysisService($c->db->pdo(), $c->logger, 'test-key', 'test-model', static function (array $body) use (&$prompts): array {
+        $prompts[] = $body['input'][0]['content'];
+        return ['status' => 'completed', 'output' => [['content' => [['type' => 'output_text', 'text' => json_encode([
+            'summary' => 'The customer is satisfied. The agent described a future delivery.', 'reason' => 'Explicit customer response.', 'interest' => 'unclear', 'interview_ready' => 'unclear', 'feedback_status' => 'Satisfied', 'slot_agreed' => false,
+        ])]]]]];
+    }, $c->interviewRepo);
+    $t->assertSame(2, $analysis->processPending(10));
+    $t->assertSame('Satisfied', $c->leadRepo->findById($feedbackId)['department_stage']);
+    $t->assertSame('On the Way', $c->leadRepo->findById($parcelId)['department_stage']);
+    $t->assertSame(0, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM interviews')->fetchColumn());
+    $t->assertTrue(str_contains(implode(' ', $prompts), 'Feedback customer phone call'));
+    $t->assertTrue(str_contains(implode(' ', $prompts), 'Parcel customer phone call'));
+});
+
+$t->run('Legacy automatic order jobs are adopted without redialing and opted-out jobs can be re-enabled', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $dept = $c->deptRepo->findByName('Parcel');
+    $id = $c->leadRepo->create(['department_id' => $dept['id'], 'name' => 'Legacy Order', 'phone_e164' => '+919812345682', 'department_stage' => 'On the Way', 'custom_fields_json' => json_encode(['order_id' => 'LEGACY-1', 'tracking_number' => 'LEGACY-AWB', 'lead_type' => 'On the Way'])]);
+    $c->jobRepo->enqueue($id, (int) $dept['id'], null, 'auto:lead:' . $id);
+    $jobId = (int) $c->db->pdo()->query('SELECT id FROM outbound_call_jobs WHERE lead_id=' . $id)->fetchColumn();
+    $c->jobRepo->markAccepted($jobId, 'legacy_provider_call');
+    $c->orderAutomationService->reconcile();
+    $t->assertSame(1, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM outbound_call_jobs WHERE lead_id=' . $id)->fetchColumn());
+    $t->assertSame(0, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM outbound_call_jobs WHERE lead_id=' . $id . " AND status='queued'")->fetchColumn());
+    $row = ['name' => 'Opt Out Order', 'phone' => '9812345683', 'department' => 'Parcel', 'external_id' => 'OPT-1', 'custom_fields' => ['order_id' => 'OPT-1', 'tracking_number' => 'OPT-AWB']];
+    $first = $c->ingestionService->ingest($row, true);
+    $t->assertTrue($first['auto_call_queued']);
+    $c->ingestionService->ingest($row, false);
+    $t->assertSame(0, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM outbound_call_jobs WHERE lead_id=' . (int) $first['lead_id'] . " AND status='queued'")->fetchColumn());
+    $again = $c->ingestionService->ingest($row, true);
+    $t->assertTrue($again['auto_call_queued']);
+});
+
+$t->run('CRM pull refreshes nested tracking fields and queues only the new parcel status', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $deptId = (int) $c->deptRepo->findByName('Parcel')['id'];
+    $connectorId = $c->crmConnectorRepo->create(['department_id' => $deptId, 'name' => 'Parcel test connector', 'endpoint_url' => 'https://crm.example.test/orders', 'auto_call_enabled' => true, 'is_active' => true, 'sync_interval_minutes' => 1, 'field_map_json' => json_encode(['department_stage' => 'shipment.status'])], null);
+    $row = ['name' => 'Pull Customer', 'phone' => '9812345684', 'external_id' => 'PULL-1', 'order' => ['id' => 'PULL-1'], 'shipment' => ['status' => 'On the Way', 'tracking_number' => 'PULL-AWB', 'current_location' => 'Jaipur Hub']];
+    $pull = new \LeadOps\Services\CrmPullService($c->crmConnectorRepo, $c->ingestionService, $c->auditRepo, $c->logger, false, static function () use (&$row): array {
+        return ['ok' => true, 'http_code' => 200, 'content_type' => 'application/json', 'body' => json_encode(['leads' => [$row]]), 'error' => ''];
+    });
+    $t->assertSame(1, $pull->syncConnector($connectorId)['queued_calls']);
+    $t->assertSame(0, $pull->syncConnector($connectorId)['queued_calls']);
+    $row['shipment']['status'] = 'Hold'; $row['shipment']['current_location'] = 'Delhi Hub';
+    $t->assertSame(1, $pull->syncConnector($connectorId)['queued_calls']);
+    $lead = $c->leadRepo->findByOrderReference($deptId, '+919812345684', 'PULL-1');
+    $t->assertSame('Hold', $lead['department_stage']);
+    $t->assertSame('Delhi Hub', json_decode($lead['custom_fields_json'], true)['current_location']);
+    $t->assertSame(1, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM outbound_call_jobs WHERE lead_id=' . (int) $lead['id'] . " AND status='queued'")->fetchColumn());
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

@@ -1,31 +1,17 @@
 <?php
 declare(strict_types=1);
 
-$boardScope = $hrCallingBoard['scope'] ?? [];
-$boardToday = $hrCallingBoard['today'] ?? [];
-$boardLeads = $hrCallingBoard['leads'] ?? [];
-$boardInterviews = $hrCallingBoard['interviews'] ?? [];
-$hasDateScope = $datePreset !== '' || $dateFrom !== '' || $dateTo !== '';
-$periodCalls = (int) ($boardScope['total'] ?? 0);
-$periodAnswered = (int) ($boardScope['Call Received'] ?? 0);
-$periodNotReceived = (int) ($boardScope['Not Received'] ?? 0);
-$todayNotReceived = (int) ($boardToday['Not Received'] ?? 0);
-$boardPeriodLabel = $hasDateScope ? $periodLabel : 'Today';
-$todayNotReceivedParams = array_merge($currentParams, ['name' => $deptName, 'date_preset' => 'today', 'stage' => 'Not Received']);
-unset($todayNotReceivedParams['date_from'], $todayNotReceivedParams['date_to'], $todayNotReceivedParams['call_page']);
-$todayNotReceivedUrl = '/department?' . http_build_query($todayNotReceivedParams);
-$followupParams = array_filter(['name' => 'HR Interview', 'stage' => 'Pending Scheduling', 'source' => $sourceFilter, 'q' => $search], static fn (string $v): bool => $v !== '');
+$candidateCounts = $filterCounts ?? [];
+$todayCounts = $todayActivitySummary ?? [];
 $boardMetrics = [
-    ['Total HR Data', $hasDateScope || $stageFilter !== '' ? (int) ($hrCallingBoard['leads_in_calls'] ?? 0) : (int) ($boardLeads['total_data'] ?? 0), $hasDateScope || $stageFilter !== '' ? 'Unique contacts in selected calls' : 'Live HR leads · ' . (int) ($boardLeads['today_data'] ?? 0) . ' newly added today', 'blue', $stageFilterUrl(''), false],
-    [$hasDateScope ? 'Total Calls in View' : 'Today Total Call', $hasDateScope ? $periodCalls : (int) ($boardToday['total'] ?? 0), $hasDateScope ? $boardPeriodLabel . ' · saved attempts' : 'Calls started today · IST', 'green', $stageFilterUrl('') , false],
-    ['Call Received', ['left_label' => 'Calls made', 'left' => $periodCalls, 'right_label' => 'Picked up', 'right' => $periodAnswered], $periodLabel . ' · saved call attempts', 'cyan', $stageFilterUrl('Call Received'), $stageFilter === 'Call Received'],
-    [$hasDateScope ? 'Calls Not Received in View' : 'Today Call Not Received', ['left_label' => 'Calls', 'left' => $hasDateScope ? $periodCalls : (int) ($boardToday['total'] ?? 0), 'right_label' => 'Not picked up', 'right' => $hasDateScope ? $periodNotReceived : $todayNotReceived], $boardPeriodLabel . ' · calls not answered', 'yellow', $hasDateScope ? $stageFilterUrl('Not Received') : $todayNotReceivedUrl, $stageFilter === 'Not Received'],
-    ['Interview Interested', (int) ($boardScope['Interview Interested'] ?? 0), (int) ($boardScope['interested_people'] ?? 0) . ' unique candidates · ' . (int) ($boardInterviews['upcoming_interested'] ?? 0) . ' upcoming interviews dated', 'lime', $stageFilterUrl('Interview Interested'), $stageFilter === 'Interview Interested'],
-    ['Not Interested Call', (int) ($boardScope['Not Interested'] ?? 0), $periodLabel . ' · saved not interested outcomes', 'indigo', $stageFilterUrl('Not Interested'), $stageFilter === 'Not Interested'],
-    ['Wrong Number', (int) ($boardScope['Wrong Number'] ?? 0), $periodLabel . ' · saved wrong number outcomes', 'red', $stageFilterUrl('Wrong Number'), $stageFilter === 'Wrong Number'],
-    ['Old Data Followup', (int) ($boardInterviews['old_interested_followup'] ?? 0), 'Older interested candidates in selected calls', 'magenta', '/department?' . http_build_query($followupParams), false],
-    ['Today Interview Done', (int) ($boardInterviews['today_completed'] ?? 0), 'Interviews completed today · IST', 'lime', '/department?name=HR+Interview&stage=Today+Interview+Done', false],
+    ['Total HR Data', (int) ($candidateCounts['total'] ?? 0), 'Unique candidates in selected filters', 'blue', $stageFilterUrl(''), $stageFilter === ''],
+    ['Today HR Activity', (int) ($todayCounts['total'] ?? 0), 'Candidates with latest HR activity today | IST', 'green', $dateFilterUrl('today', true), $datePreset === 'today' && $stageFilter === ''],
+    ['Today Call Not Received', (int) ($candidateCounts['Today Not Received'] ?? 0), 'Latest HR call unanswered today within selected filters', 'yellow', $stageFilterUrl('Today Not Received'), $stageFilter === 'Today Not Received'],
+    ['Old Data Followup', (int) ($candidateCounts['Old Pending Followup'] ?? 0), 'Earlier pending candidates available for follow-up', 'magenta', $stageFilterUrl('Old Pending Followup'), $stageFilter === 'Old Pending Followup'],
 ];
+foreach (['Not Called' => 'blue', 'Queued' => 'yellow', 'Calling' => 'cyan', 'Pending Call' => 'yellow', 'Call Received' => 'cyan', 'Call Failed' => 'red', 'Dispatch Failed' => 'red', 'Not Received' => 'yellow', 'Interview Interested' => 'lime', 'Not Interested' => 'indigo', 'Wrong Number' => 'red', 'Retry Needed' => 'magenta', 'Followup Due' => 'amber', 'Do Not Call' => 'red'] as $status => $color) {
+    $boardMetrics[] = [$status, (int) ($candidateCounts[$status] ?? 0), $periodLabel . ' | candidates by latest HR status', $color, $stageFilterUrl($status), $stageFilter === $status];
+}
 ?>
 <div class="hr-scope-bar" role="status">
     <span><strong>HR Calling activity</strong> · <?= (int) $totalMatching ?> matching candidate(s) · <?= $e($periodLabel) ?> (IST)</span>

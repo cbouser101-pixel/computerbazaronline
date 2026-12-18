@@ -26,6 +26,7 @@ use LeadOps\Services\CrmPullService;
 use LeadOps\Services\CrmWebhookService;
 use LeadOps\Services\CsvImportService;
 use LeadOps\Services\LeadIngestionService;
+use LeadOps\Services\OrderAutomationService;
 use LeadOps\Services\OpenAiCallAnalysisService;
 use LeadOps\Services\VozonSyncService;
 
@@ -58,6 +59,7 @@ final class Container
     public VozonClientInterface $vozon;
 
     public LeadIngestionService $ingestionService;
+    public OrderAutomationService $orderAutomationService;
     public CallDispatchService $dispatchService;
     public VozonSyncService $syncService;
     public CrmPullService $crmPullService;
@@ -100,6 +102,7 @@ final class Container
         $this->interviewRepo = new InterviewRepository($pdo);
         $this->campaignRepo = new CampaignRepository($pdo);
         $this->jobRepo = new JobRepository($pdo);
+        $this->orderAutomationService = new OrderAutomationService($pdo, $this->leadRepo, $this->deptRepo, $this->jobRepo, $this->settingsRepo);
 
         $this->rateLimiter = new RateLimiter($pdo);
         $this->auth = new AuthService($pdo, $securityConfig, $this->rateLimiter);

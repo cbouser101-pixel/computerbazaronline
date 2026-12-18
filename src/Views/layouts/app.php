@@ -41,6 +41,12 @@ $renderNav = static function () use ($e, $user, $departments, $activeNav): strin
         }
         $displayNavName = strcasecmp($dName, 'Sales') === 0 ? 'Sales & Failed Payment' : $dName;
         $isActive = $activeNav === ('dept:' . $dept['slug']);
+        if ($dName === 'Parcel') {
+            foreach (['On the Way' => 'Parcel On the Way', 'Hold' => 'Parcel Hold'] as $parcelType => $parcelLabel): ?>
+                <a href="/department?name=Parcel&amp;sub_type=<?= rawurlencode($parcelType) ?>" class="nav-item <?= $activeNav === ('dept:' . $dept['slug'] . ':' . $parcelType) ? 'active' : '' ?>"><span><?= $e($parcelLabel) ?></span></a>
+            <?php endforeach;
+            continue;
+        }
         ?>
         <a href="/department?name=<?= rawurlencode($dName) ?>" class="nav-item <?= $isActive ? 'active' : '' ?>">
             <span><?= $e($displayNavName) ?></span>

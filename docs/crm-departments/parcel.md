@@ -6,6 +6,8 @@ Create an API key scoped to **Parcel**. Send order/delivery data from the order 
 
 Common required fields are recipient `name` and `phone`.
 
+Automatic notifications additionally require `order_id` and `tracking_number`. Use `department_stage: "On the Way"` or `"Hold"`; these appear as separate sidebar pages. Repeated updates to the same stable `external_id` refresh its facts; a status transition schedules one new notification and cancels older queued notifications. See [order automation](../order-automation.md) for scheduling, completion-to-feedback and voice agent configuration.
+
 | `custom_fields` name | Type | Example | Purpose |
 | --- | --- | --- | --- |
 | `order_id` | string | `ORD-93831` | Client order reference |
@@ -16,6 +18,10 @@ Common required fields are recipient `name` and `phone`.
 | `pickup_city` | string | `Mumbai` | Origin |
 | `delivery_city` | string | `Pune` | Destination |
 | `exception_reason` | string | `Customer unavailable` | Optional exception |
+| `current_location` | string | `Jaipur Hub` | Latest CRM tracking location |
+| `tracking_updated_at` | datetime | `2026-12-18T11:30:00+05:30` | Age of tracking facts |
+| `courier_name` | string | `Client courier` | Carrier name |
+| `delivered_at` | datetime | `2026-12-18T14:30:00+05:30` | Delivery completion; Feedback is due 3 hours later |
 
 ## Example
 

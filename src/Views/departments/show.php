@@ -70,10 +70,13 @@ $stageFilterUrl = static function (string $targetStage) use ($currentParams, $de
     }
     return '/department?' . http_build_query($params);
 };
-$dateFilterUrl = static function (string $preset) use ($currentParams, $deptName): string {
+$dateFilterUrl = static function (string $preset, bool $clearStage = false) use ($currentParams, $deptName): string {
     $params = $currentParams;
     $params['name'] = $deptName;
     unset($params['date_from'], $params['date_to'], $params['date_preset'], $params['call_page']);
+    if ($clearStage) {
+        unset($params['stage']);
+    }
     if ($preset !== '') {
         $params['date_preset'] = $preset;
     }
@@ -255,7 +258,7 @@ $stageDotClass = static function (string $st): string {
             <?php if ($datePreset !== '' && $dateFrom === '' && $dateTo === ''): ?>
                 <input type="hidden" name="date_preset" value="<?= $e($datePreset) ?>">
             <?php endif; ?>
-            <?php if ($stageFilter !== ''): ?>
+            <?php if ($stageFilter !== '' && !$isHrCalling): ?>
                 <input type="hidden" name="stage" value="<?= $e($stageFilter) ?>">
             <?php endif; ?>
             <div class="la-search-input-wrap">
@@ -267,6 +270,12 @@ $stageDotClass = static function (string $st): string {
                 <input id="deptDateTo" name="date_to" type="date" value="<?= $e($dateTo) ?>" class="form-control" aria-label="To date">
             </div>
             <?php if ($isHrCalling): ?>
+                <select name="stage" class="form-control" data-auto-submit="1" aria-label="Candidate status filter">
+                    <option value="">All candidates (<?= (int) ($filterCounts['total'] ?? 0) ?>)</option>
+                    <?php foreach ($filterCounts as $filterStage => $filterCount): if ($filterStage === 'total') { continue; } ?>
+                        <option value="<?= $e($filterStage) ?>" <?= $stageFilter === $filterStage ? 'selected' : '' ?>><?= $e($filterStage) ?> (<?= (int) $filterCount ?>)</option>
+                    <?php endforeach; ?>
+                </select>
                 <select name="date_mode" class="form-control" data-auto-submit="1" aria-label="Date filter type">
                     <option value="activity" <?= $dateMode === 'activity' ? 'selected' : '' ?>>Latest activity date</option>
                     <option value="call" <?= $dateMode === 'call' ? 'selected' : '' ?>>Any call date</option>
@@ -394,7 +403,6 @@ $stageDotClass = static function (string $st): string {
         ['Not Interested Call', (int) ($boardScope['Not Interested'] ?? 0), $periodLabel . ' · saved not interested outcomes', 'indigo', $stageFilterUrl('Not Interested'), $stageFilter === 'Not Interested'],
         ['Wrong Number', (int) ($boardScope['Wrong Number'] ?? 0), $periodLabel . ' · saved wrong number outcomes', 'red', $stageFilterUrl('Wrong Number'), $stageFilter === 'Wrong Number'],
         ['Old Data Followup', (int) ($boardInterviews['old_interested_followup'] ?? 0), 'Older interested candidates in selected calls', 'magenta', '/department?' . http_build_query($followupParams), false],
-        ['Today Interview Done', (int) ($boardInterviews['today_completed'] ?? 0), 'Interviews completed today · IST', 'lime', '/department?name=HR+Interview&stage=Today+Interview+Done', false],
     ];
     ?>
 <section class="hr-report-grid" aria-label="HR Calling report">

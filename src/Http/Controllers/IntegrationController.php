@@ -197,7 +197,7 @@ final class IntegrationController
             $defaultSource = 'Client CRM';
         }
         $dataPath = Sanitizer::cleanString($req->post('data_path', ''), 120);
-        $interval = max(1, min(1440, (int) $req->post('sync_interval_minutes', '15')));
+        $interval = max(1, min(1440, (int) $req->post('sync_interval_minutes', '1')));
         $autoCall = $req->post('auto_call_enabled', '0') === '1';
         $isActive = $req->post('is_active', '1') === '1';
 
@@ -208,6 +208,7 @@ final class IntegrationController
             'city' => Sanitizer::cleanString($req->post('map_city', ''), 80),
             'external_id' => Sanitizer::cleanString($req->post('map_external_id', ''), 80),
             'source' => Sanitizer::cleanString($req->post('map_source', ''), 80),
+            'department_stage' => Sanitizer::cleanString($req->post('map_department_stage', ''), 80),
             'custom_fields' => Sanitizer::cleanString($req->post('map_custom_fields', ''), 300),
         ];
         $fieldMapJson = (string) json_encode($fieldMap, JSON_UNESCAPED_SLASHES);

@@ -6,6 +6,7 @@ namespace LeadOps\Services;
 use LeadOps\Core\Clock;
 use LeadOps\Core\Database;
 use LeadOps\Domain\Department\StageCatalog;
+use LeadOps\Domain\Department\OrderWorkflow;
 use LeadOps\Domain\Interview\ScheduleEvidence;
 use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Domain\Lead\SourceCatalog;
@@ -104,6 +105,22 @@ final class LeadIngestionService
                 return ['ok' => false, 'error' => 'custom_fields keys must be valid names and values must be scalar or null.'];
             }
         }
+        $isOrder = in_array($resolvedDeptName, OrderWorkflow::DEPARTMENTS, true);
+        $customFields = CrmPullService::canonicalOrderFields($customFields);
+        // Workflow state is owned by the server, never by an incoming custom field.
+        foreach (['workflow_stage', 'workflow_revision', 'automation_enabled', 'feedback_automation_override', 'feedback_source_lead_id', 'crm_synced_at'] as $internalField) {
+            unset($customFields[$internalField]);
+        }
+        if ($isOrder && $originKey !== '') {
+            $originKey = 'dept:' . $deptId . ':' . $originKey;
+        }
+        if ($isOrder && $apiKeyId !== null && $externalId !== '' && !empty($customFields['order_id'])) {
+            $referencedLead = $this->leads->findByExternalReference($apiKeyId, $externalId, $deptId);
+            $referencedFields = $referencedLead !== null ? (json_decode((string) ($referencedLead['custom_fields_json'] ?? '{}'), true) ?: []) : [];
+            if (!empty($referencedFields['order_id']) && (string) $referencedFields['order_id'] !== (string) $customFields['order_id']) {
+                return ['ok' => false, 'error' => 'external_id already identifies another order. Send a distinct stable external_id for each order.'];
+            }
+        }
         $customFieldsJson = json_encode($customFields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         if ($customFieldsJson === false || strlen($customFieldsJson) > 8192) {
             return ['ok' => false, 'error' => 'custom_fields must be valid JSON no larger than 8 KB.'];
@@ -130,17 +147,28 @@ final class LeadIngestionService
             $customFieldsJson,
             $customFields,
             $apiKeyId,
-            $enqueueAutoCall
+            $enqueueAutoCall,
+            $requestedStage,
+            $isOrder
         ): array {
             $existing = $originKey !== '' ? $this->leads->findByOriginKey($originKey) : null;
+            if ($existing === null && $isOrder && str_starts_with($originKey, 'dept:' . $deptId . ':')) {
+                $legacy = $this->leads->findByOriginKey(substr($originKey, strlen('dept:' . $deptId . ':')));
+                if ($legacy !== null && (int) $legacy['department_id'] === $deptId) {
+                    $existing = $legacy;
+                }
+            }
             if ($existing === null && $apiKeyId !== null && $externalId !== '') {
-                $existing = $this->leads->findByExternalReference($apiKeyId, $externalId);
+                $existing = $this->leads->findByExternalReference($apiKeyId, $externalId, $isOrder ? $deptId : null);
+            }
+            if ($existing === null && $isOrder && !empty($customFields['order_id'])) {
+                $existing = $this->leads->findByOrderReference($deptId, $phoneE164, (string) $customFields['order_id']);
             }
             if ($existing === null) {
                 $phoneMatch = $this->leads->findByPhoneInDepartments($phoneE164, [$deptId]);
                 // A shared phone can belong to different candidates. A new CRM reference
                 // matches by phone only when the existing name identifies the same person.
-                if ($phoneMatch !== null && ($origin !== 'crm'
+                if (!$isOrder && $phoneMatch !== null && ($origin !== 'crm'
                     || strcasecmp(trim((string) $phoneMatch['name']), $name) === 0
                     || in_array((string) $phoneMatch['name'], ['', 'Name unavailable'], true))) {
                     $existing = $phoneMatch;
@@ -149,11 +177,29 @@ final class LeadIngestionService
             if ($existing !== null) {
                 $existingId = (int) $existing['id'];
                 $pdo = $this->db->pdo();
-                if ($apiKeyId !== null && $externalId !== '') {
+                $oldFields = json_decode((string) ($existing['custom_fields_json'] ?? '{}'), true) ?: [];
+                $customFields = array_merge($oldFields, $customFields);
+                if ($isOrder) {
+                    $this->prepareOrderFields($customFields, $requestedStage !== '' ? $initialStage : (string) ($oldFields['workflow_stage'] ?? $existing['department_stage']), $oldFields);
+                    if ($enqueueAutoCall && ($oldFields['automation_enabled'] ?? true) === false) {
+                        $customFields['workflow_revision']++;
+                    }
+                    $customFields['automation_enabled'] = $enqueueAutoCall;
+                    if ($resolvedDeptName === 'Feedback') {
+                        $customFields['feedback_automation_override'] = $enqueueAutoCall;
+                    }
+                }
+                $customFieldsJson = json_encode($customFields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                if ($origin === 'crm' || ($apiKeyId !== null && $externalId !== '') || $isOrder) {
+                    $email = $email !== '' ? $email : (string) $existing['email'];
+                    $city = $city !== '' ? $city : (string) $existing['city'];
                     $upd = $pdo->prepare(
                         'UPDATE `leads` SET `name` = ?, `phone_raw` = ?, `phone_e164` = ?, `email` = ?, `city` = ?, `custom_fields_json` = ?, `updated_at` = ? WHERE `id` = ?'
                     );
                     $upd->execute([$name, $phoneRaw, $phoneE164, $email, $city, $customFieldsJson, Clock::utcNow(), $existingId]);
+                    if ($requestedStage !== '' && (int) $existing['department_id'] === $deptId) {
+                        $this->leads->updateStage($existingId, (int) $existing['department_id'], $resolvedDeptName, $initialStage);
+                    }
                 } else {
                     // Preserve existing attribution and populated CRM values on phone-based deduplication.
                     $upd = $pdo->prepare(
@@ -178,7 +224,9 @@ final class LeadIngestionService
                 }
                 $this->leads->recordOrigin($existingId, $origin, $originKey !== '' ? $originKey : $origin . ':lead:' . $existingId, $connectorId, $externalId !== '' ? $externalId : null);
                 $queued = false;
-                if ($origin === 'crm' && $enqueueAutoCall && !$effectiveDoNotCall && (int) $dept['auto_call_enabled'] === 1
+                if ($isOrder) {
+                    $queued = (new OrderAutomationService($pdo, $this->leads, $this->departments, $this->jobs))->synchronize($existingId, $enqueueAutoCall);
+                } elseif ($origin === 'crm' && $enqueueAutoCall && !$effectiveDoNotCall && (int) $dept['auto_call_enabled'] === 1
                     && $this->jobs->latestStatusForLead($existingId) === null
                     && (string) ($existing['vozon_call_id'] ?? '') === '') {
                     $queued = $this->jobs->enqueue($existingId, $deptId, null, 'auto:lead:' . $existingId, 'auto_new_lead', 1);
@@ -186,6 +234,14 @@ final class LeadIngestionService
                 return ['lead_id' => $existingId, 'deduplicated' => true, 'queued' => $queued, 'do_not_call' => $effectiveDoNotCall];
             }
 
+            if ($isOrder) {
+                $this->prepareOrderFields($customFields, $initialStage, []);
+                $customFields['automation_enabled'] = $enqueueAutoCall;
+                if ($resolvedDeptName === 'Feedback') {
+                    $customFields['feedback_automation_override'] = $enqueueAutoCall;
+                }
+                $customFieldsJson = json_encode($customFields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            }
             $leadId = $this->leads->create([
                 'department_id' => $deptId,
                 'source' => $source,
@@ -210,7 +266,9 @@ final class LeadIngestionService
             }
 
             $queued = false;
-            if ($enqueueAutoCall && !$doNotCall && (int) $dept['auto_call_enabled'] === 1) {
+            if ($isOrder) {
+                $queued = (new OrderAutomationService($this->db->pdo(), $this->leads, $this->departments, $this->jobs))->synchronize($leadId, $enqueueAutoCall);
+            } elseif ($enqueueAutoCall && !$doNotCall && (int) $dept['auto_call_enabled'] === 1) {
                 $queued = $this->jobs->enqueue(
                     $leadId,
                     $deptId,
@@ -233,6 +291,8 @@ final class LeadIngestionService
             $ip
         );
 
+        $persistedLead = $this->leads->findById((int) $result['lead_id']);
+        $autoPlan = OrderWorkflow::callPlan($resolvedDeptName, json_decode((string) ($persistedLead['custom_fields_json'] ?? '{}'), true) ?: [], (string) ($persistedLead['department_stage'] ?? ''));
         return [
             'ok' => true,
             'lead_id' => $result['lead_id'],
@@ -242,6 +302,8 @@ final class LeadIngestionService
             'source' => $source,
             'external_id' => $externalId,
             'do_not_call' => $result['do_not_call'],
+            'auto_call_reason' => $autoPlan['reason'],
+            'auto_call_due_at' => $autoPlan['run_after'],
         ];
     }
 
@@ -256,6 +318,28 @@ final class LeadIngestionService
         );
         if ($slot !== null) {
             $repo->scheduleFromEvidence($leadId, $slot['date'], $slot['time'], 'Interview slot supplied by HR Interview CRM API.');
+        }
+    }
+
+    private function prepareOrderFields(array &$fields, string $stage, array $old): void
+    {
+        $changed = (string) ($old['workflow_stage'] ?? '') !== $stage || (string) ($old['order_status'] ?? '') !== (string) ($fields['order_status'] ?? '');
+        $fields['workflow_stage'] = $stage;
+        $fields['workflow_revision'] = max(1, (int) ($old['workflow_revision'] ?? 0) + ($changed ? 1 : 0));
+        $fields['crm_synced_at'] = Clock::utcNow();
+        if (in_array($stage, ['On the Way', 'Hold', 'Sales Customer', 'Failed Payment'], true)) {
+            $fields['lead_type'] = $stage;
+        }
+        if (in_array($stage, ['On the Way', 'Hold', 'Delivered', 'RTO', 'Order Cancelled'], true)) {
+            $fields['delivery_status'] = $stage;
+            $fields['parcel_status'] = $stage;
+            if ($stage !== 'Delivered') {
+                $fields['order_status'] = $stage;
+            }
+        }
+        if (OrderWorkflow::completed($fields, $stage) && !array_key_exists('order_completed_at', $fields) && !array_key_exists('delivered_at', $fields) && !array_key_exists('completed_at', $fields)) {
+            // When CRM confirms completion without its timestamp, start the delay at first receipt.
+            $fields['order_completed_at'] = (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format('Y-m-d\TH:i:s\Z');
         }
     }
 

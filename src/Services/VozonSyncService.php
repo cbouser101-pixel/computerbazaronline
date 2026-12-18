@@ -696,6 +696,9 @@ final class VozonSyncService
             // Defer HR Interview routing until OpenAI analyzes the full conversation.
             $mappedOutcome = 'Call Received';
         }
+        if ($deptName !== '' && !in_array($deptName, ['HR Calling', 'HR Interview'], true) && $mappedOutcome === 'Interview Interested') {
+            $mappedOutcome = 'Call Received';
+        }
 
         $sentimentRaw = $call['sentiment'] ?? ($existingAnalysis['sentiment'] ?? 'neutral');
         if (is_array($sentimentRaw)) {
@@ -800,8 +803,12 @@ final class VozonSyncService
 
                 if ($shouldUpdateLeadCall) {
                     // IMPORTANT: Preserve original lead source attribution! Never overwrite source with 'Other Data'.
-                    $shouldSyncStage = in_array($existingDeptName, ['HR Calling', 'Parcel'], true);
+                    $shouldSyncStage = $existingDeptName === 'HR Calling';
                     $newStage = $shouldSyncStage ? $mappedOutcome : (string) $existingLead['department_stage'];
+                    if ($existingDeptName === 'Feedback' && $deptId === $existingDeptId) {
+                        $newStage = \LeadOps\Domain\Department\OrderWorkflow::feedbackStage($structured) ?? $newStage;
+                    }
+                    $callSummary = isset($structured['summary']) && is_string($structured['summary']) ? $structured['summary'] : $notes;
 
                     $stmt = $this->db->pdo()->prepare(
                         'UPDATE `leads`
@@ -818,7 +825,7 @@ final class VozonSyncService
                         $mappedOutcome,
                         $newStage,
                         $notes,
-                        $notes,
+                        $callSummary,
                         $now,
                         $leadId,
                     ]);

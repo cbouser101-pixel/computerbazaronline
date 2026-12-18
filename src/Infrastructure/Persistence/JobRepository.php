@@ -34,17 +34,25 @@ final class JobRepository
             "INSERT INTO `outbound_call_jobs` (`lead_id`, `department_id`, `campaign_id`, `idempotency_key`, `trigger_type`, `status`, `attempts`, `max_attempts`, `run_after`, `created_at`, `updated_at`)
              VALUES (?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?)"
         );
-        $stmt->execute([
-            $leadId,
-            $departmentId,
-            $campaignId,
-            $idempotencyKey,
-            $triggerType,
-            max(1, $maxAttempts),
-            $runAfterUtc ?? $now,
-            $now,
-            $now,
-        ]);
+        try {
+            $stmt->execute([
+                $leadId,
+                $departmentId,
+                $campaignId,
+                $idempotencyKey,
+                $triggerType,
+                max(1, $maxAttempts),
+                $runAfterUtc ?? $now,
+                $now,
+                $now,
+            ]);
+        } catch (\PDOException $e) {
+            $chk->execute([$idempotencyKey]);
+            if ($chk->fetchColumn()) {
+                return false;
+            }
+            throw $e;
+        }
         return true;
     }
 
@@ -55,7 +63,7 @@ final class JobRepository
     {
         $now = Clock::utcNow();
         $campaignFilter = $campaignId !== null ? ' AND j.campaign_id = ?' : '';
-        $sql = "SELECT j.*, l.name AS lead_name, l.phone_e164, l.source, l.do_not_call, l.external_id, l.custom_fields_json,
+        $sql = "SELECT j.*, l.name AS lead_name, l.phone_e164, l.source, l.do_not_call, l.external_id, l.custom_fields_json, l.department_stage,
                        d.name AS department_name, d.vozon_agent_id AS dept_agent_id, d.calling_start, d.calling_end, d.auto_call_enabled, d.enabled AS dept_enabled,
                        c.status AS campaign_status, c.name AS camp_name, c.vozon_agent_id AS camp_agent_id, c.daily_limit AS camp_daily_limit, c.concurrency AS camp_concurrency,
                        c.window_start AS camp_window_start, c.window_end AS camp_window_end, c.retry_attempts, c.retry_delay_hours
@@ -148,5 +156,43 @@ final class JobRepository
         $stmt->execute([$leadId]);
         $row = $stmt->fetch();
         return $row ?: null;
+    }
+
+    public function cancelSupersededAutomatic(int $leadId, string $currentKey, bool $eligible): void
+    {
+        $sql = "UPDATE outbound_call_jobs SET status='cancelled', last_error='Superseded by current CRM order status', updated_at=? WHERE lead_id=? AND campaign_id IS NULL AND status='queued'";
+        $params = [Clock::utcNow(), $leadId];
+        if ($eligible) {
+            $sql .= ' AND idempotency_key <> ?';
+            $params[] = $currentKey;
+        }
+        $this->pdo->prepare($sql)->execute($params);
+    }
+
+    public function markWaiting(int $jobId, string $reason, ?string $runAfter = null): void
+    {
+        $sql = "UPDATE outbound_call_jobs SET last_error=?, updated_at=?";
+        $params = [$reason, Clock::utcNow()];
+        if ($runAfter !== null) {
+            $sql .= ', run_after=?';
+            $params[] = $runAfter;
+        }
+        $params[] = $jobId;
+        $this->pdo->prepare($sql . " WHERE id=? AND status='queued'")->execute($params);
+    }
+
+    public function rescheduleAutomatic(string $key, string $due): void
+    {
+        $this->pdo->prepare("UPDATE outbound_call_jobs SET run_after=?, updated_at=? WHERE idempotency_key=? AND status='queued' AND attempts=0 AND run_after<>?")->execute([$due, Clock::utcNow(), $key, $due]);
+    }
+
+    public function adoptLegacyAutomatic(int $leadId, string $key): void
+    {
+        $check = $this->pdo->prepare('SELECT id FROM outbound_call_jobs WHERE idempotency_key=?');
+        $check->execute([$key]);
+        if ($check->fetchColumn() !== false) {
+            return;
+        }
+        $this->pdo->prepare("UPDATE outbound_call_jobs SET idempotency_key=?,updated_at=? WHERE lead_id=? AND idempotency_key=? AND campaign_id IS NULL")->execute([$key, Clock::utcNow(), $leadId, 'auto:lead:' . $leadId]);
     }
 }

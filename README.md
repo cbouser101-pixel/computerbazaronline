@@ -31,6 +31,8 @@ For handoff-ready payloads, field lists, examples, and stage names for every bui
 Create a campaign from existing contacts or choose **Upload a CSV file** in the campaign wizard. CSV files require `Name` and `Phone`; `Email`, `City`, `Source`, and `Do Not Call` are optional. Every CSV row is assigned to the department selected for that campaign. After import, the launch dialog lists usable agents from the connected Vozon account; choosing an agent routes every call through that agent and its Vozon-configured caller number. The campaign card shows its department and chosen agent, and call records show the caller and recipient numbers.
 Calls are queued, then sent by the background worker inside the campaign's IST calling hours. Configure the Plesk scheduled task below for campaigns to start dialing.
 
+Parcel On the Way / Hold notifications, Sales / Failed Payment and completed-order Feedback follow the [CRM order automation contract](docs/order-automation.md). Feedback is due exactly three hours after confirmed completion. Run migration 012 before deploying this workflow, and use `php bin/check-automation.php` to check database connectivity, worker heartbeat and waiting reasons.
+
 ## Plesk Production Deployment
 1. Upload the project directory outside/above `httpdocs` (or point Plesk **Document Root** to `httpdocs/public`).
 2. Create `.env` in the application root, beside `bin/`, `config/`, and `public/`—not inside `public/`. The file is excluded from Git, so upload it separately or create it on the server without overwriting an existing file:

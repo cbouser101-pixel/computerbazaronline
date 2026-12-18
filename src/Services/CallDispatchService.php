@@ -7,6 +7,7 @@ use LeadOps\Core\Clock;
 use LeadOps\Core\Database;
 use LeadOps\Core\Logger;
 use LeadOps\Domain\Call\VozonAgentStatus;
+use LeadOps\Domain\Department\OrderWorkflow;
 use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Infrastructure\Persistence\AuditRepository;
 use LeadOps\Infrastructure\Persistence\CallRepository;
@@ -95,6 +96,23 @@ final class CallDispatchService
             $jobId = (int) $job['id'];
             $leadId = (int) $job['lead_id'];
             $campaignId = $job['campaign_id'] !== null ? (int) $job['campaign_id'] : null;
+            $orderFields = json_decode((string) ($job['custom_fields_json'] ?? '{}'), true) ?: [];
+            $orderPlan = OrderWorkflow::callPlan((string) $job['department_name'], $orderFields, (string) ($job['department_stage'] ?? ''));
+            if (!$orderPlan['eligible']) {
+                $this->jobs->markWaiting($jobId, (string) $orderPlan['reason'], Clock::utcAfterSeconds(60));
+                $result['waiting']++;
+                continue;
+            }
+            if ((string) $job['department_name'] === 'Feedback' && $orderPlan['run_after'] > Clock::utcNow()) {
+                $this->jobs->markWaiting($jobId, (string) $orderPlan['reason'], $orderPlan['run_after']);
+                $result['waiting']++;
+                continue;
+            }
+            if (in_array((string) $job['department_name'], OrderWorkflow::DEPARTMENTS, true) && $this->calls->hasActiveForLead($leadId)) {
+                $this->jobs->markWaiting($jobId, 'Waiting for the active call on this order to finish', Clock::utcAfterSeconds(60));
+                $result['waiting']++;
+                continue;
+            }
 
             if ((int) $job['do_not_call'] === 1) {
                 $this->jobs->markFailedOrRetry($jobId, 'cancelled', 'Lead marked Do Not Call.');
@@ -104,6 +122,7 @@ final class CallDispatchService
             }
 
             if ($campaignId === null && (int) $job['auto_call_enabled'] !== 1) {
+                $this->jobs->markWaiting($jobId, 'Automatic calling is disabled for this department');
                 $result['waiting']++;
                 continue;
             }
@@ -135,6 +154,7 @@ final class CallDispatchService
                 : (string) $job['calling_end'];
 
             if (!$this->isWithinWindow($nowIstHm, $winStart, $winEnd)) {
+                $this->jobs->markWaiting($jobId, 'Waiting for calling window ' . $winStart . ' - ' . $winEnd . ' IST');
                 $result['waiting']++;
                 continue;
             }
@@ -145,6 +165,7 @@ final class CallDispatchService
             if ($agentId === '' || !isset($liveAgents[$agentId])) {
                 $result['waiting']++;
                 $result['last_error'] = 'The campaign agent is not Live in Vozon.';
+                $this->jobs->markWaiting($jobId, 'Assigned department/campaign agent is unavailable or not configured');
                 continue;
             }
 
@@ -172,7 +193,7 @@ final class CallDispatchService
             if (!empty($job['external_id'])) {
                 $metadata['externalId'] = (string) $job['external_id'];
             }
-            $customFields = json_decode((string) ($job['custom_fields_json'] ?? ''), true);
+            $customFields = OrderWorkflow::voiceVariables((string) $job['department_name'], $orderFields);
             if (is_array($customFields) && $customFields !== []) {
                 $metadata['customFields'] = $customFields;
                 $metadata['variables'] = $customFields;
@@ -292,6 +313,11 @@ final class CallDispatchService
         if ((int) $lead['do_not_call'] === 1) {
             return ['success' => false, 'http_code' => 422, 'error' => 'This contact is marked Do Not Call.'];
         }
+        $orderFields = json_decode((string) ($lead['custom_fields_json'] ?? '{}'), true) ?: [];
+        $orderPlan = OrderWorkflow::callPlan((string) ($callingDepartment['name'] ?? $lead['department_name']), $orderFields, (string) $lead['department_stage']);
+        if (!$orderPlan['eligible'] || ((string) ($callingDepartment['name'] ?? $lead['department_name']) === 'Feedback' && $orderPlan['run_after'] > Clock::utcNow())) {
+            return ['success' => false, 'http_code' => 422, 'error' => $orderPlan['reason'] . (!empty($orderPlan['run_after']) ? ' (due ' . Clock::formatUtcToIst($orderPlan['run_after'], 'd M Y, h:i A') . ' IST)' : '')];
+        }
         $phone = PhoneNormalizer::toE164((string) $lead['phone_e164']);
         if ($phone === null) {
             return ['success' => false, 'http_code' => 422, 'error' => 'Contact does not have a valid E.164 phone number.'];
@@ -372,7 +398,7 @@ final class CallDispatchService
             'source' => (string) $lead['source'],
             'trigger' => 'manual_dashboard',
         ];
-        $customFields = json_decode((string) ($lead['custom_fields_json'] ?? ''), true);
+        $customFields = OrderWorkflow::voiceVariables($deptName, $orderFields);
         if (is_array($customFields) && $customFields !== []) {
             $manualMetadata['customFields'] = $customFields;
             $manualMetadata['variables'] = $customFields;

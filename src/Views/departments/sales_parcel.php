@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 use LeadOps\Core\Clock;
 use LeadOps\Domain\Department\StageCatalog;
+use LeadOps\Domain\Department\OrderWorkflow;
 use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Infrastructure\Persistence\CallRepository;
 use LeadOps\Security\CsrfGuard;
@@ -14,6 +15,7 @@ $csrf = CsrfGuard::token();
 $deptName = (string) $dept['name'];
 $deptId = (int) $dept['id'];
 $isSales = strcasecmp($deptName, 'Sales') === 0;
+$isFeedback = $deptName === 'Feedback';
 $displayTitle = $isSales ? 'Sales & Failed Payment' : $deptName;
 
 $canManageCampaigns = RbacPolicy::can($user, 'campaigns.manage');
@@ -21,6 +23,7 @@ $canLaunch = RbacPolicy::can($user, 'campaigns.launch');
 $canEditLeads = RbacPolicy::can($user, 'leads.edit');
 
 $subType = (string) ($subType ?? '');
+$displayTitle = $deptName === 'Parcel' && $subType !== '' ? 'Parcel ' . $subType : $displayTitle;
 $stageFilter = (string) ($stageFilter ?? '');
 $sourceFilter = (string) ($sourceFilter ?? '');
 $originFilter = (string) ($originFilter ?? '');
@@ -150,7 +153,13 @@ if ($isSales && $subType === 'Failed Payment') {
     $gridCls = 'hr-report-grid hr-report-grid-6';
 }
 
-$typeTabs = $isSales
+if ($isFeedback) {
+    $cards = [['Total Feedback', (int) ($filterCounts['total'] ?? 0), 'Orders in selected filters', 'blue', $buildUrl([], ['stage']), $stageFilter === '']];
+    foreach (['Pending Feedback', 'Scheduled Call', 'Call Due', 'Dispatch Failed', 'Call Failed', 'Not Received', 'Satisfied', 'Not Satisfied', 'Complaint Registered', 'Resolved'] as $feedbackStage) {
+        $cards[] = [$feedbackStage, (int) ($filterCounts[$feedbackStage] ?? 0), 'Order feedback in selected filters', 'cyan', $buildUrl(['stage' => $feedbackStage]), $stageFilter === $feedbackStage];
+    }
+}
+$typeTabs = $isFeedback ? [] : ($isSales
     ? [
         '' => ['label' => 'All Sales', 'cnt' => (int) ($board['total_data'] ?? 0)],
         'Sales Customer' => ['label' => 'Sales Customer', 'cnt' => (int) ($board['sales_customer_count'] ?? 0)],
@@ -160,13 +169,18 @@ $typeTabs = $isSales
         '' => ['label' => 'All Parcel', 'cnt' => (int) ($board['total_data'] ?? 0)],
         'On the Way' => ['label' => 'On the Way', 'cnt' => (int) ($board['on_the_way_count'] ?? 0)],
         'Hold' => ['label' => 'Hold', 'cnt' => (int) ($board['hold_count'] ?? 0)],
-    ];
+    ]);
+foreach ($typeTabs as $typeKey => &$typeMeta) {
+    $typeMeta['cnt'] = (int) ($typeCounts[$typeKey] ?? 0);
+}
+unset($typeMeta);
 
 $stageOptions = StageCatalog::stagesFor($deptName);
 ?>
 <div class="la-workspace" data-live-calls-root="1" data-department="<?= $e($deptName) ?>" data-version="<?= $e((string) ($liveSig['version'] ?? '')) ?>" data-can-sync="<?= $canLaunch ? '1' : '0' ?>">
 
 <section class="la-toolbar-card">
+    <h1><?= $e($displayTitle) ?></h1>
     <div class="la-toolbar-row">
         <div class="la-pill-group" role="navigation" aria-label="<?= $e($displayTitle) ?> type filter">
             <?php foreach ($typeTabs as $tVal => $tMeta): ?>
@@ -180,6 +194,7 @@ $stageOptions = StageCatalog::stagesFor($deptName);
         </div>
 
         <div class="la-toolbar-right">
+            <?php if (RbacPolicy::can($user, 'leads.create')): ?><button type="button" class="btn btn-secondary btn-sm" data-open-dialog="orderInputDialog">+ Add <?= $isFeedback ? 'Feedback' : 'Order' ?></button><?php endif; ?>
             <span class="stage-pill pill-dot-info" title="Connected Vozon agent &amp; outbound number">
                 <i class="dot"></i>
                 <span>Agent: <strong><?= $e($boundAgentLabel) ?></strong><?= $effectiveDisplayPhone !== '' ? (' · ' . $e($effectiveDisplayPhone)) : '' ?></span>
@@ -209,7 +224,12 @@ $stageOptions = StageCatalog::stagesFor($deptName);
         <form method="GET" action="/department" class="la-search-row" id="deptFilterForm">
             <input type="hidden" name="name" value="<?= $e($deptName) ?>">
             <?php if ($subType !== ''): ?><input type="hidden" name="sub_type" value="<?= $e($subType) ?>"><?php endif; ?>
-            <?php if ($stageFilter !== ''): ?><input type="hidden" name="stage" value="<?= $e($stageFilter) ?>"><?php endif; ?>
+            <select name="stage" class="form-control" data-auto-submit="1" aria-label="Call and followup status">
+                <option value="">All statuses (<?= (int) ($filterCounts['total'] ?? 0) ?>)</option>
+                <?php foreach ($filterCounts as $filterStage => $filterCount): if ($filterStage === 'total') { continue; } ?>
+                    <option value="<?= $e($filterStage) ?>" <?= $stageFilter === $filterStage ? 'selected' : '' ?>><?= $e($filterStage) ?> (<?= (int) $filterCount ?>)</option>
+                <?php endforeach; ?>
+            </select>
             <?php if ($datePreset !== '' && $dateFrom === '' && $dateTo === ''): ?><input type="hidden" name="date_preset" value="<?= $e($datePreset) ?>"><?php endif; ?>
             <div class="la-search-input-wrap">
                 <input id="deptSearchQ" name="q" type="search" value="<?= $e($search) ?>" class="form-control" placeholder="Search phone, name, order ID, city...">
@@ -245,6 +265,7 @@ $stageOptions = StageCatalog::stagesFor($deptName);
 </section>
 
 <?php require __DIR__ . '/_campaign_banner.php'; ?>
+<?php if (empty($workerHealthy)): ?><div class="hr-sync-warning" role="status">Automatic calling worker has not checked in within 3 minutes. Calls stay queued until it resumes.</div><?php endif; ?>
 
 <div class="hr-scope-bar" role="status">
     <span><strong><?= $e($displayTitle) ?><?= $subType !== '' ? (' · ' . $e($subType)) : '' ?></strong> · <?= (int) $totalMatching ?> matching record(s) · <?= $e($periodLabel) ?> (IST)</span>
@@ -301,6 +322,8 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                         $isCrm = in_array('crm', $origins, true) || !empty($lead['api_key_id']) || !empty($lead['external_id']);
                         $cf = json_decode((string) ($lead['custom_fields_json'] ?? ''), true);
                         $cf = is_array($cf) ? $cf : [];
+                        $orderPlan = OrderWorkflow::callPlan($deptName, $cf, $stage);
+                        $callReady = $orderPlan['eligible'] && ($deptName !== 'Feedback' || $orderPlan['run_after'] <= Clock::utcNow());
                         $leadTypeLabel = (string) ($cf['lead_type'] ?? ($stage === 'Failed Payment' || $stage === 'Hold' ? $stage : ''));
                         $phoneKey = CallRepository::phoneLookupKey($phone);
                         $callCount = $phoneKey !== '' ? (int) ($phoneCallCounts[$phoneKey] ?? 0) : 0;
@@ -348,6 +371,7 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                                     data-phone="<?= $e($phone) ?>"
                                     data-name="<?= $e((string) $lead['name']) ?>"
                                     data-dnc="<?= $dnc ? '1' : '0' ?>"
+                                    <?= $dnc || !$callReady ? 'disabled' : '' ?>
                                     aria-label="Select <?= $e((string) $lead['name']) ?>"
                                 >
                             </td>
@@ -365,7 +389,7 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                                 </div>
                                 <?php if ($cf !== []): ?>
                                     <div class="text-muted mt-4">
-                                        <?php foreach (array_slice($cf, 0, 5, true) as $ck => $cv):
+                                        <?php foreach (array_intersect_key($cf, array_flip(['order_id', 'tracking_number', 'courier_name', 'current_location', 'tracking_updated_at', 'expected_delivery_date', 'hold_reason', 'order_status', 'delivered_at', 'order_completed_at', 'product_name', 'order_amount', 'amount_due', 'payment_status'])) as $ck => $cv):
                                             if ($ck === 'lead_type' || $cv === '' || $cv === null) continue; ?>
                                             <span class="badge badge-neutral"><?= $e(ucwords(str_replace('_', ' ', (string) $ck))) ?>: <?= $e((string) $cv) ?></span>
                                         <?php endforeach; ?>
@@ -402,6 +426,11 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                                 </div>
                             </td>
                             <td data-label="Summary &amp; Audio">
+                                <div class="text-muted"><?= $e((string) $orderPlan['reason']) ?></div>
+                                <?php if ($isFeedback && ($lead['auto_call_status'] ?? '') === 'accepted' && $stage === 'Pending Feedback'): ?><div class="text-muted">Call sent; awaiting recorded feedback result</div><?php endif; ?>
+                                <?php if ($isFeedback && !empty($orderPlan['run_after'])): ?><div class="text-muted">Due: <?= $e(Clock::formatUtcToIst($orderPlan['run_after'], 'd M Y, h:i A')) ?> IST</div><?php endif; ?>
+                                <?php if ((int) ($dept['auto_call_enabled'] ?? 0) !== 1): ?><div class="badge badge-warning">Automatic calling disabled</div><?php elseif ($boundAgentId === ''): ?><div class="badge badge-warning">Waiting for department agent setup</div><?php endif; ?>
+                                <?php if (!empty($lead['latest_job_error'])): ?><div class="text-muted"><?= $e((string) $lead['latest_job_error']) ?></div><?php endif; ?>
                                 <div class="la-summary-clamp"><?= $e((string) ($lead['interest_summary'] ?: ($lead['ai_notes'] ?: 'Pending call'))) ?></div>
                                 <?php if ($audioUrl !== ''): ?>
                                     <audio controls preload="none" src="/audio?lead_id=<?= $lid ?>" class="mt-12" data-audio-player></audio>
@@ -412,7 +441,7 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                             </td>
                             <td data-label="Actions">
                                 <div class="inline-form">
-                                    <?php if ($canLaunch && !$dnc): ?>
+                                    <?php if ($canLaunch && !$dnc && $callReady): ?>
                                         <button type="button" class="btn btn-primary btn-sm" data-trigger-call data-lead-id="<?= $lid ?>" data-call-department="<?= $e($deptName) ?>" data-lead-name="<?= $e((string) $lead['name']) ?>" data-lead-phone="<?= $e($phone) ?>">Call</button>
                                     <?php endif; ?>
                                     <button type="button" class="btn btn-secondary btn-sm" data-view-transcript data-lead-json="<?= $e($detailsPayload) ?>">Details</button>
@@ -420,7 +449,7 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                                         <a href="https://wa.me/<?= $e($waDigits) ?>" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">WA</a>
                                     <?php endif; ?>
                                     <?php if ($canEditLeads && !$dnc): ?>
-                                        <form method="POST" action="/leads/dnc" class="inline-form">
+                                        <form method="POST" action="/contacts/dnc" class="inline-form">
                                             <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
                                             <input type="hidden" name="lead_id" value="<?= $lid ?>">
                                             <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
@@ -453,6 +482,10 @@ $stageOptions = StageCatalog::stagesFor($deptName);
         <input type="hidden" name="filter_source" value="<?= $e($sourceFilter) ?>">
         <input type="hidden" name="filter_date_preset" value="<?= $e($datePreset) ?>">
         <input type="hidden" name="filter_q" value="<?= $e($search) ?>">
+        <input type="hidden" name="filter_sub_type" value="<?= $e($subType) ?>">
+        <input type="hidden" name="filter_origin" value="<?= $e($originFilter) ?>">
+        <input type="hidden" name="filter_date_from" value="<?= $e($dateFrom) ?>">
+        <input type="hidden" name="filter_date_to" value="<?= $e($dateTo) ?>">
         <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
         <div class="dialog-body">
             <div class="software-card">
@@ -495,6 +528,7 @@ $stageOptions = StageCatalog::stagesFor($deptName);
 </dialog>
 
 <?php require __DIR__ . '/_campaign_drawer.php'; ?>
+<?php require __DIR__ . '/_order_input.php'; ?>
 <?php require __DIR__ . '/_transcript_modal.php'; ?>
 
 <dialog id="aiCallDialog" class="app-dialog" aria-labelledby="aiCallName">

@@ -126,6 +126,13 @@ final class LeadController
             return Response::redirect('/contacts');
         }
 
+        $orderFields = [];
+        foreach (['order_id', 'tracking_number', 'courier_name', 'current_location', 'tracking_updated_at', 'hold_reason', 'expected_delivery_date', 'order_status', 'order_completed_at', 'order_amount', 'payment_status'] as $field) {
+            $value = trim($req->postString($field));
+            if ($value !== '') {
+                $orderFields[$field] = Sanitizer::cleanString($value, 250);
+            }
+        }
         $res = $this->c->ingestionService->ingest([
             'name' => $req->postString('name'),
             'phone' => $req->postString('phone'),
@@ -135,6 +142,9 @@ final class LeadController
             'department' => $deptName,
             'followup_consent' => $req->postString('followup_consent') === '1',
             'ai_notes' => 'Manual Entry',
+            'department_stage' => $req->postString('department_stage'),
+            'external_id' => $req->postString('external_id', (string) ($orderFields['order_id'] ?? '')),
+            'custom_fields' => $orderFields,
         ], $req->postString('auto_call', '1') === '1', (int) ($user['id'] ?? 0), (string) ($user['username'] ?? ''), $req->ip(), null, 'manual');
 
         if (!$res['ok']) {

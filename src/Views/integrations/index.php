@@ -30,11 +30,11 @@ $endpointUrl = rtrim((string) $baseUrl, '/') . '/api/v1/crm/' . $activeSlug;
 $sampleCustomBySlug = [
     'hr-calling' => ['job_title' => 'Customer Support Executive', 'experience_years' => 2, 'preferred_shift' => 'Day'],
     'hr-interview' => ['job_title' => 'Sales Associate', 'interview_round' => 'Round 1', 'interviewer' => 'HR Team'],
-    'parcel' => ['order_id' => 'ORD-93831', 'tracking_number' => 'TRK-7812', 'delivery_status' => 'Delivery attempt failed'],
+    'parcel' => ['order_id' => 'ORD-93831', 'tracking_number' => 'TRK-7812', 'parcel_status' => 'On the Way', 'current_location' => 'Jaipur Hub', 'tracking_updated_at' => Clock::istNow()->format(DATE_ATOM)],
     'accounts' => ['invoice_number' => 'INV-2026-441', 'amount_due' => 14500, 'due_date' => '2026-12-15'],
-    'sales' => ['product_interest' => 'Enterprise Plan', 'deal_value' => 45000, 'lead_priority' => 'High'],
+    'sales' => ['order_id' => 'ORD-93831', 'lead_type' => 'Failed Payment', 'payment_status' => 'failed', 'order_amount' => 45000],
     'field-payment' => ['invoice_number' => 'FP-8812', 'amount_due' => 8200, 'visit_zone' => 'North Zone'],
-    'feedback' => ['order_id' => 'ORD-7712', 'service_type' => 'Delivery', 'agent_name' => 'Support Desk'],
+    'feedback' => ['order_id' => 'ORD-7712', 'order_status' => 'completed', 'order_completed_at' => Clock::istNow()->format(DATE_ATOM), 'feedback_topic' => 'Delivery experience'],
     'complaints' => ['ticket_id' => 'CMP-5501', 'issue_category' => 'Damaged Item', 'severity' => 'High'],
 ];
 $sampleCustom = $sampleCustomBySlug[$activeSlug] ?? ['crm_tag' => 'priority'];
@@ -385,8 +385,9 @@ foreach ($keysByDept as $list) {
                 <div class="field">
                     <label for="connInterval">Auto-Sync Interval (minutes)</label>
                     <select id="connInterval" name="sync_interval_minutes" class="form-control">
+                        <option value="1" selected>Every minute</option>
                         <option value="5">Every 5 minutes</option>
-                        <option value="15" selected>Every 15 minutes</option>
+                        <option value="15">Every 15 minutes</option>
                         <option value="30">Every 30 minutes</option>
                         <option value="60">Every 60 minutes</option>
                     </select>
@@ -450,6 +451,10 @@ foreach ($keysByDept as $list) {
                             <label for="mapSource">Source Field Key</label>
                             <input id="mapSource" name="map_source" type="text" class="form-control mono" placeholder="e.g. utm_source">
                         </div>
+                    </div>
+                    <div class="field">
+                        <label for="mapStage">Order / shipment status field path</label>
+                        <input id="mapStage" name="map_department_stage" type="text" class="form-control mono" placeholder="e.g. shipment.status">
                     </div>
                     <div class="field">
                         <label for="mapCustomFields">Extra Custom Field Keys (comma-separated, passed to Vozon agent)</label>

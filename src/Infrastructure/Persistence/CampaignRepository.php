@@ -178,7 +178,7 @@ final class CampaignRepository
                     SUM(CASE WHEN `status` IN ('accepted', 'completed', 'failed') THEN 1 ELSE 0 END) AS contacted,
                     SUM(CASE WHEN `status` IN ('accepted', 'completed') THEN 1 ELSE 0 END) AS successful,
                     SUM(CASE WHEN `status` = 'failed' THEN 1 ELSE 0 END) AS failed,
-                    SUM(CASE WHEN `status` IN ('pending', 'queued', 'sending', 'retry_wait') THEN 1 ELSE 0 END) AS pending
+                    SUM(CASE WHEN `status` IN ('pending', 'queued', 'sending', 'accepted', 'retry_wait') THEN 1 ELSE 0 END) AS pending
              FROM `campaign_contacts` WHERE `campaign_id` = ?"
         );
         $stmt->execute([$campaignId]);

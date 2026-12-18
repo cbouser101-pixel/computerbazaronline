@@ -49,15 +49,15 @@ final class LeadRepository
     /**
      * @return array<string, mixed>|null
      */
-    public function findByExternalReference(int $apiKeyId, string $externalId): ?array
+    public function findByExternalReference(int $apiKeyId, string $externalId, ?int $departmentId = null): ?array
     {
         if ($apiKeyId <= 0 || $externalId === '') {
             return null;
         }
         $stmt = $this->pdo->prepare(
-            'SELECT * FROM `leads` WHERE `api_key_id` = ? AND `external_id` = ? AND `deleted_at` IS NULL LIMIT 1'
+            'SELECT * FROM `leads` WHERE `api_key_id` = ? AND `external_id` = ? AND `deleted_at` IS NULL' . ($departmentId !== null ? ' AND department_id = ?' : '') . ' LIMIT 1'
         );
-        $stmt->execute([$apiKeyId, $externalId]);
+        $stmt->execute($departmentId !== null ? [$apiKeyId, $externalId, $departmentId] : [$apiKeyId, $externalId]);
         $row = $stmt->fetch();
         return $row ?: null;
     }
@@ -67,6 +67,19 @@ final class LeadRepository
         $stmt = $this->pdo->prepare('SELECT l.* FROM `lead_origins` o INNER JOIN `leads` l ON l.id = o.lead_id WHERE o.origin_key = ? AND l.deleted_at IS NULL LIMIT 1');
         $stmt->execute([$originKey]);
         return $stmt->fetch() ?: null;
+    }
+
+    public function findByOrderReference(int $departmentId, string $phone, string $orderId): ?array
+    {
+        $stmt = $this->pdo->prepare('SELECT * FROM leads WHERE department_id=? AND phone_e164=? AND deleted_at IS NULL ORDER BY id DESC');
+        $stmt->execute([$departmentId, $phone]);
+        foreach ($stmt->fetchAll() as $row) {
+            $fields = json_decode((string) ($row['custom_fields_json'] ?? '{}'), true) ?: [];
+            if ((string) ($fields['order_id'] ?? '') === $orderId) {
+                return $row;
+            }
+        }
+        return null;
     }
 
     public function recordOrigin(int $leadId, string $origin, string $originKey, ?int $connectorId = null, ?string $externalId = null): void
@@ -421,13 +434,35 @@ final class LeadRepository
             $params[] = $origin;
         }
         $stage = trim((string) ($filters['stage'] ?? ''));
-        if ($hrCallingDeptId > 0 && $stage !== '') {
+        if (in_array($stage, ['Scheduled Call', 'Call Due', 'Dispatch Failed'], true)) {
+            $jobCondition = $stage === 'Dispatch Failed' ? "jf.status = 'failed'" : ("jf.status = 'queued' AND jf.run_after " . ($stage === 'Scheduled Call' ? '>' : '<=') . ' ?');
+            $clauses[] = "EXISTS (SELECT 1 FROM outbound_call_jobs jf WHERE jf.lead_id=l.id AND jf.id=(SELECT MAX(jf2.id) FROM outbound_call_jobs jf2 WHERE jf2.lead_id=l.id) AND $jobCondition)";
+            if ($stage !== 'Dispatch Failed') {
+                $params[] = Clock::utcNow();
+            }
+        } elseif ($stage === 'Do Not Call') {
+            $clauses[] = 'l.do_not_call = 1';
+        } elseif ($stage === 'Followup Due') {
+            $clauses[] = "l.do_not_call = 0 AND l.follow_up_date IS NOT NULL AND l.follow_up_date <> '' AND l.follow_up_date <= ?";
+            $params[] = Clock::istTodayDate();
+        } elseif ($stage === 'Retry Needed') {
+            $state = $hrCallingDeptId > 0 ? $this->hrActivityStateSql() : 'l.call_status';
+            $clauses[] = "l.do_not_call = 0 AND ($state IN ('Call Failed','Not Received','Dispatch Failed'))";
+        } elseif ($hrCallingDeptId > 0 && $stage === 'Old Pending Followup') {
+            [$start] = Clock::istDayRangeUtc();
+            $clauses[] = $this->hrActivityDateSql() . ' < ? AND ' . $this->hrActivityStateSql() . " IN ('Not Called','Pending Call','Not Received','Call Failed','Dispatch Failed') AND l.do_not_call = 0";
+            $params[] = $start;
+        } elseif ($hrCallingDeptId > 0 && $stage === 'Today Not Received') {
+            [$start, $end] = Clock::istDayRangeUtc();
+            $clauses[] = $this->hrActivityStateSql() . " = 'Not Received' AND " . $this->hrActivityDateSql() . ' BETWEEN ? AND ?';
+            array_push($params, $start, $end);
+        } elseif ($hrCallingDeptId > 0 && $stage !== '') {
             $clauses[] = $this->hrActivityStateSql() . ' = ?';
             $params[] = $stage;
         } elseif ($stage === 'Not Called') {
             $clauses[] = "NOT EXISTS (SELECT 1 FROM `calls` c_nc WHERE c_nc.lead_id = l.id AND c_nc.deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM `outbound_call_jobs` j_nc WHERE j_nc.lead_id = l.id AND j_nc.status IN ('queued','sending','accepted','uncertain'))";
         } elseif ($stage === 'Queued') {
-            $clauses[] = "NOT EXISTS (SELECT 1 FROM `calls` c_q WHERE c_q.lead_id = l.id AND c_q.deleted_at IS NULL) AND EXISTS (SELECT 1 FROM `outbound_call_jobs` j_q WHERE j_q.lead_id = l.id AND j_q.status IN ('queued','sending','accepted','uncertain'))";
+            $clauses[] = "EXISTS (SELECT 1 FROM `outbound_call_jobs` j_q WHERE j_q.lead_id = l.id AND j_q.status IN ('queued','sending','uncertain'))";
         } elseif ($stage === 'Old Pending Followup') {
             [$todayStartUtc] = Clock::istDayRangeUtc();
             $clauses[] = "(l.department_stage = 'Old Pending Followup' OR (l.created_at < ? AND l.department_stage IN ('Sales Customer','Failed Payment','Pending Call','Not Received','Call Failed','On the Way','Hold')))";
@@ -512,6 +547,8 @@ final class LeadRepository
         $callDateMode = $hrCallingDeptId > 0 && ($filters['date_mode'] ?? '') === 'call';
         if ($callDateMode && ($startUtc !== null || $endUtc !== null)) {
             $callWhere = ['dc.lead_id = l.id', 'dc.deleted_at IS NULL'];
+            $callWhere[] = 'dc.department_id = ?';
+            $params[] = $hrCallingDeptId;
             if ($startUtc !== null) {
                 $callWhere[] = 'dc.started_at >= ?';
                 $params[] = $startUtc;
@@ -543,8 +580,9 @@ final class LeadRepository
 
     private function hrActivityDateSql(): string
     {
-        $callAt = '(SELECT MAX(ca.started_at) FROM `calls` ca WHERE ca.lead_id = l.id AND ca.deleted_at IS NULL)';
-        $jobAt = '(SELECT MAX(ja.created_at) FROM `outbound_call_jobs` ja WHERE ja.lead_id = l.id)';
+        $hrDept = "(SELECT id FROM `departments` WHERE name = 'HR Calling' LIMIT 1)";
+        $callAt = "(SELECT MAX(ca.started_at) FROM `calls` ca WHERE ca.lead_id = l.id AND ca.department_id = $hrDept AND ca.deleted_at IS NULL)";
+        $jobAt = "(SELECT MAX(ja.created_at) FROM `outbound_call_jobs` ja WHERE ja.lead_id = l.id AND ja.department_id = $hrDept)";
         return "CASE WHEN COALESCE($jobAt, '') > COALESCE($callAt, '') THEN $jobAt ELSE COALESCE($callAt, l.created_at) END";
     }
 
@@ -552,14 +590,17 @@ final class LeadRepository
     {
         $hrDept = "(SELECT id FROM `departments` WHERE name = 'HR Calling' LIMIT 1)";
         $hasCall = "EXISTS (SELECT 1 FROM `calls` ac WHERE ac.lead_id = l.id AND ac.department_id = $hrDept AND ac.deleted_at IS NULL)";
-        $latestJob = '(SELECT aj.status FROM `outbound_call_jobs` aj WHERE aj.lead_id = l.id ORDER BY aj.id DESC LIMIT 1)';
-        $latestJobAt = '(SELECT aj.created_at FROM `outbound_call_jobs` aj WHERE aj.lead_id = l.id ORDER BY aj.id DESC LIMIT 1)';
+        $latestJob = "(SELECT aj.status FROM `outbound_call_jobs` aj WHERE aj.lead_id = l.id AND aj.department_id = $hrDept ORDER BY aj.id DESC LIMIT 1)";
+        $latestJobAt = "(SELECT aj.created_at FROM `outbound_call_jobs` aj WHERE aj.lead_id = l.id AND aj.department_id = $hrDept ORDER BY aj.id DESC LIMIT 1)";
         $latestCall = "(SELECT ax.status FROM `calls` ax WHERE ax.lead_id = l.id AND ax.department_id = $hrDept AND ax.deleted_at IS NULL ORDER BY ax.started_at DESC, ax.id DESC LIMIT 1)";
         $latestCallAt = "(SELECT ax.started_at FROM `calls` ax WHERE ax.lead_id = l.id AND ax.department_id = $hrDept AND ax.deleted_at IS NULL ORDER BY ax.started_at DESC, ax.id DESC LIMIT 1)";
-        $latestOutcome = "(SELECT cl.status_assigned FROM `call_logs` cl INNER JOIN `calls` oc ON oc.id = cl.call_id WHERE oc.lead_id = l.id AND oc.department_id = $hrDept AND oc.deleted_at IS NULL ORDER BY oc.started_at DESC, cl.id DESC LIMIT 1)";
+        $latestOutcome = "(SELECT cl.status_assigned FROM `call_logs` cl WHERE cl.call_id = (SELECT oc.id FROM `calls` oc WHERE oc.lead_id = l.id AND oc.department_id = $hrDept AND oc.deleted_at IS NULL ORDER BY oc.started_at DESC, oc.id DESC LIMIT 1) ORDER BY cl.id DESC LIMIT 1)";
         return "CASE WHEN $latestJob IN ('queued','sending','uncertain') AND COALESCE($latestJobAt, '') > COALESCE($latestCallAt, '') THEN 'Queued' "
-            . "WHEN $hasCall AND LOWER($latestCall) IN ('queued','initiated','ringing','in-progress','in_progress','ongoing') THEN 'Calling' "
+            . "WHEN $latestJob = 'failed' AND COALESCE($latestJobAt, '') > COALESCE($latestCallAt, '') THEN 'Dispatch Failed' "
             . "WHEN $hasCall AND $latestOutcome IN ('Call Received','Call Failed','Not Received','Interview Interested','Not Interested','Wrong Number') THEN $latestOutcome "
+            . "WHEN $hasCall AND LOWER($latestCall) IN ('queued','initiated','ringing','in-progress','in_progress','ongoing') THEN 'Calling' "
+            . "WHEN $hasCall AND LOWER($latestCall) IN ('failed','busy','cancelled','canceled','error') THEN 'Call Failed' "
+            . "WHEN $hasCall AND LOWER($latestCall) IN ('no-answer','no_answer','not_answered','missed') THEN 'Not Received' "
             . "WHEN $hasCall AND l.call_status <> 'Pending Call' THEN l.call_status "
             . "WHEN $hasCall THEN 'Pending Call' "
             . "WHEN $latestJob IN ('queued','sending','accepted','uncertain') THEN 'Queued' "

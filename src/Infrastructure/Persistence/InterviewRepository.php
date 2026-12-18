@@ -441,7 +441,7 @@ final class InterviewRepository
     /**
      * @return list<array<string, mixed>>
      */
-    public function listFiltered(string $stageFilter = '', int $limit = 200, string $sourceFilter = '', string $search = '', string $scheduledDate = '', string $interestDate = '', string $callFilter = '', string $branch = ''): array
+    public function listFiltered(string $stageFilter = '', int $limit = 200, string $sourceFilter = '', string $search = '', string $scheduledDate = '', string $interestDate = '', string $callFilter = '', string $branch = '', bool $countOnly = false): array
     {
         $this->ensureBranchColumn();
         $sql = "SELECT i.*, l.name, l.phone_e164 AS phone, l.source, l.city, l.call_status, l.call_duration,
@@ -492,12 +492,14 @@ final class InterviewRepository
         if ($callFilter === 'received') {
             $cond = CallRepository::outcomeStageCondition('Call Received', 'cf');
             $clauses[] = "EXISTS (SELECT 1 FROM `calls` cf WHERE cf.lead_id = i.lead_id AND cf.deleted_at IS NULL AND {$cond})";
+        } elseif ($callFilter === 'failed') {
+            $cond = CallRepository::outcomeStageCondition('Call Failed', 'cf');
+            $clauses[] = "EXISTS (SELECT 1 FROM `calls` cf WHERE cf.lead_id = i.lead_id AND cf.deleted_at IS NULL AND {$cond})";
         } elseif ($callFilter === 'today_not_received') {
             [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
-            $receivedCond = CallRepository::outcomeStageCondition('Call Received', 'cf');
-            $pendingCond = CallRepository::outcomeStageCondition('Pending Call', 'cf');
+            $missedCond = CallRepository::outcomeStageCondition('Not Received', 'cf');
             $receivedExistsCond = CallRepository::outcomeStageCondition('Call Received', 'cr');
-            $clauses[] = "EXISTS (SELECT 1 FROM `calls` cf WHERE cf.lead_id = i.lead_id AND cf.deleted_at IS NULL AND cf.started_at BETWEEN ? AND ? AND NOT ({$receivedCond}) AND NOT ({$pendingCond}))";
+            $clauses[] = "EXISTS (SELECT 1 FROM `calls` cf WHERE cf.lead_id = i.lead_id AND cf.deleted_at IS NULL AND cf.started_at BETWEEN ? AND ? AND {$missedCond})";
             $clauses[] = "NOT EXISTS (SELECT 1 FROM `calls` cr WHERE cr.lead_id = i.lead_id AND cr.deleted_at IS NULL AND cr.started_at BETWEEN ? AND ? AND {$receivedExistsCond})";
             array_push($params, $todayStartUtc, $todayEndUtc, $todayStartUtc, $todayEndUtc);
         }
@@ -509,6 +511,12 @@ final class InterviewRepository
         }
         if ($clauses !== []) {
             $sql .= ' WHERE ' . implode(' AND ', $clauses);
+        }
+        if ($countOnly) {
+            $sql = 'SELECT COUNT(*) AS total ' . substr($sql, strpos($sql, 'FROM `interviews` i'));
+            $stmt = $this->pdo->prepare($sql);
+            $stmt->execute($params);
+            return [['total' => (int) $stmt->fetchColumn()]];
         }
         $sql .= ' ORDER BY i.id DESC LIMIT ?';
 

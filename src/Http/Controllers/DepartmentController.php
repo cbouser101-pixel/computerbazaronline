@@ -96,15 +96,12 @@ final class DepartmentController
             if ($ivStage === 'Today Total' && $scheduledDate === '') {
                 $scheduledDate = Clock::istTodayDate();
             }
-            if ($ivStage === 'Pending Scheduling') {
-                $scheduledDate = '';
-            }
             $interestDate = trim($req->query('interest_date'));
             if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $interestDate)) {
                 $interestDate = '';
             }
             $callFilter = trim($req->query('call_filter'));
-            if (!in_array($callFilter, ['received', 'today_not_received'], true)) {
+            if (!in_array($callFilter, ['received', 'today_not_received', 'failed'], true)) {
                 $callFilter = '';
             }
             if ($callFilter !== '') {
@@ -123,6 +120,16 @@ final class DepartmentController
             $interviewCallAll = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters);
             $interviewCallToday = $this->c->callRepo->scopedOutcomeSummary(null, $interviewCallFilters + ['date_preset' => 'today']);
             $interviews = $this->c->interviewRepo->listFiltered($ivStage, 500, $sourceFilter, $q, $scheduledDate, $interestDate, $callFilter, $branchFilter);
+            $interviewFilterCounts = [];
+            foreach (array_merge(['', 'Today Total'], StageCatalog::INTERVIEW_STAGES) as $targetStage) {
+                $interviewFilterCounts[$targetStage] = $this->c->interviewRepo->listFiltered($targetStage, 1, $sourceFilter, $q, $scheduledDate, $interestDate, '', $branchFilter, true)[0]['total'];
+            }
+            foreach (['received', 'today_not_received', 'failed'] as $targetCall) {
+                $interviewFilterCounts[$targetCall] = $this->c->interviewRepo->listFiltered('', 1, $sourceFilter, $q, $scheduledDate, $interestDate, $targetCall, $branchFilter, true)[0]['total'];
+            }
+            $interviewFilterCounts['today'] = $this->c->interviewRepo->listFiltered('', 1, $sourceFilter, $q, Clock::istTodayDate(), $interestDate, '', $branchFilter, true)[0]['total'];
+            $interviewFilterCounts['all_interest'] = $this->c->interviewRepo->listFiltered('', 1, $sourceFilter, $q, '', '', '', $branchFilter, true)[0]['total'];
+            $interviewFilterCounts['today_interest'] = $this->c->interviewRepo->listFiltered('', 1, $sourceFilter, $q, '', Clock::istTodayDate(), '', $branchFilter, true)[0]['total'];
             $campaigns = $this->c->campaignRepo->listAll($deptId, 'all', '');
             $recentCalls = $this->c->callRepo->recentWithLeads(
                 $deptId,
@@ -166,6 +173,7 @@ final class DepartmentController
                 'branches' => StageCatalog::INTERVIEW_BRANCHES,
                 'search' => $q,
                 'counts' => $counts,
+                'interviewFilterCounts' => $interviewFilterCounts,
                 'interviewBoard' => $interviewBoard,
                 'pendingInterviewCount' => $pendingInterviewCount,
                 'syncStatus' => $syncStatus,
@@ -218,7 +226,7 @@ final class DepartmentController
             $subType = '';
         }
         $stageFilter = $req->query('stage', $req->query('status'));
-        $extraFilterStages = ['Not Called', 'Queued', 'Calling', 'Dispatch Failed', 'Today Not Received', 'Old Pending Followup'];
+        $extraFilterStages = array_unique(array_merge(StageCatalog::CALL_STATUSES, ['Not Called', 'Queued', 'Scheduled Call', 'Call Due', 'Dispatch Failed', 'Today Not Received', 'Old Pending Followup', 'Retry Needed', 'Followup Due', 'Do Not Call'], $deptName === 'HR Calling' ? ['Calling'] : []));
         if ($stageFilter !== '' && !in_array($stageFilter, $extraFilterStages, true) && !in_array($stageFilter, $allowedStages, true)) {
             $stageFilter = '';
         }
@@ -260,7 +268,7 @@ final class DepartmentController
             $dir = $this->c->leadRepo->searchDirectory($filters, $activityPage, $activityPageSize);
         }
         $leadIds = array_map(static fn (array $r): int => (int) $r['id'], $dir['rows']);
-        $callHistory = $showRecentCalls ? [] : $this->c->callRepo->historyForLeads($leadIds, $deptName === 'HR Calling' ? 0 : $deptId);
+        $callHistory = $showRecentCalls ? [] : $this->c->callRepo->historyForLeads($leadIds, $deptId);
         $interviewMap = $deptName === 'HR Calling' && !$showRecentCalls ? $this->c->leadRepo->interviewMapForLeads($leadIds) : [];
 
         $boundAgentId = trim((string) ($dept['vozon_agent_id'] ?? ''));
@@ -280,6 +288,10 @@ final class DepartmentController
             $callableCount = 0;
             foreach ($dir['rows'] as $row) {
                 if ((int) ($row['do_not_call'] ?? 0) === 0) {
+                    $plan = \LeadOps\Domain\Department\OrderWorkflow::callPlan($deptName, json_decode((string) ($row['custom_fields_json'] ?? '{}'), true) ?: [], (string) $row['department_stage']);
+                    if (!$plan['eligible'] || ($deptName === 'Feedback' && $plan['run_after'] > Clock::utcNow())) {
+                        continue;
+                    }
                     $callableCount++;
                 }
             }
@@ -295,7 +307,7 @@ final class DepartmentController
             'date_from' => $dateFrom,
             'date_to' => $dateTo,
             'sort' => $sort,
-            'exclude_completed_interviews' => $deptName === 'HR Calling',
+            'exclude_completed_interviews' => false,
         ] : [];
         if ($selectedAgentFilter !== '') {
             $callLogFilters['agent_id'] = $selectedAgentFilter;
@@ -384,21 +396,40 @@ final class DepartmentController
             ? $this->c->leadRepo->crmSummaryCounts($deptId, $filters, $deptName === 'HR Calling')
             : [];
         $hrActivitySummary = $deptName === 'HR Calling' ? $this->c->leadRepo->hrActivitySummary($filters) : [];
+        $filterCounts = $hrActivitySummary;
+        foreach (array_unique(array_merge($allowedStages, $extraFilterStages)) as $filterStage) {
+            if (!array_key_exists($filterStage, $filterCounts)) {
+                $filterCounts[$filterStage] = $this->c->leadRepo->countForFilter(array_merge($filters, ['stage' => $filterStage]));
+            }
+        }
+        $filterCounts['total'] = $this->c->leadRepo->countForFilter(array_merge($filters, ['stage' => '']));
+        $todayActivityFilters = array_merge($filters, ['stage' => '', 'date_preset' => 'today', 'date_from' => '', 'date_to' => '']);
+        $todayActivitySummary = $deptName === 'HR Calling' ? $this->c->leadRepo->hrActivitySummary($todayActivityFilters) : [];
         $salesParcelBoard = in_array($deptName, ['Sales', 'Parcel'], true)
             ? $this->c->leadRepo->salesParcelBoardCounts($filters)
             : [];
+        $typeCounts = [];
+        foreach ($deptName === 'Parcel' ? ['', 'On the Way', 'Hold'] : ($deptName === 'Sales' ? ['', 'Sales Customer', 'Failed Payment'] : []) as $type) {
+            $typeCounts[$type] = $this->c->leadRepo->countForFilter(array_merge($filters, ['stage' => '', 'sub_type' => $type]));
+        }
 
-        $viewName = in_array($deptName, ['Sales', 'Parcel'], true) ? 'departments/sales_parcel' : 'departments/show';
+        $viewName = in_array($deptName, ['Sales', 'Parcel', 'Feedback'], true) ? 'departments/sales_parcel' : 'departments/show';
+        $workerStamp = $this->c->rootPath . '/storage/worker-heartbeat.json';
+        $workerHealth = is_file($workerStamp) ? (json_decode((string) file_get_contents($workerStamp), true) ?: []) : [];
         return Response::html($this->c->view->render($viewName, [
             'pageTitle' => $deptName . ' Lead Analyzer',
-            'activeNav' => 'dept:' . $dept['slug'],
+            'activeNav' => 'dept:' . $dept['slug'] . ($deptName === 'Parcel' && $subType !== '' ? ':' . $subType : ''),
             'dept' => $dept,
             'subType' => $subType,
             'salesParcelBoard' => $salesParcelBoard,
+            'typeCounts' => $typeCounts,
+            'workerHealthy' => time() - (int) ($workerHealth['ts'] ?? 0) < 180,
             'allowedStages' => $allowedStages,
             'crmOnly' => $crmOnly,
             'originFilter' => $originFilter,
             'hrActivitySummary' => $hrActivitySummary,
+            'filterCounts' => $filterCounts,
+            'todayActivitySummary' => $todayActivitySummary,
             'activityPage' => $activityPage,
             'activityPageCount' => max(1, (int) ceil((int) $dir['total'] / $activityPageSize)),
             'crmLeadsCount' => $crmLeadsCount,
@@ -526,7 +557,9 @@ final class DepartmentController
                     $source,
                     $q,
                     $req->postString('filter_scheduled_date'),
-                    $req->postString('filter_interest_date')
+                    $req->postString('filter_interest_date'),
+                    $req->postString('filter_call_filter'),
+                    $req->postString('filter_branch')
                 );
                 $leadIds = array_values(array_map('intval', array_column(
                     array_filter($interviews, static fn (array $row): bool => (int) ($row['do_not_call'] ?? 0) === 0),
@@ -539,6 +572,10 @@ final class DepartmentController
                     'source' => $source,
                     'date_preset' => $datePreset,
                     'q' => $q,
+                    'sub_type' => $req->postString('filter_sub_type'),
+                    'origin' => $req->postString('filter_origin'),
+                    'date_from' => $req->postString('filter_date_from'),
+                    'date_to' => $req->postString('filter_date_to'),
                     'crm_only' => $req->postString('filter_crm') === '1',
                 ];
                 if ($deptName === 'HR Calling' && $stage === 'Interview Interested') {
@@ -830,6 +867,9 @@ final class DepartmentController
         $newStage = $req->postString('department_stage');
         if ($leadId > 0 && StageCatalog::isValidStageFor((string) $dept['name'], $newStage)) {
             $ok = $this->c->leadRepo->updateStage($leadId, (int) $dept['id'], (string) $dept['name'], $newStage);
+            if ($ok && in_array($dept['name'], ['Parcel', 'Sales', 'Feedback'], true)) {
+                $this->c->orderAutomationService->stageChanged($leadId, $newStage);
+            }
             if ($ok && $dept['name'] === 'HR Interview') {
                 $this->c->interviewRepo->syncStageFromLead($leadId, $newStage);
             } elseif ($ok && $dept['name'] === 'HR Calling' && $newStage === 'Interview Interested') {

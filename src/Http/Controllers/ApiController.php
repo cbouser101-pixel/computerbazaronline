@@ -70,6 +70,8 @@ final class ApiController
             'external_id' => $res['external_id'],
             'automatic_call_status' => !empty($res['auto_call_queued']) ? 'queued' : 'skipped',
             'do_not_call' => !empty($res['do_not_call']),
+            'automatic_call_reason' => $res['auto_call_reason'] ?? '',
+            'automatic_call_due_at_utc' => $res['auto_call_due_at'] ?? null,
         ], !empty($res['deduplicated']) ? 200 : 202);
     }
 
@@ -162,6 +164,8 @@ final class ApiController
                     'external_id' => $res['external_id'] ?? '',
                     'deduplicated' => !empty($res['deduplicated']),
                     'automatic_call_status' => !empty($res['auto_call_queued']) ? 'queued' : 'skipped',
+                    'automatic_call_reason' => $res['auto_call_reason'] ?? '',
+                    'automatic_call_due_at_utc' => $res['auto_call_due_at'] ?? null,
                 ];
             }
 
@@ -235,6 +239,8 @@ final class ApiController
             'external_id' => $res['external_id'],
             'automatic_call_status' => !empty($res['auto_call_queued']) ? 'queued' : 'skipped',
             'do_not_call' => !empty($res['do_not_call']),
+            'automatic_call_reason' => $res['auto_call_reason'] ?? '',
+            'automatic_call_due_at_utc' => $res['auto_call_due_at'] ?? null,
         ], $isDedup ? 200 : 202);
     }
 
@@ -427,13 +433,20 @@ final class ApiController
 
     public function dispatchWorker(Request $req): Response
     {
+        $crmPull = $this->c->crmPullService->syncDueConnectors(5);
+        $ordersQueued = $this->c->orderAutomationService->reconcile();
         $scheduled = $this->c->campaignService->processDueScheduledCampaigns();
         $dispatched = $this->c->dispatchService->dispatchDueJobs((int) $this->c->appConfig->get('worker.batch_size', 10));
         $crmCallbacks = $this->c->crmWebhookService->deliverDueEvents((int) $this->c->appConfig->get('worker.batch_size', 10));
         $analyzed = $this->c->callAnalysisService->processPending(15);
+        if ($this->c->appConfig->get('env') !== 'testing') {
+            @file_put_contents($this->c->rootPath . '/storage/worker-heartbeat.json', json_encode(['ts' => time(), 'last_error' => $dispatched['last_error'] ?? '']), LOCK_EX);
+        }
         return Response::json([
             'success' => true,
             'scheduled_started' => $scheduled,
+            'crm_connectors_synced' => $crmPull['connectors_run'] ?? 0,
+            'order_calls_queued' => $ordersQueued,
             'sent' => $dispatched['sent'],
             'waiting' => $dispatched['waiting'],
             'failed' => $dispatched['failed'],

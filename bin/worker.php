@@ -25,6 +25,7 @@ $runTick = static function () use ($container, &$tickCount): void {
     $tickCount++;
     $crmPull = $container->crmPullService->syncDueConnectors(5);
     $scheduled = $container->campaignService->processDueScheduledCampaigns();
+    $ordersQueued = $container->orderAutomationService->reconcile();
     $batchSize = (int) $container->appConfig->get('worker.batch_size', 10);
     $dispatched = $container->dispatchService->dispatchDueJobs($batchSize);
     $crmCallbacks = $container->crmWebhookService->deliverDueEvents($batchSize);
@@ -41,6 +42,7 @@ $runTick = static function () use ($container, &$tickCount): void {
         );
     }
     $analyzed = $container->callAnalysisService->processPending(25);
+    @file_put_contents($container->rootPath . '/storage/worker-heartbeat.json', json_encode(['ts' => time(), 'last_error' => $dispatched['last_error'] ?? '']), LOCK_EX);
     if (
         ($crmPull['connectors_run'] ?? 0) > 0
         || ($crmPull['leads_created'] ?? 0) > 0
@@ -56,6 +58,7 @@ $runTick = static function () use ($container, &$tickCount): void {
             'crm_connectors_synced' => $crmPull['connectors_run'] ?? 0,
             'crm_leads_pulled' => $crmPull['leads_created'] ?? 0,
             'scheduled_started' => $scheduled,
+            'order_calls_queued' => $ordersQueued,
             'dispatched' => $dispatched,
             'calls_synced' => $synced['calls_synced'] ?? 0,
             'new_calls' => $synced['new_calls'] ?? 0,

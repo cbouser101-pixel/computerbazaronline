@@ -1256,6 +1256,7 @@ dialog.app-dialog.campaign-drawer[open] { animation: campaign-drawer-in 180ms ea
 .hr-candidate-card .iv-notes-clamp { font-size: .78rem; line-height: 1.5; }
 .hr-candidate-card .iv-audio-btn { min-height: 34px; padding: 6px 11px; font-size: .75rem; white-space: normal; text-align: left; }
 .hr-candidate-card .hr-activity-call-id { max-width: 100%; }
+.hr-candidate-notes { margin: 0 0 6px; font-size: .8rem; line-height: 1.6; overflow-wrap: anywhere; white-space: normal; }
 @media (max-width: 640px) {
     .call-log-card.hr-candidate-card { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 18px; }
     .hr-candidate-card > .call-log-actions { grid-row: 5; }
