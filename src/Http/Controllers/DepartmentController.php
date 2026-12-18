@@ -45,6 +45,9 @@ final class DepartmentController
 
         $deptId = (int) $dept['id'];
         $deptName = (string) $dept['name'];
+        if (strcasecmp($deptName, 'Field Payment') === 0) {
+            return Response::redirect('/department?name=Sales&sub_type=Failed+Payment');
+        }
         $syncStatus = null;
         if (PHP_SAPI !== 'cli' && in_array($deptName, ['HR Calling', 'HR Interview'], true)) {
             $syncStatus = $this->c->syncService->syncStampStatus(5, $this->c->rootPath . '/storage/vozon_sync.stamp');

@@ -2,9 +2,9 @@
 declare(strict_types=1);
 
 use LeadOps\Core\Clock;
-use LeadOps\Domain\Call\VozonAgentStatus;
 use LeadOps\Domain\Department\StageCatalog;
-use LeadOps\Domain\Lead\SourceCatalog;
+use LeadOps\Domain\Lead\PhoneNormalizer;
+use LeadOps\Infrastructure\Persistence\CallRepository;
 use LeadOps\Security\CsrfGuard;
 use LeadOps\Security\RbacPolicy;
 use LeadOps\Security\Sanitizer;
@@ -14,12 +14,11 @@ $csrf = CsrfGuard::token();
 $deptName = (string) $dept['name'];
 $deptId = (int) $dept['id'];
 $isSales = strcasecmp($deptName, 'Sales') === 0;
-$isParcel = strcasecmp($deptName, 'Parcel') === 0;
+$displayTitle = $isSales ? 'Sales & Failed Payment' : $deptName;
 
 $canManageCampaigns = RbacPolicy::can($user, 'campaigns.manage');
 $canLaunch = RbacPolicy::can($user, 'campaigns.launch');
 $canEditLeads = RbacPolicy::can($user, 'leads.edit');
-$canDelete = RbacPolicy::can($user, 'leads.delete');
 
 $subType = (string) ($subType ?? '');
 $stageFilter = (string) ($stageFilter ?? '');
@@ -48,7 +47,6 @@ if ($boundAgentLabel === 'Not connected' && $boundAgentId !== '') {
     $boundAgentLabel = 'Agent · ' . substr($boundAgentId, -6);
 }
 $effectiveDisplayPhone = $boundAgentPhone !== '' ? $boundAgentPhone : $sharedOutboundPhone;
-$hasOutboundPhone = $effectiveDisplayPhone !== '';
 
 $todayLabel = Clock::istNow()->format('j M');
 $yesterdayLabel = Clock::istNow()->modify('-1 day')->format('j M');
@@ -166,32 +164,11 @@ $typeTabs = $isSales
 
 $stageOptions = StageCatalog::stagesFor($deptName);
 ?>
-<div data-live-calls-root="1" data-department="<?= $e($deptName) ?>" data-version="<?= $e((string) ($liveSig['version'] ?? '')) ?>" data-can-sync="<?= $canLaunch ? '1' : '0' ?>">
-
-<div class="la-header">
-    <div>
-        <h1 class="la-title"><?= $e($deptName) ?> <span class="la-title-sub">Workspace</span></h1>
-    </div>
-    <div class="la-header-actions">
-        <span class="stage-pill pill-dot-info" title="Connected Vozon agent &amp; outbound number">
-            <i class="dot"></i>
-            <span>Agent: <strong><?= $e($boundAgentLabel) ?></strong><?= $effectiveDisplayPhone !== '' ? (' · ' . $e($effectiveDisplayPhone)) : '' ?></span>
-        </span>
-        <button type="button" class="btn btn-secondary btn-sm" data-open-dialog="deptCampaignDrawer">Campaigns (<?= count($campaigns) ?>)</button>
-        <?php if ($canLaunch): ?>
-            <button type="button" id="btnOpenCallBatch" class="btn la-btn-call" data-default-count="<?= (int) $callableCount ?>">
-                <span class="dot dot-warning"></span>
-                Call (<span id="callBatchCountBadge"><?= (int) $callableCount ?></span>)
-            </button>
-        <?php endif; ?>
-    </div>
-</div>
-
-<?php require __DIR__ . '/_campaign_banner.php'; ?>
+<div class="la-workspace" data-live-calls-root="1" data-department="<?= $e($deptName) ?>" data-version="<?= $e((string) ($liveSig['version'] ?? '')) ?>" data-can-sync="<?= $canLaunch ? '1' : '0' ?>">
 
 <section class="la-toolbar-card">
     <div class="la-toolbar-row">
-        <div class="la-pill-group" role="navigation" aria-label="<?= $e($deptName) ?> type filter">
+        <div class="la-pill-group" role="navigation" aria-label="<?= $e($displayTitle) ?> type filter">
             <?php foreach ($typeTabs as $tVal => $tMeta): ?>
                 <a href="<?= $e($buildUrl(['sub_type' => $tVal], ['stage'])) ?>" class="la-pill <?= $subType === $tVal ? 'active' : '' ?>">
                     <span><?= $e($tMeta['label']) ?></span>
@@ -202,29 +179,47 @@ $stageOptions = StageCatalog::stagesFor($deptName);
             <?php endforeach; ?>
         </div>
 
-        <div class="la-pill-group" role="navigation" aria-label="Date shortcuts">
-            <?php foreach (['' => 'All time', 'today' => 'Today ' . $todayLabel, 'yesterday' => 'Yesterday ' . $yesterdayLabel, '7d' => 'Last 7 days', '30d' => 'Last 30 days'] as $preset => $label): ?>
-                <a href="<?= $e($buildUrl(['date_preset' => $preset], ['date_from', 'date_to'])) ?>" class="la-pill <?= $datePreset === $preset && ($preset !== '' || ($dateFrom === '' && $dateTo === '')) ? 'active' : '' ?>"><?= $e($label) ?></a>
-            <?php endforeach; ?>
-            <a href="<?= $e($buildUrl(['origin' => $originFilter === 'crm' ? '' : 'crm', 'crm' => $originFilter === 'crm' ? '' : '1'])) ?>" class="la-pill <?= $originFilter === 'crm' ? 'active' : '' ?>">
-                <span class="dot pill-dot-info"></span>
-                <span>From CRM</span>
-                <span class="la-pill-cnt"><?= (int) $crmLeadsCount ?></span>
-            </a>
+        <div class="la-toolbar-right">
+            <span class="stage-pill pill-dot-info" title="Connected Vozon agent &amp; outbound number">
+                <i class="dot"></i>
+                <span>Agent: <strong><?= $e($boundAgentLabel) ?></strong><?= $effectiveDisplayPhone !== '' ? (' · ' . $e($effectiveDisplayPhone)) : '' ?></span>
+            </span>
+            <button type="button" class="btn btn-secondary btn-sm" data-open-dialog="deptCampaignDrawer">Campaigns (<?= count($campaigns) ?>)</button>
+            <?php if ($canLaunch): ?>
+                <button type="button" id="btnOpenCallBatch" class="btn la-btn-call" data-default-count="<?= (int) $callableCount ?>">
+                    <span class="dot dot-warning"></span>
+                    Call (<span id="callBatchCountBadge"><?= (int) $callableCount ?></span>)
+                </button>
+            <?php endif; ?>
         </div>
     </div>
 
+    <div class="la-pill-group" role="navigation" aria-label="Date shortcuts">
+        <?php foreach (['' => 'All time', 'today' => 'Today ' . $todayLabel, 'yesterday' => 'Yesterday ' . $yesterdayLabel, '7d' => 'Last 7 days', '30d' => 'Last 30 days'] as $preset => $label): ?>
+            <a href="<?= $e($buildUrl(['date_preset' => $preset], ['date_from', 'date_to'])) ?>" class="la-pill <?= $datePreset === $preset && ($preset !== '' || ($dateFrom === '' && $dateTo === '')) ? 'active' : '' ?>"><?= $e($label) ?></a>
+        <?php endforeach; ?>
+        <a href="<?= $e($buildUrl(['origin' => $originFilter === 'crm' ? '' : 'crm', 'crm' => $originFilter === 'crm' ? '' : '1'])) ?>" class="la-pill <?= $originFilter === 'crm' ? 'active' : '' ?>">
+            <span class="dot pill-dot-info"></span>
+            <span>From CRM</span>
+            <span class="la-pill-cnt"><?= (int) $crmLeadsCount ?></span>
+        </a>
+    </div>
+
     <search>
-        <form method="GET" action="/department" class="la-filter-row" id="deptFilterForm">
+        <form method="GET" action="/department" class="la-search-row" id="deptFilterForm">
             <input type="hidden" name="name" value="<?= $e($deptName) ?>">
             <?php if ($subType !== ''): ?><input type="hidden" name="sub_type" value="<?= $e($subType) ?>"><?php endif; ?>
             <?php if ($stageFilter !== ''): ?><input type="hidden" name="stage" value="<?= $e($stageFilter) ?>"><?php endif; ?>
-            <?php if ($datePreset !== ''): ?><input type="hidden" name="date_preset" value="<?= $e($datePreset) ?>"><?php endif; ?>
-            <input type="search" name="q" value="<?= $e($search) ?>" class="form-control la-search-input" placeholder="Search name, phone, order ID, city...">
-            <input type="date" name="date_from" value="<?= $e($dateFrom) ?>" class="form-control" aria-label="From date">
-            <span class="la-to-sep">to</span>
-            <input type="date" name="date_to" value="<?= $e($dateTo) ?>" class="form-control" aria-label="To date">
-            <select name="source" class="form-control" data-auto-submit="1" aria-label="Filter by source">
+            <?php if ($datePreset !== '' && $dateFrom === '' && $dateTo === ''): ?><input type="hidden" name="date_preset" value="<?= $e($datePreset) ?>"><?php endif; ?>
+            <div class="la-search-input-wrap">
+                <input id="deptSearchQ" name="q" type="search" value="<?= $e($search) ?>" class="form-control" placeholder="Search phone, name, order ID, city...">
+            </div>
+            <div class="la-date-pair">
+                <input id="deptDateFrom" name="date_from" type="date" value="<?= $e($dateFrom) ?>" class="form-control" aria-label="From date">
+                <span class="text-muted">to</span>
+                <input id="deptDateTo" name="date_to" type="date" value="<?= $e($dateTo) ?>" class="form-control" aria-label="To date">
+            </div>
+            <select id="deptSourceSel" name="source" class="form-control" data-auto-submit="1" aria-label="Source Channel">
                 <option value="">All Sources</option>
                 <?php foreach ($sources as $src): ?>
                     <option value="<?= $e((string) $src) ?>" <?= $sourceFilter === $src ? 'selected' : '' ?>><?= $e((string) $src) ?></option>
@@ -235,7 +230,7 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                     <option value="<?= $e($ov) ?>" <?= $originFilter === $ov ? 'selected' : '' ?>><?= $e($ol) ?></option>
                 <?php endforeach; ?>
             </select>
-            <select name="sort" class="form-control" data-auto-submit="1" aria-label="Sort order">
+            <select id="deptSortSel" name="sort" class="form-control" data-auto-submit="1" aria-label="Sort order">
                 <option value="latest_call" <?= $sort === 'latest_call' ? 'selected' : '' ?>>Sort: Latest activity</option>
                 <option value="id_desc" <?= $sort === 'id_desc' ? 'selected' : '' ?>>Sort: Newest lead</option>
                 <option value="duration_desc" <?= $sort === 'duration_desc' ? 'selected' : '' ?>>Sort: Longest call</option>
@@ -249,12 +244,14 @@ $stageOptions = StageCatalog::stagesFor($deptName);
     </search>
 </section>
 
+<?php require __DIR__ . '/_campaign_banner.php'; ?>
+
 <div class="hr-scope-bar" role="status">
-    <span><strong><?= $e($deptName) ?><?= $subType !== '' ? (' · ' . $e($subType)) : '' ?></strong> · <?= (int) $totalMatching ?> matching record(s) · <?= $e($periodLabel) ?> (IST)</span>
-    <?php if ($stageFilter !== ''): ?><a href="<?= $e($buildUrl([], ['stage'])) ?>">Clear stage: <?= $e($stageFilter) ?> ✕</a><?php endif; ?>
+    <span><strong><?= $e($displayTitle) ?><?= $subType !== '' ? (' · ' . $e($subType)) : '' ?></strong> · <?= (int) $totalMatching ?> matching record(s) · <?= $e($periodLabel) ?> (IST)</span>
+    <?php if ($stageFilter !== ''): ?><a href="<?= $e($buildUrl([], ['stage'])) ?>">Clear filter: <?= $e($stageFilter) ?> ✕</a><?php endif; ?>
 </div>
 
-<section class="<?= $e($gridCls) ?>" aria-label="<?= $e($deptName) ?> summary filters">
+<section class="<?= $e($gridCls) ?>" aria-label="<?= $e($displayTitle) ?> summary filters">
     <?php foreach ($cards as [$cLabel, $cVal, $cNote, $cColor, $cHref, $cActive]): ?>
         <a class="hr-report-metric <?= $cActive ? 'kpi-active' : '' ?>" href="<?= $e($cHref) ?>">
             <div class="hr-report-label hr-report-<?= $e($cColor) ?>"><?= $e($cLabel) ?></div>
@@ -264,159 +261,187 @@ $stageOptions = StageCatalog::stagesFor($deptName);
     <?php endforeach; ?>
 </section>
 
-<section class="la-table-card">
-    <div class="la-table-header">
-        <div class="la-table-title">
-            <span><?= $e($deptName) ?> · Records</span>
-            <label class="la-select-all">
-                <input type="checkbox" id="selectVisibleContacts">
-                <span>Select all</span>
-            </label>
-            <span class="text-muted"><?= (int) $totalMatching ?> record(s)</span>
+<section class="la-card">
+    <div class="la-card-header">
+        <div>
+            <strong><?= $e($displayTitle) ?> · Records</strong>
+            <span class="text-muted"> · <?= (int) $totalMatching ?> record(s)</span>
         </div>
         <span class="text-muted" id="liveSyncStatusBadge">Live Vozon sync active</span>
     </div>
 
-    <?php if ($leads === []): ?>
-        <div class="la-empty">No records match the current filter.</div>
-    <?php else: ?>
-        <div class="la-card-list">
-            <?php foreach ($leads as $lead):
-                $lid = (int) $lead['id'];
-                $phone = (string) ($lead['phone_e164'] ?? '');
-                $dnc = (int) ($lead['do_not_call'] ?? 0) === 1;
-                $stage = (string) ($lead['department_stage'] ?? '');
-                $callStatus = (string) ($lead['call_status'] ?? 'Pending Call');
-                $origins = array_filter(explode(',', (string) ($lead['origin_labels'] ?? '')));
-                $isCrm = in_array('crm', $origins, true);
-                $cf = json_decode((string) ($lead['custom_fields_json'] ?? ''), true);
-                $cf = is_array($cf) ? $cf : [];
-                $leadTypeLabel = (string) ($cf['lead_type'] ?? ($stage === 'Failed Payment' || $stage === 'Hold' ? $stage : ''));
-                $phoneDigits10 = substr((string) preg_replace('/\D+/', '', $phone), -10);
-                $callCount = (int) ($phoneCallCounts[$phoneDigits10] ?? ($phoneCallCounts[$phone] ?? 0));
-                $latestCallAt = (string) ($lead['latest_call_at'] ?? ($lead['updated_at'] ?? ''));
-                $audioUrl = trim((string) ($lead['call_recording_url'] ?? ($lead['recording_url'] ?? '')));
-                $leadHistory = $callHistory[$lid] ?? [];
-                $waDigits = preg_replace('/\D+/', '', $phone);
-                $detailsPayload = Sanitizer::jsonForScript([
-                    'id' => $lid,
-                    'name' => (string) $lead['name'],
-                    'phone' => $phone,
-                    'phone_e164' => $phone,
-                    'email' => (string) ($lead['email'] ?? ''),
-                    'city' => (string) ($lead['city'] ?? ''),
-                    'source' => (string) ($lead['source'] ?? ''),
-                    'department' => $deptName,
-                    'stage' => $stage,
-                    'call_status' => $callStatus,
-                    'ai_notes' => (string) ($lead['ai_notes'] ?? ''),
-                    'interest_summary' => (string) ($lead['interest_summary'] ?? ''),
-                    'transcription' => (string) ($lead['call_transcription'] ?? ($lead['transcript'] ?? '')),
-                    'recording_url' => $audioUrl,
-                    'custom_fields' => $cf,
-                    'call_history' => array_map(static function (array $hc): array {
-                        return [
-                            'call_id' => (int) ($hc['id'] ?? 0),
-                            'call_status' => (string) ($hc['status_assigned'] ?? ($hc['status'] ?? '')),
-                            'duration_sec' => (int) ($hc['duration_sec'] ?? 0),
-                            'call_started' => Clock::formatUtcToIst((string) ($hc['started_at'] ?? ''), 'M d, H:i'),
-                            'recording_url' => (string) ($hc['recording_url'] ?? ''),
-                            'transcription' => (string) ($hc['transcription'] ?? ''),
-                        ];
-                    }, $leadHistory),
-                ]);
-                ?>
-                <article class="la-record-card" data-lead-id="<?= $lid ?>">
-                    <div class="la-rec-check">
-                        <?php if (!$dnc): ?>
-                            <input type="checkbox" class="contact-select-check" value="<?= $lid ?>" data-name="<?= $e((string) $lead['name']) ?>" data-phone="<?= $e($phone) ?>" data-callable="1">
-                        <?php endif; ?>
-                    </div>
-                    <div class="la-rec-id">
-                        <div class="mono text-muted">RECORD</div>
-                        <strong>#<?= $lid ?></strong>
-                        <?php if ($isCrm): ?><span class="stage-pill pill-dot-info"><i class="dot"></i> From CRM</span><?php endif; ?>
-                        <?php if ($leadTypeLabel !== ''): ?><span class="badge badge-neutral"><?= $e($leadTypeLabel) ?></span><?php endif; ?>
-                    </div>
-                    <div class="la-rec-main">
-                        <div class="la-rec-name">
-                            <strong><?= $e((string) $lead['name']) ?></strong>
-                            <?php if ($dnc): ?><span class="badge badge-danger">DNC</span><?php endif; ?>
-                        </div>
-                        <div class="la-rec-meta">
-                            <span class="mono"><?= $e($phone) ?></span>
-                            <span class="badge badge-info"><?= $callCount ?> <?= $callCount === 1 ? 'call' : 'calls' ?></span>
-                            <span><?= $e((string) ($lead['source'] ?? 'Other Data')) ?></span>
-                            <?php if (!empty($lead['city'])): ?><span>· <?= $e((string) $lead['city']) ?></span><?php endif; ?>
-                        </div>
-                        <?php if ($cf !== []): ?>
-                            <div class="la-rec-meta mt-4">
-                                <?php foreach (array_slice($cf, 0, 5, true) as $ck => $cv):
-                                    if ($ck === 'lead_type' || $cv === '' || $cv === null) continue; ?>
-                                    <span class="badge badge-neutral"><?= $e(ucwords(str_replace('_', ' ', (string) $ck))) ?>: <?= $e((string) $cv) ?></span>
-                                <?php endforeach; ?>
-                            </div>
-                        <?php endif; ?>
-                    </div>
-                    <div class="la-rec-status">
-                        <span class="stage-pill pill-dot-info"><i class="dot"></i> <?= $e($stage !== '' ? $stage : $callStatus) ?></span>
-                        <?php if ($callStatus !== '' && $callStatus !== $stage): ?>
-                            <div class="text-muted mono mt-4"><?= $e($callStatus) ?></div>
-                        <?php endif; ?>
-                    </div>
-                    <div class="la-rec-time">
-                        <div class="text-muted">DURATION</div>
-                        <strong class="mono"><?= gmdate('i:s', max(0, (int) ($lead['call_duration'] ?? 0))) ?></strong>
-                        <div class="text-muted mt-4"><?= $latestCallAt !== '' ? $e(Clock::formatUtcToIst($latestCallAt, 'j M, g:i A')) . ' IST' : '-' ?></div>
-                    </div>
-                    <div class="la-rec-audio">
-                        <?php if ($audioUrl !== ''): ?>
-                            <audio controls preload="none" src="/audio?lead_id=<?= $lid ?>"></audio>
-                        <?php else: ?>
-                            <span class="text-muted">No audio</span>
-                        <?php endif; ?>
-                    </div>
-                    <div class="la-rec-actions">
-                        <?php if ($canEditLeads): ?>
-                            <form method="POST" action="/department/stage" class="inline-form">
-                                <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
-                                <input type="hidden" name="department" value="<?= $e($deptName) ?>">
-                                <input type="hidden" name="lead_id" value="<?= $lid ?>">
-                                <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
-                                <select name="stage" class="form-control form-control-sm" data-auto-submit="1" aria-label="Update status for <?= $e((string) $lead['name']) ?>">
-                                    <?php foreach ($stageOptions as $stOpt): ?>
-                                        <option value="<?= $e($stOpt) ?>" <?= $stage === $stOpt ? 'selected' : '' ?>><?= $e($stOpt) ?></option>
-                                    <?php endforeach; ?>
-                                </select>
-                            </form>
-                        <?php endif; ?>
-                        <?php if ($canLaunch && !$dnc): ?>
-                            <button type="button" class="btn btn-primary btn-sm" data-trigger-call data-lead-id="<?= $lid ?>" data-call-department="<?= $e($deptName) ?>" data-lead-name="<?= $e((string) $lead['name']) ?>" data-lead-phone="<?= $e($phone) ?>">Call</button>
-                        <?php endif; ?>
-                        <button type="button" class="btn btn-secondary btn-sm" data-view-transcript data-lead-json="<?= $e($detailsPayload) ?>">Details</button>
-                        <?php if ($waDigits !== ''): ?>
-                            <a href="https://wa.me/<?= $e($waDigits) ?>" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">WA</a>
-                        <?php endif; ?>
-                        <?php if ($canEditLeads && !$dnc): ?>
-                            <form method="POST" action="/leads/dnc" class="inline-form">
-                                <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
-                                <input type="hidden" name="lead_id" value="<?= $lid ?>">
-                                <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
-                                <button type="submit" class="btn btn-secondary btn-sm">DNC</button>
-                            </form>
-                        <?php endif; ?>
-                    </div>
-                </article>
-            <?php endforeach; ?>
-        </div>
-    <?php endif; ?>
+    <div tabindex="0" role="region" aria-labelledby="spTableCaption" class="table-wrapper responsive-stack">
+        <table class="la-table">
+            <caption id="spTableCaption" class="visually-hidden"><?= $e($displayTitle) ?> records</caption>
+            <thead>
+                <tr>
+                    <th class="la-check-col"><input type="checkbox" id="selectVisibleContacts" aria-label="Select all visible records"></th>
+                    <th>Lead / Phone</th>
+                    <th>Stage</th>
+                    <th>Duration</th>
+                    <th>Summary &amp; Audio</th>
+                    <th>Last Activity (IST)</th>
+                    <th>Actions</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php if ($leads === []): ?>
+                    <tr><td colspan="7">No records match the current filter in <?= $e($displayTitle) ?>.</td></tr>
+                <?php else: ?>
+                    <?php foreach ($leads as $lead):
+                        $lid = (int) $lead['id'];
+                        $phone = (string) ($lead['phone_e164'] ?? '');
+                        $dnc = (int) ($lead['do_not_call'] ?? 0) === 1;
+                        $stage = (string) ($lead['department_stage'] ?? '');
+                        $callStatus = (string) ($lead['call_status'] ?? 'Pending Call');
+                        $durSec = (int) ($lead['call_duration'] ?? 0);
+                        $durPct = min(100, (int) round(($durSec / 180) * 100));
+                        $durDash = number_format(($durPct / 100) * 69.1, 1, '.', '') . ' 69.1';
+                        $origins = array_filter(explode(',', (string) ($lead['origin_labels'] ?? '')));
+                        $isCrm = in_array('crm', $origins, true) || !empty($lead['api_key_id']) || !empty($lead['external_id']);
+                        $cf = json_decode((string) ($lead['custom_fields_json'] ?? ''), true);
+                        $cf = is_array($cf) ? $cf : [];
+                        $leadTypeLabel = (string) ($cf['lead_type'] ?? ($stage === 'Failed Payment' || $stage === 'Hold' ? $stage : ''));
+                        $phoneKey = CallRepository::phoneLookupKey($phone);
+                        $callCount = $phoneKey !== '' ? (int) ($phoneCallCounts[$phoneKey] ?? 0) : 0;
+                        $latestCallAt = (string) ($lead['latest_call_at'] ?? ($lead['updated_at'] ?? $lead['created_at']));
+                        $audioUrl = trim((string) ($lead['call_recording_url'] ?? ($lead['recording_url'] ?? '')));
+                        $leadHistory = $callHistory[$lid] ?? [];
+                        $waDigits = PhoneNormalizer::whatsappDigits($phone);
+                        $detailsPayload = Sanitizer::jsonForScript([
+                            'id' => $lid,
+                            'name' => (string) $lead['name'],
+                            'phone' => $phone,
+                            'phone_e164' => $phone,
+                            'email' => (string) ($lead['email'] ?? ''),
+                            'city' => (string) ($lead['city'] ?? ''),
+                            'source' => (string) ($lead['source'] ?? ''),
+                            'department' => $deptName,
+                            'stage' => $stage,
+                            'call_status' => $callStatus,
+                            'ai_notes' => (string) ($lead['ai_notes'] ?? ''),
+                            'interest_summary' => (string) ($lead['interest_summary'] ?? ''),
+                            'transcript' => (string) ($lead['call_transcription'] ?? ($lead['transcript'] ?? '')),
+                            'transcription' => (string) ($lead['call_transcription'] ?? ($lead['transcript'] ?? '')),
+                            'recording_url' => $audioUrl,
+                            'has_recording' => $audioUrl !== '',
+                            'call_id' => !empty($lead['call_id']) ? (int) $lead['call_id'] : null,
+                            'custom_fields' => $cf,
+                            'call_history' => array_map(static function (array $hc): array {
+                                return [
+                                    'call_id' => (int) ($hc['id'] ?? 0),
+                                    'call_status' => (string) ($hc['status_assigned'] ?? ($hc['status'] ?? '')),
+                                    'duration_sec' => (int) ($hc['duration_sec'] ?? 0),
+                                    'call_started' => Clock::formatUtcToIst((string) ($hc['started_at'] ?? ''), 'M d, H:i'),
+                                    'recording_url' => (string) ($hc['recording_url'] ?? ''),
+                                    'transcription' => (string) ($hc['transcription'] ?? ''),
+                                ];
+                            }, $leadHistory),
+                        ]);
+                        ?>
+                        <tr>
+                            <td data-label="Select">
+                                <input
+                                    type="checkbox"
+                                    class="contact-select-check"
+                                    value="<?= $lid ?>"
+                                    data-phone="<?= $e($phone) ?>"
+                                    data-name="<?= $e((string) $lead['name']) ?>"
+                                    data-dnc="<?= $dnc ? '1' : '0' ?>"
+                                    aria-label="Select <?= $e((string) $lead['name']) ?>"
+                                >
+                            </td>
+                            <td data-label="Lead / Phone">
+                                <div class="phone-line-with-count">
+                                    <strong class="mono"><?= $e($phone) ?></strong>
+                                    <span class="badge <?= $callCount > 0 ? 'badge-info' : 'badge-neutral' ?> call-count-badge"><?= $callCount ?> <?= $callCount === 1 ? 'call' : 'calls' ?></span>
+                                </div>
+                                <div class="text-muted">
+                                    #<?= $lid ?> · <?= $e((string) $lead['name']) ?>
+                                    <?= !empty($lead['city']) ? ' · ' . $e((string) $lead['city']) : '' ?>
+                                    · <span class="badge badge-info"><?= $e((string) ($lead['source'] ?? 'Other Data')) ?></span>
+                                    <?php if ($isCrm): ?><span class="badge badge-success">From CRM</span><?php endif; ?>
+                                    <?php if ($leadTypeLabel !== ''): ?><span class="badge badge-neutral"><?= $e($leadTypeLabel) ?></span><?php endif; ?>
+                                </div>
+                                <?php if ($cf !== []): ?>
+                                    <div class="text-muted mt-4">
+                                        <?php foreach (array_slice($cf, 0, 5, true) as $ck => $cv):
+                                            if ($ck === 'lead_type' || $cv === '' || $cv === null) continue; ?>
+                                            <span class="badge badge-neutral"><?= $e(ucwords(str_replace('_', ' ', (string) $ck))) ?>: <?= $e((string) $cv) ?></span>
+                                        <?php endforeach; ?>
+                                    </div>
+                                <?php endif; ?>
+                                <?php if ($dnc): ?><span class="badge badge-danger">Do Not Call</span><?php endif; ?>
+                            </td>
+                            <td data-label="Stage">
+                                <div class="mb-12">
+                                    <span class="stage-pill pill-dot-info"><i class="dot"></i> <?= $e($stage !== '' ? $stage : $callStatus) ?></span>
+                                </div>
+                                <?php if ($canEditLeads): ?>
+                                    <form method="POST" action="/department/stage" class="inline-form" data-save-on-change>
+                                        <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                                        <input type="hidden" name="department" value="<?= $e($deptName) ?>">
+                                        <input type="hidden" name="lead_id" value="<?= $lid ?>">
+                                        <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+                                        <select name="department_stage" class="form-control la-stage-select" data-save-control aria-label="Stage for <?= $e((string) $lead['name']) ?>">
+                                            <?php foreach ($stageOptions as $stOpt): ?>
+                                                <option value="<?= $e($stOpt) ?>" <?= $stage === $stOpt ? 'selected' : '' ?>><?= $e($stOpt) ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                        <button type="submit" class="btn btn-primary btn-sm" data-save-button hidden>Save status</button>
+                                    </form>
+                                <?php endif; ?>
+                            </td>
+                            <td data-label="Duration">
+                                <div class="la-ring-wrap">
+                                    <svg viewBox="0 0 28 28" class="la-ring-svg" aria-hidden="true">
+                                        <circle cx="14" cy="14" r="11" class="la-ring-track" />
+                                        <circle cx="14" cy="14" r="11" class="la-ring-val" stroke-dasharray="<?= $durDash ?>" />
+                                    </svg>
+                                    <span class="mono"><strong><?= $durSec ?>s</strong></span>
+                                </div>
+                            </td>
+                            <td data-label="Summary &amp; Audio">
+                                <div class="la-summary-clamp"><?= $e((string) ($lead['interest_summary'] ?: ($lead['ai_notes'] ?: 'Pending call'))) ?></div>
+                                <?php if ($audioUrl !== ''): ?>
+                                    <audio controls preload="none" src="/audio?lead_id=<?= $lid ?>" class="mt-12" data-audio-player></audio>
+                                <?php endif; ?>
+                            </td>
+                            <td data-label="Last Activity (IST)" class="text-muted">
+                                <?= $latestCallAt !== '' ? $e(Clock::formatUtcToIst($latestCallAt, 'M d, g:i A')) : '-' ?>
+                            </td>
+                            <td data-label="Actions">
+                                <div class="inline-form">
+                                    <?php if ($canLaunch && !$dnc): ?>
+                                        <button type="button" class="btn btn-primary btn-sm" data-trigger-call data-lead-id="<?= $lid ?>" data-call-department="<?= $e($deptName) ?>" data-lead-name="<?= $e((string) $lead['name']) ?>" data-lead-phone="<?= $e($phone) ?>">Call</button>
+                                    <?php endif; ?>
+                                    <button type="button" class="btn btn-secondary btn-sm" data-view-transcript data-lead-json="<?= $e($detailsPayload) ?>">Details</button>
+                                    <?php if ($waDigits !== ''): ?>
+                                        <a href="https://wa.me/<?= $e($waDigits) ?>" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">WA</a>
+                                    <?php endif; ?>
+                                    <?php if ($canEditLeads && !$dnc): ?>
+                                        <form method="POST" action="/leads/dnc" class="inline-form">
+                                            <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                                            <input type="hidden" name="lead_id" value="<?= $lid ?>">
+                                            <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+                                            <button type="submit" class="btn btn-secondary btn-sm">DNC</button>
+                                        </form>
+                                    <?php endif; ?>
+                                </div>
+                            </td>
+                        </tr>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            </tbody>
+        </table>
+    </div>
 </section>
 
 <dialog id="deptCallBatchDialog" class="app-dialog" closedby="any" aria-labelledby="deptCallBatchTitle">
     <div class="dialog-header">
         <div>
-            <h2 id="deptCallBatchTitle" class="dialog-title">Start <?= $e($deptName) ?> Bulk Call Batch</h2>
-            <div class="text-muted"><?= $e($deptName) ?> · Window <?= $e(Clock::formatHm12h((string) ($dept['calling_start'] ?? '09:00'))) ?>–<?= $e(Clock::formatHm12h((string) ($dept['calling_end'] ?? '18:00'))) ?> IST</div>
+            <h2 id="deptCallBatchTitle" class="dialog-title">Start <?= $e($displayTitle) ?> Bulk Call Batch</h2>
+            <div class="text-muted"><?= $e($displayTitle) ?> · Window <?= $e(Clock::formatHm12h((string) ($dept['calling_start'] ?? '09:00'))) ?>–<?= $e(Clock::formatHm12h((string) ($dept['calling_end'] ?? '18:00'))) ?> IST</div>
         </div>
         <button type="button" class="btn btn-secondary btn-sm" data-close-dialog>Close</button>
     </div>
@@ -436,12 +461,12 @@ $stageOptions = StageCatalog::stagesFor($deptName);
             </div>
             <div class="field">
                 <label for="cbName">Batch Name *</label>
-                <input id="cbName" name="campaign_name" type="text" class="form-control" required maxlength="150" value="<?= $e($deptName . ' Call Batch · ' . Clock::istNow()->format('d M, g:i A')) ?>">
+                <input id="cbName" name="campaign_name" type="text" class="form-control" required maxlength="150" value="<?= $e($displayTitle . ' Call Batch · ' . Clock::istNow()->format('d M, g:i A')) ?>">
             </div>
             <div class="field">
                 <label>Vozon AI Voice Agent *</label>
                 <input type="hidden" name="launch_agent_id" value="<?= $e($boundAgentId) ?>">
-                <div class="form-control" aria-label="Fixed <?= $e($deptName) ?> Vozon agent"><?= $e($boundAgentLabel . ($effectiveDisplayPhone !== '' ? ' · ' . $effectiveDisplayPhone : '')) ?></div>
+                <div class="form-control" aria-label="Fixed <?= $e($displayTitle) ?> Vozon agent"><?= $e($boundAgentLabel . ($effectiveDisplayPhone !== '' ? ' · ' . $effectiveDisplayPhone : '')) ?></div>
             </div>
             <div class="grid-2">
                 <div class="field">

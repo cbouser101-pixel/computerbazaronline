@@ -35,10 +35,15 @@ $renderNav = static function () use ($e, $user, $departments, $activeNav): strin
         if (!RbacPolicy::canAccessDepartment($user, (int) $dept['id'])) {
             continue;
         }
+        $dName = (string) $dept['name'];
+        if (strcasecmp($dName, 'Field Payment') === 0) {
+            continue;
+        }
+        $displayNavName = strcasecmp($dName, 'Sales') === 0 ? 'Sales & Failed Payment' : $dName;
         $isActive = $activeNav === ('dept:' . $dept['slug']);
         ?>
-        <a href="/department?name=<?= rawurlencode((string) $dept['name']) ?>" class="nav-item <?= $isActive ? 'active' : '' ?>">
-            <span><?= $e((string) $dept['name']) ?></span>
+        <a href="/department?name=<?= rawurlencode($dName) ?>" class="nav-item <?= $isActive ? 'active' : '' ?>">
+            <span><?= $e($displayNavName) ?></span>
         </a>
     <?php endforeach; ?>
 
