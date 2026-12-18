@@ -78,6 +78,12 @@ final class ApiController
     public function ingestDepartmentCrm(Request $req): Response
     {
         $deptCode = strtolower(trim($req->param('department_code')));
+        $deptCodeAliases = [
+            'failed-payment' => 'field-payment',
+            'feedback-complaints' => 'feedback',
+            'complaints' => 'feedback',
+        ];
+        $deptCode = $deptCodeAliases[$deptCode] ?? $deptCode;
         $dept = $this->c->deptRepo->findBySlug($deptCode);
         if ($dept === null) {
             return Response::json([

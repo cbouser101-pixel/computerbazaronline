@@ -156,10 +156,19 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
 }
 
 if ($isFeedback) {
-    $cards = [['Total Feedback & Complaints', (int) ($filterCounts['total'] ?? 0), 'Records in selected filters', 'blue', $buildUrl([], ['stage']), $stageFilter === '']];
-    foreach (['Pending Feedback', 'Scheduled Call', 'Call Due', 'Dispatch Failed', 'Call Failed', 'Not Received', 'Satisfied', 'Not Satisfied', 'Complaint Registered', 'Open', 'In Progress', 'Waiting for Customer', 'Escalated', 'Resolved'] as $feedbackStage) {
-        $cards[] = [$feedbackStage, (int) ($filterCounts[$feedbackStage] ?? 0), 'Feedback & complaints in selected filters', 'cyan', $buildUrl(['stage' => $feedbackStage]), $stageFilter === $feedbackStage];
-    }
+    $satisfiedCnt = (int) ($filterCounts['Satisfied'] ?? 0);
+    $notSatisfiedCnt = (int) ($filterCounts['Not Satisfied'] ?? 0) + (int) ($filterCounts['Complaint Registered'] ?? 0);
+    $resolvedCnt = (int) ($filterCounts['Resolved'] ?? 0);
+    $cards = [
+        ['TOTAL DATA', (int) ($filterCounts['total'] ?? 0), 'Records in selected filters', 'blue', $buildUrl([], ['stage']), $stageFilter === ''],
+        ['CALL RECEIVED', (int) ($filterCounts['Call Received'] ?? 0), $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
+        ['TODAY CALL NOT RECEIVED', (int) ($filterCounts['Not Received'] ?? 0), 'Not answered calls', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
+        ['CALL FAILED', (int) ($filterCounts['Call Failed'] ?? 0), 'Failed call attempts', 'red', $buildUrl(['stage' => 'Call Failed']), $stageFilter === 'Call Failed'],
+        ['SATISFIED', $satisfiedCnt, 'Happy customer feedback', 'lime', $buildUrl(['stage' => 'Satisfied']), $stageFilter === 'Satisfied'],
+        ['NOT SATISFIED', $notSatisfiedCnt, 'Complaints / dissatisfied', 'amber', $buildUrl(['stage' => 'Not Satisfied']), $stageFilter === 'Not Satisfied'],
+        ['RESOLVED', $resolvedCnt, 'Closed & resolved cases', 'green', $buildUrl(['stage' => 'Resolved']), $stageFilter === 'Resolved'],
+    ];
+    $gridCls = 'hr-report-grid hr-report-grid-7';
 }
 $typeTabs = ($isFeedback)
     ? [
@@ -256,6 +265,12 @@ $stageOptions = StageCatalog::stagesFor($deptName);
             <select name="origin" class="form-control" data-auto-submit="1" aria-label="Record origin">
                 <?php foreach (['' => 'All origins', 'crm' => 'CRM', 'api' => 'API', 'manual' => 'Manual', 'csv' => 'CSV', 'vozon' => 'Vozon'] as $ov => $ol): ?>
                     <option value="<?= $e($ov) ?>" <?= $originFilter === $ov ? 'selected' : '' ?>><?= $e($ol) ?></option>
+                <?php endforeach; ?>
+            </select>
+            <select id="deptStageSel" name="stage" class="form-control" data-auto-submit="1" aria-label="Filter by status">
+                <option value="">All Statuses</option>
+                <?php foreach ($stageOptions as $stOpt): ?>
+                    <option value="<?= $e($stOpt) ?>" <?= $stageFilter === $stOpt ? 'selected' : '' ?>><?= $e($stOpt) ?></option>
                 <?php endforeach; ?>
             </select>
             <select id="deptSortSel" name="sort" class="form-control" data-auto-submit="1" aria-label="Sort order">

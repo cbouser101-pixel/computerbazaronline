@@ -250,15 +250,22 @@ final class CrmPullService
     {
         $name = self::pickValue($row, (string) ($fieldMap['name'] ?? ''), [
             'name', 'full_name', 'fullname', 'candidate_name', 'customer_name', 'contact_name', 'lead_name', 'client_name',
+            'customer.name', 'shipping.name', 'billing.name',
         ]);
+        if ($name === '') {
+            $fn = self::pickValue($row, '', ['first_name', 'customer.first_name', 'billing.first_name']);
+            $ln = self::pickValue($row, '', ['last_name', 'customer.last_name', 'billing.last_name']);
+            $name = trim($fn . ' ' . $ln);
+        }
         $phone = self::pickValue($row, (string) ($fieldMap['phone'] ?? ''), [
             'phone', 'mobile', 'phone_number', 'mobile_number', 'contact_number', 'whatsapp', 'tel', 'phone_e164',
+            'customer.phone', 'customer.mobile', 'shipping.phone', 'billing.phone',
         ]);
         $email = self::pickValue($row, (string) ($fieldMap['email'] ?? ''), [
-            'email', 'email_address', 'mail',
+            'email', 'email_address', 'mail', 'customer.email', 'billing.email',
         ]);
         $city = self::pickValue($row, (string) ($fieldMap['city'] ?? ''), [
-            'city', 'location', 'work_location', 'area', 'state',
+            'city', 'location', 'work_location', 'area', 'state', 'customer.city', 'shipping.city', 'billing.city',
         ]);
         $externalId = self::pickValue($row, (string) ($fieldMap['external_id'] ?? ''), [
             'external_id', 'crm_lead_id', 'lead_id', 'id', 'record_id', 'order_id', 'invoice_id', 'ticket_id',

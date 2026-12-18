@@ -58,10 +58,19 @@ final class LeadIngestionService
             return ['ok' => false, 'error' => 'Phone number must be a valid local (10-digit) or international E.164 number.'];
         }
         if ($email !== '' && filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
-            return ['ok' => false, 'error' => 'Invalid email format.'];
+            $email = '';
         }
 
         $deptName = Sanitizer::cleanString((string) ($input['department'] ?? 'HR Calling'), 100);
+        $deptAliases = [
+            'failed payment' => 'Field Payment',
+            'feedback & complaints' => 'Feedback',
+            'feedback and complaints' => 'Feedback',
+            'complaints' => 'Feedback',
+            'parcel on the way' => 'Parcel',
+            'parcel hold' => 'Parcel',
+        ];
+        $deptName = $deptAliases[strtolower($deptName)] ?? $deptName;
         $dept = $this->departments->findByName($deptName);
         if ($dept === null) {
             return ['ok' => false, 'error' => 'Target department is unavailable or disabled.'];
@@ -96,13 +105,24 @@ final class LeadIngestionService
                 ? 'crm:' . ($connectorId !== null ? 'connector:' . $connectorId : 'key:' . (int) $apiKeyId)
                     . ':contact:' . hash('sha256', $phoneE164 . '|' . mb_strtolower($name))
                 : '');
-        $customFields = $input['custom_fields'] ?? [];
-        if (!is_array($customFields) || count($customFields) > 50) {
-            return ['ok' => false, 'error' => 'custom_fields must be an object with no more than 50 fields.'];
+        $rawCustomFields = $input['custom_fields'] ?? [];
+        if (!is_array($rawCustomFields)) {
+            $rawCustomFields = [];
         }
-        foreach ($customFields as $key => $value) {
-            if (!is_string($key) || !preg_match('/^[A-Za-z][A-Za-z0-9_]{0,63}$/', $key) || (!is_scalar($value) && $value !== null)) {
-                return ['ok' => false, 'error' => 'custom_fields keys must be valid names and values must be scalar or null.'];
+        $customFields = [];
+        foreach ($rawCustomFields as $key => $value) {
+            if (count($customFields) >= 50 || !is_string($key)) {
+                continue;
+            }
+            $cleanKey = preg_replace('/[^A-Za-z0-9_]/', '_', trim($key));
+            if (!is_string($cleanKey) || $cleanKey === '' || !preg_match('/^[A-Za-z][A-Za-z0-9_]{0,63}$/', $cleanKey)) {
+                continue;
+            }
+            if (is_array($value)) {
+                $encoded = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                $customFields[$cleanKey] = $encoded !== false ? mb_substr($encoded, 0, 500) : '';
+            } elseif (is_scalar($value) || $value === null) {
+                $customFields[$cleanKey] = $value;
             }
         }
         $isOrder = in_array($resolvedDeptName, OrderWorkflow::DEPARTMENTS, true);
