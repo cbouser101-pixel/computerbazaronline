@@ -294,6 +294,14 @@ $stageDotClass = static function (string $st): string {
                     <?php endforeach; ?>
                 </select>
             <?php endif; ?>
+            <?php if ($isHrCalling): ?>
+                <select name="stage" class="form-control" data-auto-submit="1" aria-label="Filter by status">
+                    <option value="">All Statuses</option>
+                    <?php foreach (['Not Called', 'Queued', 'Calling', 'Pending Call', 'Call Received', 'Call Failed', 'Dispatch Failed', 'Not Received', 'Today Not Received', 'Old Pending Followup', 'Interview Interested', 'Not Interested', 'Wrong Number', 'Retry Needed', 'Followup Due', 'Do Not Call'] as $stFilterOpt): ?>
+                        <option value="<?= $e($stFilterOpt) ?>" <?= $stageFilter === $stFilterOpt ? 'selected' : '' ?>><?= $e($stFilterOpt) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            <?php endif; ?>
             <select id="deptSortSel" name="sort" class="form-control" data-auto-submit="1" aria-label="Sort order">
                 <option value="latest_call" <?= $sort === 'latest_call' ? 'selected' : '' ?>>Sort: Latest activity</option>
                 <option value="id_desc" <?= $sort === 'id_desc' ? 'selected' : '' ?>>Sort: Newest lead</option>
@@ -550,7 +558,7 @@ endif; ?>
                     <th>Lead / Phone</th>
                     <th>Stage &amp; Outcome</th>
                     <th>Duration</th>
-                    <th>Summary &amp; Audio</th>
+                    <th><?= $isHrCalling ? 'Notes &amp; Audio' : 'Summary &amp; Audio' ?></th>
                     <?php if ($isHrCalling): ?>
                         <th>HR Interview</th>
                     <?php endif; ?>
@@ -687,8 +695,16 @@ endif; ?>
                                     <span class="mono"><strong><?= $durSec ?>s</strong></span>
                                 </div>
                             </td>
-                            <td data-label="Summary &amp; Audio">
-                                <div class="la-summary-clamp"><?= $e((string) ($lead['interest_summary'] ?: ($lead['ai_notes'] ?: 'Pending call'))) ?></div>
+                            <td data-label="Notes &amp; Audio">
+                                <?php
+                                $noteText = trim((string) ($lead['ai_notes'] ?? ''));
+                                $summaryText = trim((string) ($lead['interest_summary'] ?? ''));
+                                $displayNote = $summaryText !== '' ? $summaryText : ($noteText !== '' ? $noteText : 'Pending call');
+                                ?>
+                                <div class="la-summary-clamp"><?= $e($displayNote) ?></div>
+                                <?php if ($noteText !== '' && $summaryText !== '' && $noteText !== $summaryText): ?>
+                                    <div class="text-muted la-summary-clamp mt-4"><?= $e($noteText) ?></div>
+                                <?php endif; ?>
                                 <?php if ($leadCalls !== [] || $transcriptTurns !== [] || $hasRecording): ?>
                                     <button type="button" class="btn btn-secondary btn-sm mt-12" data-view-transcript data-lead-json="<?= $e($leadPayload) ?>">
                                         <?php if ($leadCalls !== []): ?>
