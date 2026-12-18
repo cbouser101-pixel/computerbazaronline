@@ -175,8 +175,11 @@ $hasOutboundPhone = $effectiveDisplayPhone !== '';
             <div class="la-search-input-wrap">
                 <input id="ivSearchQ" name="q" type="search" value="<?= $e($search) ?>" class="form-control" placeholder="Search candidate, phone, city, notes...">
             </div>
-            <input id="ivScheduledDate" name="scheduled_date" type="date" value="<?= $e($scheduledDate) ?>" class="form-control" aria-label="Interview scheduled date" title="Scheduled date">
-            <input name="interest_date" type="date" value="<?= $e($interestDate) ?>" class="form-control" aria-label="Interested call date" title="Interested call date">
+            <div class="la-date-pair">
+                <input id="ivScheduledDate" name="scheduled_date" type="date" value="<?= $e($scheduledDate) ?>" class="form-control" aria-label="Interview scheduled date" title="Scheduled date">
+                <span class="text-muted">to</span>
+                <input name="interest_date" type="date" value="<?= $e($interestDate) ?>" class="form-control" aria-label="Interested call date" title="Interested call date">
+            </div>
             <select id="ivBranchSel" name="branch" class="form-control" data-auto-submit="1" aria-label="Branch">
                 <option value="">All Branches</option>
                 <?php foreach ($branches as $br): ?>
