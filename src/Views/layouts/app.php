@@ -36,7 +36,7 @@ $renderNav = static function () use ($e, $user, $departments, $activeNav): strin
             continue;
         }
         $dName = (string) $dept['name'];
-        if (strcasecmp($dName, 'Complaints') === 0) {
+        if (in_array(strtolower($dName), ['complaints', 'accounts'], true)) {
             continue;
         }
         $displayNavName = strcasecmp($dName, 'Feedback') === 0 ? 'Feedback & Complaints' : $dName;
