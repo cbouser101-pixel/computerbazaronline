@@ -16,7 +16,7 @@ $deptName = (string) $dept['name'];
 $deptId = (int) $dept['id'];
 $isSales = strcasecmp($deptName, 'Sales') === 0;
 $isFeedback = $deptName === 'Feedback';
-$displayTitle = $isSales ? 'Sales & Failed Payment' : $deptName;
+$displayTitle = $isFeedback ? 'Feedback & Complaints' : $deptName;
 
 $canManageCampaigns = RbacPolicy::can($user, 'campaigns.manage');
 $canLaunch = RbacPolicy::can($user, 'campaigns.launch');
@@ -155,12 +155,18 @@ if ($isSales && $subType === 'Failed Payment') {
 }
 
 if ($isFeedback) {
-    $cards = [['Total Feedback', (int) ($filterCounts['total'] ?? 0), 'Orders in selected filters', 'blue', $buildUrl([], ['stage']), $stageFilter === '']];
-    foreach (['Pending Feedback', 'Scheduled Call', 'Call Due', 'Dispatch Failed', 'Call Failed', 'Not Received', 'Satisfied', 'Not Satisfied', 'Complaint Registered', 'Resolved'] as $feedbackStage) {
-        $cards[] = [$feedbackStage, (int) ($filterCounts[$feedbackStage] ?? 0), 'Order feedback in selected filters', 'cyan', $buildUrl(['stage' => $feedbackStage]), $stageFilter === $feedbackStage];
+    $cards = [['Total Feedback & Complaints', (int) ($filterCounts['total'] ?? 0), 'Records in selected filters', 'blue', $buildUrl([], ['stage']), $stageFilter === '']];
+    foreach (['Pending Feedback', 'Scheduled Call', 'Call Due', 'Dispatch Failed', 'Call Failed', 'Not Received', 'Satisfied', 'Not Satisfied', 'Complaint Registered', 'Open', 'In Progress', 'Waiting for Customer', 'Escalated', 'Resolved'] as $feedbackStage) {
+        $cards[] = [$feedbackStage, (int) ($filterCounts[$feedbackStage] ?? 0), 'Feedback & complaints in selected filters', 'cyan', $buildUrl(['stage' => $feedbackStage]), $stageFilter === $feedbackStage];
     }
 }
-$typeTabs = $isFeedback ? [] : ($isSales
+$typeTabs = $isFeedback
+    ? [
+        '' => ['label' => 'All Feedback & Complaints', 'cnt' => (int) ($typeCounts[''] ?? 0)],
+        'Feedback' => ['label' => 'Feedback', 'cnt' => (int) ($typeCounts['Feedback'] ?? 0)],
+        'Complaints' => ['label' => 'Complaints', 'cnt' => (int) ($typeCounts['Complaints'] ?? 0)],
+    ]
+    : ($isSales
     ? [
         '' => ['label' => 'All Sales', 'cnt' => (int) ($board['total_data'] ?? 0)],
         'Sales Customer' => ['label' => 'Sales Customer', 'cnt' => (int) ($board['sales_customer_count'] ?? 0)],

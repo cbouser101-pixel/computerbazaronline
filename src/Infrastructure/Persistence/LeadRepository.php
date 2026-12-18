@@ -488,6 +488,10 @@ final class LeadRepository
             $clauses[] = "(l.department_stage = 'Hold' OR l.custom_fields_json LIKE '%\"lead_type\":\"Hold\"%')";
         } elseif ($subType === 'On the Way') {
             $clauses[] = "(l.department_stage != 'Hold' AND (l.custom_fields_json IS NULL OR l.custom_fields_json NOT LIKE '%\"lead_type\":\"Hold\"%'))";
+        } elseif ($subType === 'Complaints') {
+            $clauses[] = "(l.department_stage IN ('Complaint Registered','Open','In Progress','Waiting for Customer','Escalated') OR l.custom_fields_json LIKE '%\"lead_type\":\"Complaints\"%')";
+        } elseif ($subType === 'Feedback') {
+            $clauses[] = "(l.department_stage NOT IN ('Complaint Registered','Open','In Progress','Waiting for Customer','Escalated') AND (l.custom_fields_json IS NULL OR l.custom_fields_json NOT LIKE '%\"lead_type\":\"Complaints\"%'))";
         }
         if (!empty($filters['exclude_completed_interviews'])) {
             $clauses[] = "NOT EXISTS (SELECT 1 FROM `interviews` icomp WHERE icomp.lead_id = l.id AND icomp.stage = 'Completed')";

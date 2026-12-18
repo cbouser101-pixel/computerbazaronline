@@ -46,8 +46,8 @@ final class DepartmentController
 
         $deptId = (int) $dept['id'];
         $deptName = (string) $dept['name'];
-        if (strcasecmp($deptName, 'Field Payment') === 0) {
-            return Response::redirect('/department?name=Sales&sub_type=Failed+Payment');
+        if (strcasecmp($deptName, 'Complaints') === 0) {
+            return Response::redirect('/department?name=Feedback&sub_type=Complaints');
         }
         $syncStatus = null;
         if (PHP_SAPI !== 'cli' && in_array($deptName, ['HR Calling', 'HR Interview'], true)) {
@@ -244,7 +244,9 @@ final class DepartmentController
             $subType = '';
         } elseif ($deptName === 'Parcel' && !in_array($subType, StageCatalog::PARCEL_TYPES, true)) {
             $subType = '';
-        } elseif (!in_array($deptName, ['Sales', 'Parcel'], true)) {
+        } elseif ($deptName === 'Feedback' && !in_array($subType, StageCatalog::FEEDBACK_TYPES, true)) {
+            $subType = '';
+        } elseif (!in_array($deptName, ['Sales', 'Parcel', 'Feedback'], true)) {
             $subType = '';
         }
         if ($deptName === 'Parcel' && $subType === 'Hold') {
@@ -463,7 +465,12 @@ final class DepartmentController
             ? $this->c->leadRepo->salesParcelBoardCounts($filters)
             : [];
         $typeCounts = [];
-        foreach ($deptName === 'Parcel' ? ['', 'On the Way', 'Hold'] : ($deptName === 'Sales' ? ['', 'Sales Customer', 'Failed Payment'] : []) as $type) {
+        $typeList = $deptName === 'Parcel'
+            ? ['', 'On the Way', 'Hold']
+            : ($deptName === 'Sales'
+                ? ['', 'Sales Customer', 'Failed Payment']
+                : ($deptName === 'Feedback' ? ['', 'Feedback', 'Complaints'] : []));
+        foreach ($typeList as $type) {
             $typeCounts[$type] = $this->c->leadRepo->countForFilter(array_merge($filters, ['stage' => '', 'sub_type' => $type]));
         }
 

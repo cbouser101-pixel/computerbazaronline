@@ -36,10 +36,10 @@ $renderNav = static function () use ($e, $user, $departments, $activeNav): strin
             continue;
         }
         $dName = (string) $dept['name'];
-        if (strcasecmp($dName, 'Field Payment') === 0) {
+        if (strcasecmp($dName, 'Complaints') === 0) {
             continue;
         }
-        $displayNavName = strcasecmp($dName, 'Sales') === 0 ? 'Sales & Failed Payment' : $dName;
+        $displayNavName = strcasecmp($dName, 'Feedback') === 0 ? 'Feedback & Complaints' : $dName;
         $isActive = $activeNav === ('dept:' . $dept['slug']);
         if ($dName === 'Parcel') {
             foreach (['On the Way' => 'Parcel On the Way', 'Hold' => 'Parcel Hold'] as $parcelType => $parcelLabel): ?>

@@ -73,8 +73,14 @@ final class StageCatalog
         'Accounts' => ['Payment Pending', 'Payment Received', 'Payment Failed', 'Refund Pending', 'Reconciled'],
         'Sales' => ['Sales Customer', 'Failed Payment', 'Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Order Done', 'Final Customer Next Day', 'Old Pending Followup', 'Not Interested', 'Wrong Number'],
         'Field Payment' => ['Pending Payment', 'Payment Received', 'Payment Failed', 'Disputed'],
-        'Feedback' => ['Pending Feedback', 'Satisfied', 'Not Satisfied', 'Complaint Registered', 'Resolved'],
+        'Feedback' => ['Pending Feedback', 'Satisfied', 'Not Satisfied', 'Complaint Registered', 'Open', 'In Progress', 'Waiting for Customer', 'Escalated', 'Resolved'],
         'Complaints' => ['Open', 'In Progress', 'Waiting for Customer', 'Resolved', 'Escalated'],
+    ];
+
+    /** @var list<string> */
+    public const FEEDBACK_TYPES = [
+        'Feedback',
+        'Complaints',
     ];
 
     /** @var list<string> */
