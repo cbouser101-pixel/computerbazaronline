@@ -8,6 +8,7 @@ use LeadOps\Core\Database;
 use LeadOps\Core\Logger;
 use LeadOps\Domain\Call\VozonAgentStatus;
 use LeadOps\Domain\Department\OrderWorkflow;
+use LeadOps\Domain\Department\OrderAgentRouting;
 use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Infrastructure\Persistence\AuditRepository;
 use LeadOps\Infrastructure\Persistence\CallRepository;
@@ -162,10 +163,24 @@ final class CallDispatchService
             $agentId = ($campaignId !== null && !empty($job['camp_agent_id']))
                 ? (string) $job['camp_agent_id']
                 : (string) $job['dept_agent_id'];
+            if ((string) $job['department_name'] === 'Parcel') {
+                $agentId = (string) $job['dept_agent_id'];
+            }
+            $agentId = OrderAgentRouting::agentId((string) $job['department_name'], $orderFields,
+                (string) $job['department_stage'], $agentId, $agentsResp['agents']);
             if ($agentId === '' || !isset($liveAgents[$agentId])) {
                 $result['waiting']++;
                 $result['last_error'] = 'The campaign agent is not Live in Vozon.';
                 $this->jobs->markWaiting($jobId, 'Assigned department/campaign agent is unavailable or not configured');
+                continue;
+            }
+            $resolvedPhone = method_exists($this->vozon, 'resolveOutboundPhoneNumber')
+                ? $this->vozon->resolveOutboundPhoneNumber($agentId)
+                : ['id' => '', 'number' => $agentPhones[$agentId] ?? ''];
+            if (trim((string) ($resolvedPhone['id'] ?? '')) === ''
+                && trim((string) ($agentPhones[$agentId] ?? $resolvedPhone['number'] ?? '')) === '') {
+                $this->jobs->markWaiting($jobId, "Waiting for a Ready outbound number assigned to '{$liveAgents[$agentId]}' in Vozon", Clock::utcAfterSeconds(300));
+                $result['waiting']++;
                 continue;
             }
 
@@ -205,9 +220,6 @@ final class CallDispatchService
             $metadata['agentId'] = $agentId;
             $metadata['agentName'] = $agentName;
 
-            $resolvedPhone = method_exists($this->vozon, 'resolveOutboundPhoneNumber')
-                ? $this->vozon->resolveOutboundPhoneNumber($agentId)
-                : ['id' => '', 'number' => $agentPhones[$agentId] ?? ''];
             $phoneNumberId = (string) ($resolvedPhone['id'] ?? '');
             $agentOwnPhone = trim((string) ($agentPhones[$agentId] ?? '')) !== ''
                 ? trim((string) $agentPhones[$agentId])
@@ -333,6 +345,10 @@ final class CallDispatchService
             return ['success' => false, 'http_code' => $agentsResp['http_code'] ?: 503, 'error' => $agentsResp['error']];
         }
         $deptName = (string) ($callingDepartment['name'] ?? $lead['department_name'] ?? '');
+        $agentId = OrderAgentRouting::agentId($deptName, $orderFields, (string) $lead['department_stage'], $agentId, $agentsResp['agents']);
+        if ($deptName === 'Parcel' && ($orderFields['workflow_stage'] ?? $orderFields['lead_type'] ?? $lead['department_stage']) === 'Hold' && $agentId === '') {
+            return ['success' => false, 'http_code' => 422, 'error' => 'HOLD agent is not available in Vozon.'];
+        }
         $agentName = $agentId;
         $agentPhone = '';
         $agentIsLive = false;
@@ -377,7 +393,7 @@ final class CallDispatchService
             : ['id' => '', 'number' => $agentPhone];
         $phoneNumberId = (string) ($resolvedPhone['id'] ?? '');
         $effectivePhone = $agentPhone !== '' ? $agentPhone : (string) ($resolvedPhone['number'] ?? '');
-        if (strcasecmp($deptName, 'HR Interview') === 0 && $effectivePhone === '' && $phoneNumberId === '') {
+        if ($effectivePhone === '' && $phoneNumberId === '') {
             return [
                 'success' => false,
                 'http_code' => 422,

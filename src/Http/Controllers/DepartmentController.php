@@ -8,6 +8,7 @@ use LeadOps\Core\Container;
 use LeadOps\Core\Request;
 use LeadOps\Core\Response;
 use LeadOps\Domain\Department\StageCatalog;
+use LeadOps\Domain\Department\OrderAgentRouting;
 use LeadOps\Domain\Lead\SourceCatalog;
 use LeadOps\Security\RbacPolicy;
 
@@ -139,10 +140,10 @@ final class DepartmentController
             $ivVozonAgents = [];
             $sharedOutboundPhone = '';
             if ($this->c->vozon->isConfigured()) {
-                $ivAgentRes = method_exists($this->c->vozon, 'cachedAgentsResult')
-                    ? $this->c->vozon->cachedAgentsResult()
-                    : $this->c->vozon->listAgents();
+                $ivAgentRes = $this->c->vozon->listAgents();
                 $ivVozonAgents = $ivAgentRes['agents'] ?? [];
+                $this->c->syncService->bindDiscoveredAgentsToDepartments($ivVozonAgents);
+                $dept = $this->c->deptRepo->findByName($deptName) ?? $dept;
                 $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($ivVozonAgents, (string) ($dept['vozon_agent_id'] ?? ''));
             }
 
@@ -195,13 +196,11 @@ final class DepartmentController
 
         $vozonAgentResult = null;
         if ($this->c->vozon->isConfigured()) {
-            $vozonAgentResult = method_exists($this->c->vozon, 'cachedAgentsResult')
-                ? $this->c->vozon->cachedAgentsResult()
-                : $this->c->vozon->listAgents();
+            $vozonAgentResult = $this->c->vozon->listAgents();
         }
         $vozonAgents = $vozonAgentResult['agents'] ?? [];
         $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($vozonAgents, (string) ($dept['vozon_agent_id'] ?? ''));
-        if ($vozonAgents !== [] && (trim((string) ($dept['vozon_agent_id'] ?? '')) === '' || $sharedOutboundPhone === '')) {
+        if ($vozonAgents !== []) {
             $this->c->syncService->bindDiscoveredAgentsToDepartments($vozonAgents);
             $dept = $this->c->deptRepo->findByName($deptName) ?? $dept;
             $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($vozonAgents, (string) ($dept['vozon_agent_id'] ?? ''));
@@ -224,6 +223,11 @@ final class DepartmentController
             $subType = '';
         } elseif (!in_array($deptName, ['Sales', 'Parcel'], true)) {
             $subType = '';
+        }
+        if ($deptName === 'Parcel' && $subType === 'Hold') {
+            $holdAgentId = OrderAgentRouting::agentId('Parcel', ['workflow_stage' => 'Hold'], 'Hold', (string) ($dept['vozon_agent_id'] ?? ''), $vozonAgents);
+            $dept['vozon_agent_id'] = $holdAgentId;
+            $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($vozonAgents, $holdAgentId);
         }
         $stageFilter = $req->query('stage', $req->query('status'));
         $extraFilterStages = array_unique(array_merge(StageCatalog::CALL_STATUSES, ['Not Called', 'Queued', 'Scheduled Call', 'Call Due', 'Dispatch Failed', 'Today Not Received', 'Old Pending Followup', 'Retry Needed', 'Followup Due', 'Do Not Call'], $deptName === 'HR Calling' ? ['Calling'] : []));

@@ -1066,11 +1066,19 @@ final class VozonSyncService
             $curAgent = trim((string) ($deptRow['vozon_agent_id'] ?? ''));
             $curAgentObj = $curAgent !== '' ? ($agentById[$curAgent] ?? null) : null;
             $curHasPhone = $curAgentObj !== null && trim((string) ($curAgentObj['phone'] ?? '')) !== '';
+            $explicitRoute = match (strtolower($aname)) {
+                'ai hr calling' => 'HR Calling',
+                'hr interview calling' => 'HR Interview',
+                'parcel on the wey', 'parcel on the way' => 'Parcel',
+                'sales +order failed' => 'Sales',
+                default => '',
+            };
             $shouldUpgradeWithPhone = $isUsable && $hasPhone && !$curHasPhone
                 && in_array($targetDeptName, ['HR Calling', 'Parcel', 'Sales', 'Accounts', 'Field Payment', 'Feedback', 'Complaints'], true);
             $shouldUpgradeHrInterview = $targetDeptName === 'HR Interview' && $isUsable && stripos($aname, 'interview') !== false
                 && ($curAgentObj === null || stripos((string) ($curAgentObj['name'] ?? ''), 'interview') === false);
-            if ($curAgent === '' || !isset($liveIds[$curAgent]) || $shouldUpgradeWithPhone || $shouldUpgradeHrInterview) {
+            if ($curAgent === '' || !isset($liveIds[$curAgent]) || $shouldUpgradeWithPhone || $shouldUpgradeHrInterview
+                || ($isUsable && $explicitRoute === $targetDeptName && $curAgent !== $aid)) {
                 $this->departments->updateSettings(
                     (int) $deptRow['id'],
                     (string) $deptRow['calling_start'],

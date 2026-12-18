@@ -50,6 +50,7 @@ if ($boundAgentLabel === 'Not connected' && $boundAgentId !== '') {
     $boundAgentLabel = 'Agent · ' . substr($boundAgentId, -6);
 }
 $effectiveDisplayPhone = $boundAgentPhone !== '' ? $boundAgentPhone : $sharedOutboundPhone;
+$hasOutboundRoute = $boundAgentId !== '' && $effectiveDisplayPhone !== '';
 
 $todayLabel = Clock::istNow()->format('j M');
 $yesterdayLabel = Clock::istNow()->modify('-1 day')->format('j M');
@@ -195,12 +196,12 @@ $stageOptions = StageCatalog::stagesFor($deptName);
 
         <div class="la-toolbar-right">
             <?php if (RbacPolicy::can($user, 'leads.create')): ?><button type="button" class="btn btn-secondary btn-sm" data-open-dialog="orderInputDialog">+ Add <?= $isFeedback ? 'Feedback' : 'Order' ?></button><?php endif; ?>
-            <span class="stage-pill pill-dot-info" title="Connected Vozon agent &amp; outbound number">
+            <span class="stage-pill <?= $hasOutboundRoute ? 'pill-dot-info' : 'pill-dot-muted' ?>" title="Vozon agent and outbound number">
                 <i class="dot"></i>
-                <span>Agent: <strong><?= $e($boundAgentLabel) ?></strong><?= $effectiveDisplayPhone !== '' ? (' · ' . $e($effectiveDisplayPhone)) : '' ?></span>
+                <span>Agent: <strong><?= $e($boundAgentLabel) ?></strong> · <?= $hasOutboundRoute ? $e($effectiveDisplayPhone) : 'No number connected' ?></span>
             </span>
             <button type="button" class="btn btn-secondary btn-sm" data-open-dialog="deptCampaignDrawer">Campaigns (<?= count($campaigns) ?>)</button>
-            <?php if ($canLaunch): ?>
+            <?php if ($canLaunch && $hasOutboundRoute): ?>
                 <button type="button" id="btnOpenCallBatch" class="btn la-btn-call" data-default-count="<?= (int) $callableCount ?>">
                     <span class="dot dot-warning"></span>
                     Call (<span id="callBatchCountBadge"><?= (int) $callableCount ?></span>)
@@ -441,7 +442,7 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                             </td>
                             <td data-label="Actions">
                                 <div class="inline-form">
-                                    <?php if ($canLaunch && !$dnc && $callReady): ?>
+                                    <?php if ($canLaunch && $hasOutboundRoute && !$dnc && $callReady): ?>
                                         <button type="button" class="btn btn-primary btn-sm" data-trigger-call data-lead-id="<?= $lid ?>" data-call-department="<?= $e($deptName) ?>" data-lead-name="<?= $e((string) $lead['name']) ?>" data-lead-phone="<?= $e($phone) ?>">Call</button>
                                     <?php endif; ?>
                                     <button type="button" class="btn btn-secondary btn-sm" data-view-transcript data-lead-json="<?= $e($detailsPayload) ?>">Details</button>

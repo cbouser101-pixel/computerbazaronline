@@ -53,12 +53,12 @@ final class VozonClient implements VozonClientInterface
     {
         if (!$bypassCache) {
             if ($this->agentsCache !== null && (time() - $this->agentsCache['fetched_at']) < self::AGENTS_CACHE_TTL_SECONDS) {
-                return ['success' => true, 'agents' => $this->agentsCache['agents'], 'error' => '', 'http_code' => 200];
+                return ['success' => true, 'agents' => $this->withAssignedPhones($this->agentsCache['agents']), 'error' => '', 'http_code' => 200];
             }
             $cached = $this->readSharedAgentsCache();
             if ($cached !== null) {
                 $this->agentsCache = $cached;
-                return ['success' => true, 'agents' => $cached['agents'], 'error' => '', 'http_code' => 200];
+                return ['success' => true, 'agents' => $this->withAssignedPhones($cached['agents']), 'error' => '', 'http_code' => 200];
             }
         }
 
@@ -87,7 +87,31 @@ final class VozonClient implements VozonClientInterface
 
         $this->agentsCache = ['fetched_at' => time(), 'agents' => $agents];
         $this->writeSharedAgentsCache($this->agentsCache);
-        return ['success' => true, 'agents' => $agents, 'error' => '', 'http_code' => 200];
+        return ['success' => true, 'agents' => $this->withAssignedPhones($agents), 'error' => '', 'http_code' => 200];
+    }
+
+    /** @param list<array<string, mixed>> $agents */
+    private function withAssignedPhones(array $agents): array
+    {
+        $numbers = $this->listPhoneNumbers(false);
+        if (!$numbers['success']) {
+            return $agents;
+        }
+        $phones = [];
+        foreach ($numbers['numbers'] as $number) {
+            $direction = strtolower(trim((string) ($number['direction'] ?? '')));
+            $status = strtolower(trim((string) ($number['status'] ?? '')));
+            $agentId = trim((string) ($number['agent_id'] ?? ''));
+            if ($agentId !== '' && in_array($direction, ['outbound', 'both'], true)
+                && in_array($status, ['ready', 'active'], true)) {
+                $phones[$agentId] = trim((string) ($number['number'] ?? ''));
+            }
+        }
+        foreach ($agents as &$agent) {
+            $agent['phone'] = $phones[(string) ($agent['id'] ?? '')] ?? '';
+        }
+        unset($agent);
+        return $agents;
     }
 
     /**
