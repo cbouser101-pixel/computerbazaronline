@@ -2601,8 +2601,8 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
 
     $ivBeforePage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview'], [], [], []));
     $t->assertTrue(str_contains($ivBeforePage->body(), '3 calls'), 'HR Interview card must show 3 calls count on candidate phone');
-    $t->assertTrue(!str_contains($ivBeforePage->body(), 'Today Interview Done'), 'HR Interview must remove Today Interview Done card');
-    $t->assertTrue(str_contains($ivBeforePage->body(), 'Interview Completed'), 'HR Interview must show Interview Completed filter');
+    $t->assertTrue(str_contains($ivBeforePage->body(), 'Today Interview Done'), 'HR Interview must show Today Interview Done card');
+    $t->assertTrue(str_contains($ivBeforePage->body(), 'Completed'), 'HR Interview must show Completed filter');
 
     $completeRes = $kernel->handle(new Request('POST', '/interviews/update', [], [
         '_csrf' => $csrf,
@@ -2658,7 +2658,7 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
     $t->assertSame(200, $hrDefaultPage->status());
     $t->assertTrue(str_contains($hrDefaultPage->body(), 'From CRM'), 'HR Calling must display From CRM filter pill');
     $t->assertTrue(str_contains($hrDefaultPage->body(), 'CRM Fresh Candidate'), 'Queued CRM candidate must appear in the default unified list');
-    $t->assertTrue(!str_contains($hrDefaultPage->body(), 'Today Interview Done'), 'HR Calling must remove Today Interview Done card');
+    $t->assertTrue(str_contains($hrDefaultPage->body(), 'Today Interview Done'), 'HR Calling must show Today Interview Done card');
 
     $hrCrmPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'crm' => '1'], [], [], []));
     $t->assertSame(200, $hrCrmPage->status());
@@ -2666,7 +2666,7 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
     $t->assertTrue(str_contains($hrCrmPage->body(), 'Queued'), 'CRM lead with automatic call job must show Queued status');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'badge-success">From CRM</span>'), 'CRM lead must display From CRM badge');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'class="call-card-grid hr-candidate-grid"'), 'From CRM view must render unified call-log-card layout');
-    $t->assertTrue(str_contains($hrCrmPage->body(), 'class="hr-report-grid"'), 'HR Calling must render the 9 colored report cards');
+    $t->assertTrue(str_contains($hrCrmPage->body(), 'class="hr-report-grid'), 'HR Calling must render the colored report cards');
     $t->assertTrue(!str_contains($hrCrmPage->body(), 'ALL CANDIDATES'), 'Removed redundant Candidate activity filter cards');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'crm-status-menu-' . $crmLeadId), 'HR Calling card must include manual Update Status button');
     $t->assertTrue(str_contains($hrCrmPage->body(), 'origin=crm&amp;view=contacts&amp;date_preset=today') || str_contains($hrCrmPage->body(), 'origin=crm&amp;date_preset=today'), 'Date filters must preserve CRM origin');
