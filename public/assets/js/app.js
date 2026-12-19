@@ -1418,7 +1418,10 @@
                 var iu = new URL(itemHref, window.location.href);
                 var samePath = iu.pathname === targetUrl.pathname;
                 if (iu.pathname === '/department') {
-                    samePath = samePath && iu.searchParams.get('name') === targetUrl.searchParams.get('name');
+                    var itemSub = iu.searchParams.get('sub_type') || '';
+                    var targetSub = targetUrl.searchParams.get('sub_type') || '';
+                    samePath = samePath && iu.searchParams.get('name') === targetUrl.searchParams.get('name')
+                        && (itemSub === '' ? targetSub === '' : itemSub === targetSub);
                 }
                 item.classList.toggle('active', samePath);
             });
