@@ -157,7 +157,7 @@ $deptName = $selectedDept ? (string) $selectedDept['name'] : '';
                             </td>
                             <td data-label="Status"><span class="badge badge-info"><?= $e((string) $c['status']) ?></span></td>
                             <td data-label="Duration" class="mono"><?= $e(CallController::formatMmss((int) $c['duration_sec'])) ?></td>
-                            <td data-label="Started"><?= $e(Clock::formatUtcToIst((string) $c['started_at'], 'M d, H:i')) ?></td>
+                            <td data-label="Started"><?= $e(Clock::formatUtcToIst((string) $c['started_at'], 'M d, g:i A')) ?></td>
                             <td data-label="Details">
                                 <div class="flex-gap">
                                     <button type="button" class="btn btn-secondary btn-sm" data-toggle-drawer="call-drawer-<?= $cid ?>" aria-expanded="false" aria-controls="call-drawer-<?= $cid ?>">Inspect</button>

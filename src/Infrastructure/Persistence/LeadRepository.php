@@ -445,6 +445,9 @@ final class LeadRepository
         } elseif ($stage === 'Followup Due') {
             $clauses[] = "l.do_not_call = 0 AND l.follow_up_date IS NOT NULL AND l.follow_up_date <> '' AND l.follow_up_date <= ?";
             $params[] = Clock::istTodayDate();
+        } elseif ($stage === 'Not Received / Call Failed') {
+            $state = $hrCallingDeptId > 0 ? $this->hrActivityStateSql() : 'l.call_status';
+            $clauses[] = "($state IN ('Not Received', 'Call Failed'))";
         } elseif ($stage === 'Retry Needed') {
             $state = $hrCallingDeptId > 0 ? $this->hrActivityStateSql() : 'l.call_status';
             $clauses[] = "l.do_not_call = 0 AND ($state IN ('Call Failed','Not Received','Dispatch Failed'))";

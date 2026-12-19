@@ -87,7 +87,7 @@ $recentUrl = '/department?' . http_build_query(array_merge($currentParams, ['vie
 $calToggleUrl = '/department?' . http_build_query(array_merge($currentParams, ['cal' => $showCalendar ? '0' : '1', 'cal_month' => $calMonth]));
 $defaultCampName = $deptName
     . ($stageFilter !== '' ? ' · ' . $stageFilter : '')
-    . ' · ' . Clock::formatUtcToIst(Clock::utcNow(), 'd M H:i');
+    . ' · ' . Clock::formatUtcToIst(Clock::utcNow(), 'd M g:i A');
 
 $callableCount = (int) ($callableCount ?? 0);
 $totalLeads = max(0, (int) ($stats['total'] ?? 0));
@@ -297,7 +297,7 @@ $stageDotClass = static function (string $st): string {
             <?php if ($isHrCalling): ?>
                 <select name="stage" class="form-control" data-auto-submit="1" aria-label="Filter by status">
                     <option value="">All Statuses</option>
-                    <?php foreach (['Not Called', 'Queued', 'Calling', 'Pending Call', 'Call Received', 'Call Failed', 'Dispatch Failed', 'Not Received', 'Today Not Received', 'Old Pending Followup', 'Interview Interested', 'Not Interested', 'Wrong Number', 'Retry Needed', 'Followup Due', 'Do Not Call'] as $stFilterOpt): ?>
+                    <?php foreach (['Not Called', 'Queued', 'Calling', 'Pending Call', 'Call Received', 'Not Received / Call Failed', 'Dispatch Failed', 'Today Not Received', 'Old Pending Followup', 'Interview Interested', 'Not Interested', 'Wrong Number', 'Retry Needed', 'Followup Due', 'Do Not Call'] as $stFilterOpt): ?>
                         <option value="<?= $e($stFilterOpt) ?>" <?= $stageFilter === $stFilterOpt ? 'selected' : '' ?>><?= $e($stFilterOpt) ?></option>
                     <?php endforeach; ?>
                 </select>
@@ -601,7 +601,7 @@ endif; ?>
                                 'call_id' => (int) $historyCall['id'],
                                 'call_status' => (string) $historyCall['status'],
                                 'call_duration' => (int) ($historyCall['duration_sec'] ?? 0),
-                                'call_started' => Clock::formatUtcToIst((string) $historyCall['started_at'], 'M d, H:i'),
+                                'call_started' => Clock::formatUtcToIst((string) $historyCall['started_at'], 'M d, g:i A'),
                                 'agent_name' => (string) ($historyCall['agent_name'] ?? ''),
                                 'interest_summary' => $historySummary,
                                 'transcript' => $historyTranscript,
@@ -624,7 +624,7 @@ endif; ?>
                             'call_id' => $primaryCall ? $primaryCall['call_id'] : ($lead['call_id'] ? (int) $lead['call_id'] : null),
                             'call_status' => $primaryCall['call_status'] ?? $st,
                             'call_duration' => $primaryCall['call_duration'] ?? $durSec,
-                            'call_started' => $primaryCall['call_started'] ?? Clock::formatUtcToIst((string) (!empty($lead['latest_call_at']) ? $lead['latest_call_at'] : $lead['created_at']), 'M d, H:i'),
+                            'call_started' => $primaryCall['call_started'] ?? Clock::formatUtcToIst((string) (!empty($lead['latest_call_at']) ? $lead['latest_call_at'] : $lead['created_at']), 'M d, g:i A'),
                             'agent_name' => $primaryCall['agent_name'] ?? '',
                             'call_history' => $historyItems,
                         ]);
@@ -736,7 +736,7 @@ endif; ?>
                                     <?php endif; ?>
                                 </td>
                             <?php endif; ?>
-                            <td data-label="Activity" class="text-muted"><?= $e(Clock::formatUtcToIst($activityTs, 'M d, H:i')) ?></td>
+                            <td data-label="Activity" class="text-muted"><?= $e(Clock::formatUtcToIst($activityTs, 'M d, g:i A')) ?></td>
                             <td data-label="Actions">
                                 <div class="la-actions-cell">
                                     <?php if ($canCall && (int) $lead['do_not_call'] === 0): ?>

@@ -421,7 +421,7 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                                     'call_id' => (int) ($hc['id'] ?? 0),
                                     'call_status' => (string) ($hc['status_assigned'] ?? ($hc['status'] ?? '')),
                                     'duration_sec' => (int) ($hc['duration_sec'] ?? 0),
-                                    'call_started' => Clock::formatUtcToIst((string) ($hc['started_at'] ?? ''), 'M d, H:i'),
+                                    'call_started' => Clock::formatUtcToIst((string) ($hc['started_at'] ?? ''), 'M d, g:i A'),
                                     'recording_url' => (string) ($hc['recording_url'] ?? ''),
                                     'transcription' => (string) ($hc['transcription'] ?? ''),
                                 ];

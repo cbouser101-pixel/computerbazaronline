@@ -65,7 +65,7 @@ foreach ($interviews as $ivRow) {
 }
 $defaultCampName = 'HR Interview Follow-up'
     . ($stageFilter !== '' ? ' · ' . $stageFilter : '')
-    . ' · ' . Clock::formatUtcToIst(Clock::utcNow(), 'd M H:i');
+    . ' · ' . Clock::formatUtcToIst(Clock::utcNow(), 'd M g:i A');
 $boundAgentId = (string) ($dept['vozon_agent_id'] ?? '');
 $boundAgentObj = null;
 foreach ($vozonAgents ?? [] as $va) {
@@ -307,7 +307,8 @@ $interviewMetrics = [
                 $ivId = (int) $iv['id'];
                 $ivDateVal = (string) ($iv['scheduled_date'] ?? '');
                 $ivTimeVal = substr((string) ($iv['scheduled_time'] ?? ''), 0, 5);
-                $scheduledDisplay = trim($ivDateVal . ' ' . $ivTimeVal);
+                $ivTime12h = $ivTimeVal !== '' ? Clock::formatHm12h($ivTimeVal) : '';
+    $scheduledDisplay = trim($ivDateVal . ($ivTime12h !== '' ? ' ' . $ivTime12h : ''));
                 $notesText = trim((string) ($iv['interview_notes'] ?? ''));
                 $isDnc = (int) ($iv['do_not_call'] ?? 0) === 1;
                 ?>

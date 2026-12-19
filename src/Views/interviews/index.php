@@ -58,7 +58,7 @@ $canEdit = RbacPolicy::can($user, 'interviews.edit');
                             </td>
                             <td data-label="Source"><span class="badge badge-info"><?= $e((string) $iv['source']) ?></span></td>
                             <td data-label="Stage"><span class="badge badge-warning"><?= $e((string) $iv['stage']) ?></span></td>
-                            <td data-label="Scheduled" class="mono"><?= $e(trim(((string) $iv['scheduled_date']) . ' ' . substr((string) $iv['scheduled_time'], 0, 5))) ?></td>
+                            <td data-label="Scheduled" class="mono"><?= $e(trim(((string) $iv['scheduled_date']) . ' ' . ($iv['scheduled_time'] ? Clock::formatHm12h(substr((string) $iv['scheduled_time'], 0, 5)) : ''))) ?></td>
                             <td data-label="Notes"><?= $e((string) $iv['interview_notes']) ?></td>
                             <td data-label="Actions">
                                 <?php if ($canEdit): ?>
