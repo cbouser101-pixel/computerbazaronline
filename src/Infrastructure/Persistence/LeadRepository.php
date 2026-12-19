@@ -487,7 +487,15 @@ final class LeadRepository
         } elseif ($subType === 'Hold') {
             $clauses[] = "(l.department_stage = 'Hold' OR l.custom_fields_json LIKE '%\"lead_type\":\"Hold\"%')";
         } elseif ($subType === 'On the Way') {
-            $clauses[] = "(l.department_stage != 'Hold' AND (l.custom_fields_json IS NULL OR l.custom_fields_json NOT LIKE '%\"lead_type\":\"Hold\"%'))";
+            $clauses[] = "(l.department_stage != 'Hold' AND l.department_stage != 'Old' AND (l.custom_fields_json IS NULL OR (l.custom_fields_json NOT LIKE '%\"lead_type\":\"Hold\"%' AND l.custom_fields_json NOT LIKE '%\"lead_type\":\"Old\"%')))";
+        } elseif ($subType === 'Old') {
+            [$todayStartUtc] = Clock::istDayRangeUtc();
+            $clauses[] = "(l.department_stage = 'Old' OR l.custom_fields_json LIKE '%\"lead_type\":\"Old\"%' OR l.created_at < ?)";
+            $params[] = $todayStartUtc;
+        } elseif ($subType === 'B2B') {
+            $clauses[] = "(l.custom_fields_json LIKE '%\"customer_type\":\"B2B\"%' OR l.custom_fields_json LIKE '%\"order_type\":\"B2B\"%' OR l.custom_fields_json LIKE '%\"lead_type\":\"B2B\"%')";
+        } elseif ($subType === 'B2C') {
+            $clauses[] = "(l.custom_fields_json IS NULL OR (l.custom_fields_json NOT LIKE '%\"customer_type\":\"B2B\"%' AND l.custom_fields_json NOT LIKE '%\"order_type\":\"B2B\"%' AND l.custom_fields_json NOT LIKE '%\"lead_type\":\"B2B\"%'))";
         } elseif ($subType === 'Complaints') {
             $clauses[] = "(l.department_stage IN ('Complaint Registered','Open','In Progress','Waiting for Customer','Escalated') OR l.custom_fields_json LIKE '%\"lead_type\":\"Complaints\"%')";
         } elseif ($subType === 'Feedback') {

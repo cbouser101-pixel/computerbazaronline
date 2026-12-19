@@ -25,7 +25,20 @@ final class DepartmentRepository
                 FROM `departments` d
                 WHERE d.enabled = 1
                 ORDER BY d.id ASC';
-        return $this->pdo->query($sql)->fetchAll();
+        $rows = $this->pdo->query($sql)->fetchAll();
+        $existingNames = array_map(static fn (array $r): string => (string) ($r['name'] ?? ''), $rows);
+        $missing = false;
+        foreach (['B2B Order', 'Final Customer Sales', 'RTO'] as $coreName) {
+            if (!in_array($coreName, $existingNames, true)) {
+                $missing = true;
+                break;
+            }
+        }
+        if ($missing) {
+            $this->seedDefaults();
+            $rows = $this->pdo->query($sql)->fetchAll();
+        }
+        return $rows;
     }
 
     /**

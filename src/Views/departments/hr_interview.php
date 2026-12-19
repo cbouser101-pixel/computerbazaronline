@@ -232,9 +232,9 @@ $interviewMetrics = [
     ['Today Call Not Received', $todayMissedCalls, 'Unanswered calls today · IST', 'yellow', $filterUrl(['call_filter' => 'today_not_received'], ['stage']), $callFilter === 'today_not_received'],
     [$scheduledDate !== '' ? 'Interviews on Selected Date' : 'Today Total Interview', (int) ($interviewFilterCounts['Today Total'] ?? 0), $targetSchedDate . ' · scheduled & confirmed', 'indigo', $filterUrl(['stage' => 'Today Total', 'scheduled_date' => $targetSchedDate], ['call_filter']), $stageFilter === 'Today Total' && $scheduledDate === $targetSchedDate],
     ['Total Interview Done', (int) ($interviewFilterCounts['Completed'] ?? 0), 'Total completed interviews', 'lime', $filterUrl(['stage' => 'Completed'], ['call_filter']), $stageFilter === 'Completed'],
-    ['Cancel Interview', (int) ($interviewFilterCounts['Cancelled'] ?? 0), 'Cancelled interviews in selected view', 'pink', $filterUrl(['stage' => 'Cancelled'], ['call_filter']), $stageFilter === 'Cancelled'],
+    ['Cancelled Interview', (int) ($interviewFilterCounts['Cancelled'] ?? 0), 'Cancelled interviews in selected view', 'pink', $filterUrl(['stage' => 'Cancelled'], ['call_filter']), $stageFilter === 'Cancelled'],
     ['Old Pending Interview', (int) ($interviewFilterCounts['Old Pending'] ?? 0), 'Old pending in selected view', 'yellow', $filterUrl(['stage' => 'Old Pending'], ['call_filter']), $stageFilter === 'Old Pending'],
-    ['Next Followup Interview', (int) ($interviewFilterCounts['Next Followup'] ?? 0), 'Follow-ups in selected view', 'cyan', $filterUrl(['stage' => 'Next Followup'], ['call_filter']), $stageFilter === 'Next Followup'],
+    ['Next Follow-up Interview', (int) ($interviewFilterCounts['Next Followup'] ?? 0), 'Follow-ups in selected view', 'cyan', $filterUrl(['stage' => 'Next Followup'], ['call_filter']), $stageFilter === 'Next Followup'],
     ['Interview Completed', (int) ($interviewFilterCounts['Completed'] ?? 0), 'All completed interviews (moved out of HR Calling)', 'lime', $filterUrl(['stage' => 'Completed'], ['call_filter']), $stageFilter === 'Completed'],
     ['No Show', (int) ($interviewFilterCounts['No Show'] ?? 0), 'Did not attend in selected view', 'red', $filterUrl(['stage' => 'No Show'], ['call_filter']), $stageFilter === 'No Show'],
 ];

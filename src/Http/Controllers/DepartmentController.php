@@ -28,6 +28,10 @@ final class DepartmentController
             $name = 'Field Payment';
         }
         $dept = $this->c->deptRepo->findByName($name);
+        if ($dept === null && in_array($name, ['B2B Order', 'Final Customer Sales', 'RTO'], true)) {
+            $this->c->deptRepo->seedDefaults();
+            $dept = $this->c->deptRepo->findByName($name);
+        }
         if ($dept === null) {
             return Response::html($this->c->view->render('errors/404', [
                 'pageTitle' => 'Department Not Found',
@@ -249,7 +253,11 @@ final class DepartmentController
             $subType = '';
         } elseif ($deptName === 'Feedback' && !in_array($subType, StageCatalog::FEEDBACK_TYPES, true)) {
             $subType = '';
-        } elseif (!in_array($deptName, ['Sales', 'Parcel', 'Feedback'], true)) {
+        } elseif ($deptName === 'Final Customer Sales' && !in_array($subType, StageCatalog::FINAL_SALES_TYPES, true)) {
+            $subType = '';
+        } elseif ($deptName === 'B2B Order' && !in_array($subType, StageCatalog::B2B_ORDER_TYPES, true)) {
+            $subType = '';
+        } elseif (!in_array($deptName, ['Sales', 'Parcel', 'Feedback', 'Final Customer Sales', 'B2B Order'], true)) {
             $subType = '';
         }
         if ($deptName === 'Parcel' && $subType === 'Hold') {
@@ -464,20 +472,23 @@ final class DepartmentController
         $filterCounts['total'] = $this->c->leadRepo->countForFilter(array_merge($filters, ['stage' => '']));
         $todayActivityFilters = array_merge($filters, ['stage' => '', 'date_preset' => 'today', 'date_from' => '', 'date_to' => '']);
         $todayActivitySummary = $deptName === 'HR Calling' ? $this->c->leadRepo->hrActivitySummary($todayActivityFilters) : [];
-        $salesParcelBoard = in_array($deptName, ['Sales', 'Parcel', 'Field Payment'], true)
+        $salesParcelBoard = in_array($deptName, ['Sales', 'Parcel', 'Field Payment', 'B2B Order', 'Final Customer Sales', 'RTO', 'Feedback'], true)
             ? $this->c->leadRepo->salesParcelBoardCounts($filters)
             : [];
         $typeCounts = [];
-        $typeList = $deptName === 'Parcel'
-            ? ['', 'On the Way', 'Hold']
-            : ($deptName === 'Sales'
-                ? ['', 'Sales Customer', 'Failed Payment']
-                : ($deptName === 'Feedback' ? ['', 'Feedback', 'Complaints'] : []));
+        $typeList = match ($deptName) {
+            'Parcel' => ['', 'On the Way', 'Hold'],
+            'Sales' => ['', 'Sales Customer', 'Failed Payment'],
+            'Feedback' => ['', 'Feedback', 'Complaints'],
+            'Final Customer Sales' => ['', 'B2B', 'B2C'],
+            'B2B Order' => ['', 'On the Way', 'Old'],
+            default => [],
+        };
         foreach ($typeList as $type) {
             $typeCounts[$type] = $this->c->leadRepo->countForFilter(array_merge($filters, ['stage' => '', 'sub_type' => $type]));
         }
 
-        $viewName = in_array($deptName, ['Sales', 'Parcel', 'Feedback', 'Field Payment'], true) ? 'departments/sales_parcel' : 'departments/show';
+        $viewName = in_array($deptName, ['Sales', 'Parcel', 'Feedback', 'Field Payment', 'B2B Order', 'Final Customer Sales', 'RTO'], true) ? 'departments/sales_parcel' : 'departments/show';
         $workerStamp = $this->c->rootPath . '/storage/worker-heartbeat.json';
         $workerHealth = is_file($workerStamp) ? (json_decode((string) file_get_contents($workerStamp), true) ?: []) : [];
         return Response::html($this->c->view->render($viewName, [

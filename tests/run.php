@@ -2816,7 +2816,14 @@ $t->run('Sales (Sales Customer + Failed Payment) and Parcel (On the Way + Hold) 
 
     $salesFailedOnly = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales', 'sub_type' => 'Failed Payment'], [], [], []));
     $t->assertTrue(str_contains($salesFailedOnly->body(), 'Neha FailedPay') && !str_contains($salesFailedOnly->body(), 'Ravi Sales'), 'Failed Payment tab must filter to Failed Payment leads');
-    $t->assertTrue(str_contains($salesFailedOnly->body(), 'OLD PENDING DATA'), 'Failed Payment tab must show Failed Payment card layout');
+    $t->assertTrue(str_contains($salesFailedOnly->body(), 'FINAL CUSTOMER ORDER'), 'Failed Payment tab must show Failed Payment card layout');
+
+    // Verify B2B Order, Final Customer Sales, and RTO pages render & ingest cleanly
+    foreach (['B2B Order' => 'TODAY FINAL', 'Final Customer Sales' => 'TOTAL FINAL (B2B, B2C)', 'RTO' => 'TOTAL RTO CALL'] as $newDept => $expectedCard) {
+        $newPage = $kernel->handle(new Request('GET', '/department', ['name' => $newDept], [], [], []));
+        $t->assertSame(200, $newPage->status(), "{$newDept} page must return 200");
+        $t->assertTrue(str_contains($newPage->body(), $expectedCard), "{$newDept} page must render {$expectedCard} card");
+    }
 
     // 2. Ingest Parcel On the Way + Hold via CRM normalizer
     $parcelWay = \LeadOps\Services\CrmPullService::normalizeLeadRow([

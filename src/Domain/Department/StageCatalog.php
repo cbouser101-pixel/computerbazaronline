@@ -21,7 +21,7 @@ final class StageCatalog
             'icon' => 'P',
             'badge_class' => 'group-parcel',
             'description' => 'Delivery status, returns and exceptions',
-            'departments' => ['Parcel'],
+            'departments' => ['Parcel', 'RTO'],
         ],
         'accounts' => [
             'label' => 'Accounts',
@@ -37,7 +37,7 @@ final class StageCatalog
             'icon' => 'S',
             'badge_class' => 'group-sales',
             'description' => 'Leads, orders and follow-ups',
-            'departments' => ['Sales'],
+            'departments' => ['Sales', 'Final Customer Sales', 'B2B Order'],
         ],
         'field-payment' => [
             'label' => 'Field Payment',
@@ -70,10 +70,13 @@ final class StageCatalog
         'HR Calling' => ['Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Interview Interested', 'Not Interested', 'Wrong Number'],
         'HR Interview' => ['Interview Pending', 'Today Final Confirmed', 'Completed', 'No Show', 'Cancelled', 'Old Pending Interview', 'Next Follow-up Interview'],
         'Parcel' => ['On the Way', 'Hold', 'Call Received', 'Not Received', 'Order Cancelled', 'Other Problem', 'All Done', 'Delivered', 'RTO'],
+        'RTO' => ['Pending Call', 'Call Received', 'Not Received', 'Agree to Order Receive', 'Final Order Cancelled', 'Old Customer Pending Call'],
         'Accounts' => ['Payment Pending', 'Payment Received', 'Payment Failed', 'Refund Pending', 'Reconciled'],
-        'Sales' => ['Sales Customer', 'Failed Payment', 'Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Order Done', 'Final Customer Next Day', 'Old Pending Followup', 'Not Interested', 'Wrong Number'],
-        'Field Payment' => ['Pending Payment', 'Payment Received', 'Payment Failed', 'Disputed'],
-        'Feedback' => ['Pending Feedback', 'Satisfied', 'Not Satisfied', 'Complaint Registered', 'Open', 'In Progress', 'Waiting for Customer', 'Escalated', 'Resolved'],
+        'Sales' => ['Sales Customer', 'Failed Payment', 'Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Final Customer Order', 'Order Done', 'Not Interested', 'Wrong Number'],
+        'Final Customer Sales' => ['Pending Call', 'Call Received', 'Not Received', 'Today Final Order', 'Next Follow-up', 'Not Interested', 'Order Done'],
+        'B2B Order' => ['On the Way', 'Old', 'Pending Call', 'Call Received', 'Not Received', 'Not Interested', 'Today Final', 'Order Done'],
+        'Field Payment' => ['Failed Payment', 'Pending Call', 'Call Received', 'Not Received', 'Not Interested', 'Final Customer Order', 'Order Done'],
+        'Feedback' => ['Pending Feedback', 'Call Received', 'Not Received', 'Satisfied', 'Not Satisfied', 'Complaint Registered', 'Executive Related Problem', 'Parcel Related Problem', 'Product Related Problem', 'Open', 'In Progress', 'Waiting for Customer', 'Escalated', 'Resolved'],
         'Complaints' => ['Open', 'In Progress', 'Waiting for Customer', 'Resolved', 'Escalated'],
     ];
 
@@ -81,6 +84,18 @@ final class StageCatalog
     public const FEEDBACK_TYPES = [
         'Feedback',
         'Complaints',
+    ];
+
+    /** @var list<string> */
+    public const FINAL_SALES_TYPES = [
+        'B2B',
+        'B2C',
+    ];
+
+    /** @var list<string> */
+    public const B2B_ORDER_TYPES = [
+        'On the Way',
+        'Old',
     ];
 
     /** @var list<string> */

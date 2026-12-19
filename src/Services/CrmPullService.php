@@ -455,6 +455,45 @@ final class CrmPullService
             return 'On the Way';
         }
 
+        if (strcasecmp($departmentName, 'RTO') === 0) {
+            if (str_contains($hint, 'agree') || str_contains($hint, 'receive')) {
+                return 'Agree to Order Receive';
+            }
+            if (str_contains($hint, 'cancel')) {
+                return 'Final Order Cancelled';
+            }
+            if (str_contains($hint, 'old')) {
+                return 'Old Customer Pending Call';
+            }
+            return 'Pending Call';
+        }
+
+        if (strcasecmp($departmentName, 'B2B Order') === 0) {
+            if (str_contains($hint, 'old')) {
+                return 'Old';
+            }
+            if (str_contains($hint, 'done') || str_contains($hint, 'confirm')) {
+                return 'Order Done';
+            }
+            if (str_contains($hint, 'final')) {
+                return 'Today Final';
+            }
+            return 'On the Way';
+        }
+
+        if (strcasecmp($departmentName, 'Final Customer Sales') === 0) {
+            if (str_contains($hint, 'done') || str_contains($hint, 'confirm')) {
+                return 'Order Done';
+            }
+            if (str_contains($hint, 'follow')) {
+                return 'Next Follow-up';
+            }
+            if (str_contains($hint, 'final')) {
+                return 'Today Final Order';
+            }
+            return 'Pending Call';
+        }
+
         return '';
     }
 

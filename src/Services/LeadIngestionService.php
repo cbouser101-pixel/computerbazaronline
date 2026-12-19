@@ -73,9 +73,20 @@ final class LeadIngestionService
             'complaints' => 'Feedback',
             'parcel on the way' => 'Parcel',
             'parcel hold' => 'Parcel',
+            'b2b' => 'B2B Order',
+            'b2b order' => 'B2B Order',
+            'b2b orders' => 'B2B Order',
+            'final customer' => 'Final Customer Sales',
+            'final customer sales' => 'Final Customer Sales',
+            'rto' => 'RTO',
+            'rto order' => 'RTO',
         ];
         $deptName = $deptAliases[strtolower($deptName)] ?? $deptName;
         $dept = $this->departments->findByName($deptName);
+        if ($dept === null && in_array($deptName, ['B2B Order', 'Final Customer Sales', 'RTO'], true)) {
+            $this->departments->seedDefaults();
+            $dept = $this->departments->findByName($deptName);
+        }
         if ($dept === null) {
             return ['ok' => false, 'error' => 'Target department is unavailable or disabled.'];
         }

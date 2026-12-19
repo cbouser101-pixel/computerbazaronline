@@ -9,7 +9,7 @@ use LeadOps\Core\Clock;
 
 final class OrderWorkflow
 {
-    public const DEPARTMENTS = ['Parcel', 'Sales', 'Feedback'];
+    public const DEPARTMENTS = ['Parcel', 'Sales', 'Feedback', 'B2B Order', 'Final Customer Sales', 'RTO'];
 
     public static function completed(array $fields, string $stage = ''): bool
     {
