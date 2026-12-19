@@ -77,13 +77,26 @@ final class ApiController
 
     public function ingestDepartmentCrm(Request $req): Response
     {
-        $deptCode = strtolower(trim($req->param('department_code')));
-        $deptCodeAliases = [
-            'failed-payment' => 'field-payment',
-            'feedback-complaints' => 'feedback',
-            'complaints' => 'feedback',
+        $requestedCode = strtolower(trim($req->param('department_code')));
+        $dedicatedRoutes = [
+            'parcel-on-the-way' => ['slug' => 'parcel', 'stage' => 'On the Way'],
+            'parcel-hold' => ['slug' => 'parcel', 'stage' => 'Hold'],
+            'sales-customer' => ['slug' => 'sales', 'stage' => 'Sales Customer'],
+            'sales-failed-payment' => ['slug' => 'sales', 'stage' => 'Failed Payment'],
         ];
-        $deptCode = $deptCodeAliases[$deptCode] ?? $deptCode;
+        $forcedStage = '';
+        if (isset($dedicatedRoutes[$requestedCode])) {
+            $deptCode = $dedicatedRoutes[$requestedCode]['slug'];
+            $forcedStage = $dedicatedRoutes[$requestedCode]['stage'];
+        } else {
+            $deptCodeAliases = [
+                'failed-payment' => 'field-payment',
+                'feedback-complaints' => 'feedback',
+                'complaints' => 'feedback',
+            ];
+            $deptCode = $deptCodeAliases[$requestedCode] ?? $requestedCode;
+        }
+        $responseCode = $forcedStage !== '' ? $requestedCode : null;
         $dept = $this->c->deptRepo->findBySlug($deptCode);
         if ($dept === null) {
             return Response::json([
@@ -152,6 +165,9 @@ final class ApiController
                     continue;
                 }
                 $normalized = CrmPullService::normalizeLeadRow($rawRow, [], $deptName, $defaultSource);
+                if ($forcedStage !== '') {
+                    $normalized = self::applyForcedStage($normalized, $deptName, $forcedStage);
+                }
                 $res = $this->c->ingestionService->ingest($normalized, true, null, $actorName, $req->ip(), $apiKeyId, 'crm');
                 if (!$res['ok']) {
                     $failed++;
@@ -179,6 +195,7 @@ final class ApiController
             }
 
             $status = $failed > 0 && $created === 0 && $dedup === 0 ? 'error' : ($failed > 0 ? 'partial' : 'ok');
+            $logCode = $responseCode ?? (string) $dept['slug'];
             $this->c->crmConnectorRepo->logSync(
                 null,
                 $deptId,
@@ -189,25 +206,33 @@ final class ApiController
                 $created,
                 $dedup,
                 $failed,
-                sprintf('Bulk push via /api/v1/crm/%s (%s): %d created, %d deduplicated, %d failed, %d calls queued', $dept['slug'], $actorName, $created, $dedup, $failed, $queuedCalls)
+                sprintf('Bulk push via /api/v1/crm/%s (%s): %d created, %d deduplicated, %d failed, %d calls queued', $logCode, $actorName, $created, $dedup, $failed, $queuedCalls)
             );
 
-            return Response::json([
+            $bulkResp = [
                 'success' => $status !== 'error',
                 'department' => $deptName,
-                'department_code' => (string) $dept['slug'],
+                'department_code' => $logCode,
                 'total' => count($rows),
                 'created' => $created,
                 'deduplicated' => $dedup,
                 'failed' => $failed,
                 'queued_calls' => $queuedCalls,
                 'results' => $results,
-            ], $created > 0 ? 202 : 200);
+            ];
+            if ($forcedStage !== '') {
+                $bulkResp['department_stage'] = $forcedStage;
+            }
+            return Response::json($bulkResp, $created > 0 ? 202 : 200);
         }
 
         // Single lead push with smart field normalization
         $normalized = CrmPullService::normalizeLeadRow($payload, [], $deptName, $defaultSource);
+        if ($forcedStage !== '') {
+            $normalized = self::applyForcedStage($normalized, $deptName, $forcedStage);
+        }
         $res = $this->c->ingestionService->ingest($normalized, true, null, $actorName, $req->ip(), $apiKeyId, 'crm');
+        $logCode = $responseCode ?? (string) $dept['slug'];
         if (!$res['ok']) {
             $this->c->crmConnectorRepo->logSync(
                 null,
@@ -219,7 +244,7 @@ final class ApiController
                 0,
                 0,
                 1,
-                'Push rejected on /api/v1/crm/' . $dept['slug'] . ': ' . (string) ($res['error'] ?? 'Validation failed.')
+                'Push rejected on /api/v1/crm/' . $logCode . ': ' . (string) ($res['error'] ?? 'Validation failed.')
             );
             return Response::json(['success' => false, 'error' => $res['error'] ?? 'Validation failed.'], 400);
         }
@@ -235,22 +260,50 @@ final class ApiController
             $isDedup ? 0 : 1,
             $isDedup ? 1 : 0,
             0,
-            sprintf('Lead push via /api/v1/crm/%s (%s): lead #%d %s', $dept['slug'], $actorName, (int) $res['lead_id'], $isDedup ? 'deduplicated' : 'created')
+            sprintf('Lead push via /api/v1/crm/%s (%s): lead #%d %s', $logCode, $actorName, (int) $res['lead_id'], $isDedup ? 'deduplicated' : 'created')
         );
 
-        return Response::json([
+        $singleResp = [
             'success' => true,
             'lead_id' => $res['lead_id'],
             'deduplicated' => $isDedup,
             'department' => $res['department'],
-            'department_code' => (string) $dept['slug'],
+            'department_code' => $logCode,
             'source' => $res['source'],
             'external_id' => $res['external_id'],
             'automatic_call_status' => !empty($res['auto_call_queued']) ? 'queued' : 'skipped',
             'do_not_call' => !empty($res['do_not_call']),
             'automatic_call_reason' => $res['auto_call_reason'] ?? '',
             'automatic_call_due_at_utc' => $res['auto_call_due_at'] ?? null,
-        ], $isDedup ? 200 : 202);
+        ];
+        if ($forcedStage !== '') {
+            $singleResp['department_stage'] = $forcedStage;
+        }
+        return Response::json($singleResp, $isDedup ? 200 : 202);
+    }
+
+    /**
+     * Pin a normalized payload to a dedicated workspace stage (e.g. parcel-on-the-way, parcel-hold).
+     *
+     * @param array<string, mixed> $normalized
+     * @return array<string, mixed>
+     */
+    private static function applyForcedStage(array $normalized, string $deptName, string $forcedStage): array
+    {
+        $normalized['department_stage'] = $forcedStage;
+        $fields = is_array($normalized['custom_fields'] ?? null) ? $normalized['custom_fields'] : [];
+        if (strcasecmp($deptName, 'Parcel') === 0) {
+            $fields['lead_type'] = $forcedStage;
+            $fields['parcel_status'] = $forcedStage;
+            $fields['delivery_status'] = $forcedStage;
+        } elseif (strcasecmp($deptName, 'Sales') === 0) {
+            $fields['lead_type'] = $forcedStage;
+            if ($forcedStage === 'Failed Payment' && trim((string) ($fields['payment_status'] ?? '')) === '') {
+                $fields['payment_status'] = 'failed_payment';
+            }
+        }
+        $normalized['custom_fields'] = $fields;
+        return $normalized;
     }
 
     public function vozonWebhook(Request $req): Response

@@ -184,6 +184,33 @@ foreach ($keysByDept as $list) {
             </p>
         </div>
 
+        <?php
+        $dedicatedEndpoints = match ($activeSlug) {
+            'parcel' => [
+                ['label' => 'Parcel On the Way (dedicated)', 'url' => rtrim((string) $baseUrl, '/') . '/api/v1/crm/parcel-on-the-way', 'note' => 'Always routes directly into Parcel On the Way (uses same Parcel API key).'],
+                ['label' => 'Parcel Hold (dedicated)', 'url' => rtrim((string) $baseUrl, '/') . '/api/v1/crm/parcel-hold', 'note' => 'Always routes directly into Parcel Hold & HOLD Vozon agent (uses same Parcel API key).'],
+            ],
+            'sales' => [
+                ['label' => 'Sales Customer (dedicated)', 'url' => rtrim((string) $baseUrl, '/') . '/api/v1/crm/sales-customer', 'note' => 'Always routes directly into Sales Customer (uses same Sales API key).'],
+                ['label' => 'Sales Failed Payment (dedicated)', 'url' => rtrim((string) $baseUrl, '/') . '/api/v1/crm/sales-failed-payment', 'note' => 'Always routes directly into Sales Failed Payment (uses same Sales API key).'],
+            ],
+            default => [],
+        };
+        ?>
+        <?php foreach ($dedicatedEndpoints as $de): ?>
+            <div class="integration-endpoint-box mb-12">
+                <div class="card-header-clean mb-8">
+                    <strong><?= $e($de['label']) ?></strong>
+                </div>
+                <div class="integration-endpoint-row">
+                    <span class="badge badge-success">POST</span>
+                    <code class="mono integration-endpoint-url"><?= $e($de['url']) ?></code>
+                    <button type="button" class="btn btn-secondary btn-sm" data-copy-text="<?= $e($de['url']) ?>">Copy Link</button>
+                </div>
+                <p class="text-muted mt-8"><?= $e($de['note']) ?></p>
+            </div>
+        <?php endforeach; ?>
+
         <div class="integration-snippet-block mb-12">
             <div class="card-header-clean mb-8">
                 <strong>cURL Example (<?= $e($activeDeptName) ?>)</strong>

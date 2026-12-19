@@ -3084,5 +3084,87 @@ $t->run('CRM pull refreshes nested tracking fields and queues only the new parce
     $t->assertSame(1, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM outbound_call_jobs WHERE lead_id=' . (int) $lead['id'] . " AND status='queued'")->fetchColumn());
 });
 
+$t->run('Dedicated Parcel and Sales CRM endpoints force target workspace stage, transition safely, and enforce key scoping', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $c->userRepo->create('ded_admin', 'ded@test.local', 'Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $_SESSION = [];
+    $c->auth->attemptLogin('ded_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+
+    $parcelDept = $c->deptRepo->findBySlug('parcel');
+    $salesDept = $c->deptRepo->findBySlug('sales');
+    $parcelKey = $c->apiKeyRepo->create('Parcel Key', (int) $parcelDept['id'], 'Client CRM', ['leads:ingest'], 300, null);
+    $salesKey = $c->apiKeyRepo->create('Sales Key', (int) $salesDept['id'], 'Client CRM', ['leads:ingest'], 300, null);
+
+    // UI shows dedicated links
+    $parcelUi = $kernel->handle(new Request('GET', '/integrations', ['dept' => 'parcel'], [], [], []));
+    $t->assertSame(200, $parcelUi->status());
+    $t->assertTrue(str_contains($parcelUi->body(), '/api/v1/crm/parcel-on-the-way'));
+    $t->assertTrue(str_contains($parcelUi->body(), '/api/v1/crm/parcel-hold'));
+
+    // Sales key must be rejected on /parcel-hold (403)
+    $wrongKey = $kernel->handle(new Request('POST', '/api/v1/crm/parcel-hold', [], [], [], [
+        'HTTP_AUTHORIZATION' => 'Bearer ' . $salesKey['raw_key'],
+        'HTTP_ACCEPT' => 'application/json',
+    ], json_encode(['phone' => '+919876540001', 'order_id' => 'ORD-X', 'tracking_number' => 'AWB-X'])));
+    $t->assertSame(403, $wrongKey->status());
+
+    // Push to /parcel-on-the-way even with conflicting status wording -> forced to On the Way
+    $otwRes = $kernel->handle(new Request('POST', '/api/v1/crm/parcel-on-the-way', [], [], [], [
+        'HTTP_AUTHORIZATION' => 'Bearer ' . $parcelKey['raw_key'],
+        'HTTP_ACCEPT' => 'application/json',
+    ], json_encode([
+        'external_id' => 'DED-ORD-1',
+        'name' => 'Test Buyer',
+        'phone' => '+919876540002',
+        'order_id' => 'DED-ORD-1',
+        'tracking_number' => 'AWB-DED-1',
+        'status' => 'hold',
+    ])));
+    $t->assertSame(202, $otwRes->status());
+    $otwJson = json_decode($otwRes->body(), true);
+    $t->assertSame('parcel-on-the-way', $otwJson['department_code'] ?? '');
+    $t->assertSame('On the Way', $otwJson['department_stage'] ?? '');
+    $t->assertSame('queued', $otwJson['automatic_call_status'] ?? '');
+    $leadId = (int) $otwJson['lead_id'];
+    $t->assertSame('On the Way', $c->leadRepo->findById($leadId)['department_stage']);
+
+    // Partial update on /parcel-hold cancels old On the Way job and moves to Hold
+    $holdRes = $kernel->handle(new Request('POST', '/api/v1/crm/parcel-hold', [], [], [], [
+        'HTTP_AUTHORIZATION' => 'Bearer ' . $parcelKey['raw_key'],
+        'HTTP_ACCEPT' => 'application/json',
+    ], json_encode([
+        'external_id' => 'DED-ORD-1',
+        'phone' => '+919876540002',
+        'order_id' => 'DED-ORD-1',
+        'hold_reason' => 'Address confirm',
+        'delivery_status' => 'in_transit',
+    ])));
+    $t->assertSame(200, $holdRes->status());
+    $holdJson = json_decode($holdRes->body(), true);
+    $t->assertSame('parcel-hold', $holdJson['department_code'] ?? '');
+    $t->assertSame('Hold', $holdJson['department_stage'] ?? '');
+    $t->assertSame('queued', $holdJson['automatic_call_status'] ?? '');
+    $updatedLead = $c->leadRepo->findById($leadId);
+    $t->assertSame('Hold', $updatedLead['department_stage']);
+    $t->assertSame('AWB-DED-1', json_decode($updatedLead['custom_fields_json'], true)['tracking_number'] ?? '');
+    $t->assertSame(1, (int) $c->db->pdo()->query("SELECT COUNT(*) FROM outbound_call_jobs WHERE lead_id={$leadId} AND status='queued'")->fetchColumn());
+    $t->assertSame(1, (int) $c->db->pdo()->query("SELECT COUNT(*) FROM outbound_call_jobs WHERE lead_id={$leadId} AND status='cancelled'")->fetchColumn());
+
+    // Sales dedicated endpoints force Sales Customer vs Failed Payment
+    $sfpRes = $kernel->handle(new Request('POST', '/api/v1/crm/sales-failed-payment', [], [], [], [
+        'HTTP_AUTHORIZATION' => 'Bearer ' . $salesKey['raw_key'],
+        'HTTP_ACCEPT' => 'application/json',
+    ], json_encode(['orders' => [
+        ['external_id' => 'SFP-1', 'phone' => '+919876540003', 'order_id' => 'SFP-1', 'order_status' => 'confirmed'],
+    ]])));
+    $t->assertSame(202, $sfpRes->status());
+    $sfpJson = json_decode($sfpRes->body(), true);
+    $t->assertSame('sales-failed-payment', $sfpJson['department_code'] ?? '');
+    $t->assertSame('Failed Payment', $sfpJson['department_stage'] ?? '');
+    $sfpLead = $c->leadRepo->findById((int) $sfpJson['results'][0]['lead_id']);
+    $t->assertSame('Failed Payment', $sfpLead['department_stage']);
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);
