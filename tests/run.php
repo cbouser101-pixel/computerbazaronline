@@ -1325,6 +1325,15 @@ $t->run('HR Calling date and outcome filters keep cards, call list, calendar, an
     $t->assertTrue(str_contains($todayPage->body(), 'hr-report-grid'), 'Unified HR colored report grid must render');
     $t->assertTrue(!str_contains($todayPage->body(), 'aria-label="Stage filters"'), 'HR Calling should not duplicate status filters above the cards');
     $t->assertTrue(str_contains($todayPage->body(), 'yesterday_failed'), 'Candidate history must retain older calls while latest activity matches today');
+    $candidateScope = ['hr_calling_activity' => $deptId, 'date_preset' => 'today'];
+    $candidateSummary = $c->leadRepo->hrActivitySummary($candidateScope);
+    $t->assertSame(2, $candidateSummary['total']);
+    foreach (['Interview Interested' => 1, 'Not Received' => 1, 'Call Failed' => 0, 'Call Received' => 0, 'Not Interested' => 0, 'Wrong Number' => 0] as $stage => $expected) {
+        $t->assertSame($expected, $c->leadRepo->countForFilter($candidateScope + ['stage' => $stage]), 'HR card filter must match ' . $stage);
+    }
+    $missedPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today', 'stage' => 'Not Received / Call Failed'], [], [], []));
+    $t->assertTrue(str_contains($missedPage->body(), '1 matching candidate(s)') && str_contains($missedPage->body(), 'today_no_answer'));
+    $t->assertTrue(!str_contains($missedPage->body(), 'today_interested'), 'Combined missed/failed card must exclude interested candidates');
     $sourcePage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today', 'source' => 'Job FB Data'], [], [], []));
     $t->assertTrue(str_contains($sourcePage->body(), 'Today (IST)') && str_contains($sourcePage->body(), '1 matching candidate(s)'), 'Source and date filters must show one candidate');
     $t->assertTrue(!str_contains($sourcePage->body(), 'today_no_answer'), 'Source filter must also apply to the call list');
@@ -1417,7 +1426,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $hrAllRes = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
     $t->assertSame(200, $hrAllRes->status());
     $t->assertTrue(str_contains($hrAllRes->body(), '2 saved call attempts'), 'Activity summary must distinguish calls from candidates');
-    $t->assertTrue(str_contains($hrAllRes->body(), 'Call (<span id="callBatchCountBadge">0</span>)'), 'Call button starts at zero until cards are selected');
+    $t->assertTrue(str_contains($hrAllRes->body(), 'Call selected (<span id="callBatchCountBadge">0</span>)'), 'Call button starts at zero until cards are selected');
     $t->assertSame(2, $c->callRepo->countRecentWithLeads(null, ['agent_id' => 'agent_hr_live', 'outcome_stage' => 'Call Failed']));
 
     $noSelection = $kernel->handle(new Request('POST', '/department/call-batch', [], [
@@ -3215,6 +3224,16 @@ $t->run('Department filters keep B2B age buckets, Accounts metrics, interview li
     $t->assertTrue(str_contains($accounts->body(), 'PAYMENT RECEIVED') && str_contains($accounts->body(), 'stage=Payment+Received'));
     $received = $kernel->handle(new Request('GET', '/department', ['name' => 'Accounts', 'stage' => 'Payment Received'], [], [], []));
     $t->assertTrue(str_contains($received->body(), 'Accounts Payment'));
+
+    $hrCalling = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today', 'stage' => 'Call Failed'], [], [], []));
+    $t->assertSame(200, $hrCalling->status());
+    $searchStart = strpos($hrCalling->body(), '<search>');
+    $searchEnd = strpos($hrCalling->body(), '</search>', $searchStart ?: 0);
+    $t->assertTrue($searchStart !== false && $searchEnd !== false);
+    $searchForm = substr($hrCalling->body(), $searchStart, $searchEnd - $searchStart);
+    $t->assertSame(1, substr_count($searchForm, 'name="stage"'), 'HR Calling form must submit exactly one status value');
+    $t->assertTrue(str_contains($searchForm, 'value="Call Failed" selected'), 'Selected HR status must remain selected');
+    $t->assertTrue(str_contains($hrCalling->body(), 'Call selected'), 'Batch button must describe its selection count');
 
     $candidate = (int) $c->ingestionService->ingest(['name' => 'Undated Candidate', 'phone' => '9812300014', 'source' => 'Other Data', 'department' => 'HR Interview'], false)['lead_id'];
     $c->interviewRepo->ensureForLead($candidate, 'Pending Scheduling');

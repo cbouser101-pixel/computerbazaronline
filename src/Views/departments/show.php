@@ -223,7 +223,7 @@ $stageDotClass = static function (string $st): string {
             <?php if ($canLaunch): ?>
                 <button type="button" id="btnOpenCallBatch" class="btn la-btn-call" data-default-count="<?= $callableCount ?>" <?= ($isHrCalling && !$crmOnly) ? 'data-require-selection="1"' : '' ?>>
                     <span class="dot dot-warning"></span>
-                    Call (<span id="callBatchCountBadge"><?= $callableCount ?></span>)
+                    <?= $isHrCalling && !$crmOnly ? 'Call selected' : 'Call' ?> (<span id="callBatchCountBadge"><?= $callableCount ?></span>)
                 </button>
             <?php endif; ?>
         </div>
@@ -271,7 +271,7 @@ $stageDotClass = static function (string $st): string {
             </div>
             <?php if ($isHrCalling): ?>
                 <select name="stage" class="form-control" data-auto-submit="1" aria-label="Candidate status filter">
-                    <option value="">All candidates (<?= (int) ($filterCounts['total'] ?? 0) ?>)</option>
+                    <option value="">All statuses (<?= (int) ($filterCounts['total'] ?? 0) ?>)</option>
                     <?php foreach ($filterCounts as $filterStage => $filterCount): if ($filterStage === 'total') { continue; } ?>
                         <option value="<?= $e($filterStage) ?>" <?= $stageFilter === $filterStage ? 'selected' : '' ?>><?= $e($filterStage) ?> (<?= (int) $filterCount ?>)</option>
                     <?php endforeach; ?>
@@ -291,14 +291,6 @@ $stageDotClass = static function (string $st): string {
                 <select name="origin" class="form-control" data-auto-submit="1" aria-label="Record origin">
                     <?php foreach (['' => 'All origins', 'crm' => 'CRM', 'api' => 'API', 'manual' => 'Manual', 'csv' => 'CSV', 'vozon' => 'Vozon'] as $originValue => $originLabel): ?>
                         <option value="<?= $e($originValue) ?>" <?= $originFilter === $originValue ? 'selected' : '' ?>><?= $e($originLabel) ?></option>
-                    <?php endforeach; ?>
-                </select>
-            <?php endif; ?>
-            <?php if ($isHrCalling): ?>
-                <select name="stage" class="form-control" data-auto-submit="1" aria-label="Filter by status">
-                    <option value="">All Statuses</option>
-                    <?php foreach (['Not Called', 'Queued', 'Calling', 'Pending Call', 'Call Received', 'Not Received / Call Failed', 'Dispatch Failed', 'Today Not Received', 'Old Pending Followup', 'Interview Interested', 'Not Interested', 'Wrong Number', 'Retry Needed', 'Followup Due', 'Do Not Call'] as $stFilterOpt): ?>
-                        <option value="<?= $e($stFilterOpt) ?>" <?= $stageFilter === $stFilterOpt ? 'selected' : '' ?>><?= $e($stFilterOpt) ?></option>
                     <?php endforeach; ?>
                 </select>
             <?php endif; ?>

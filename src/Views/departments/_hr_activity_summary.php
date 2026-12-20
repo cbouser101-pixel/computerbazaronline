@@ -8,17 +8,18 @@ $todayCompleted = (int) ($hrCallingBoard['interviews']['today_completed'] ?? 0);
 $boardMetrics = [
     ['Today Total Data', (int) ($todayCounts['total'] ?? 0), 'Total HR data: ' . (int) ($candidateCounts['total'] ?? 0) . ' · IST', 'blue', $stageFilterUrl(''), $stageFilter === ''],
     ['Today Total Call', (int) ($boardToday['total'] ?? ($todayCounts['total'] ?? 0)), 'Calls started today · IST', 'green', $dateFilterUrl('today', true), $datePreset === 'today' && $stageFilter === ''],
-    ['Call Received', (int) ($candidateCounts['Call Received'] ?? 0), $periodLabel . ' · calls received', 'cyan', $stageFilterUrl('Call Received'), $stageFilter === 'Call Received'],
-    ['Call Not Received / Failed', (int) ($candidateCounts['Not Received'] ?? 0) + (int) ($candidateCounts['Call Failed'] ?? 0), $periodLabel . ' · unanswered & failed calls', 'yellow', $stageFilterUrl('Not Received / Call Failed'), $stageFilter === 'Not Received / Call Failed'],
+    ['Call Received', (int) ($candidateCounts['Call Received'] ?? 0), $periodLabel . ' · latest candidate status', 'cyan', $stageFilterUrl('Call Received'), $stageFilter === 'Call Received'],
+    ['Call Not Received / Failed', (int) ($candidateCounts['Not Received'] ?? 0) + (int) ($candidateCounts['Call Failed'] ?? 0), $periodLabel . ' · latest candidate status', 'yellow', $stageFilterUrl('Not Received / Call Failed'), $stageFilter === 'Not Received / Call Failed'],
     ['Interview Interested', (int) ($candidateCounts['Interview Interested'] ?? 0), $periodLabel . ' · interested candidates', 'lime', $stageFilterUrl('Interview Interested'), $stageFilter === 'Interview Interested'],
-    ['Not Interested Call', (int) ($candidateCounts['Not Interested'] ?? 0), $periodLabel . ' · not interested calls', 'indigo', $stageFilterUrl('Not Interested'), $stageFilter === 'Not Interested'],
-    ['Wrong Number', (int) ($candidateCounts['Wrong Number'] ?? 0), $periodLabel . ' · wrong numbers', 'red', $stageFilterUrl('Wrong Number'), $stageFilter === 'Wrong Number'],
+    ['Not Interested Call', (int) ($candidateCounts['Not Interested'] ?? 0), $periodLabel . ' · latest candidate status', 'indigo', $stageFilterUrl('Not Interested'), $stageFilter === 'Not Interested'],
+    ['Wrong Number', (int) ($candidateCounts['Wrong Number'] ?? 0), $periodLabel . ' · latest candidate status', 'red', $stageFilterUrl('Wrong Number'), $stageFilter === 'Wrong Number'],
     ['Today Interview Done', $todayCompleted, 'Interviews completed today · IST', 'lime', '/department?name=HR+Interview&stage=Today+Interview+Done', false],
 ];
 ?>
 <div class="hr-scope-bar" role="status">
     <span><strong>HR Calling activity</strong> · <?= (int) $totalMatching ?> matching candidate(s) · <?= $e($periodLabel) ?> (IST)</span>
     <span><?= (int) ($hrCallingBoard['scope']['total'] ?? 0) ?> saved call attempts</span>
+    <span>Outcome cards count candidates by latest status; call total counts attempts.</span>
     <?php if (!empty($syncStatus['error'])): ?><span class="hr-sync-warning">Call sync unavailable; showing saved records.</span><?php endif; ?>
 </div>
 <section class="hr-report-grid hr-report-grid-8" aria-label="HR Calling report">
