@@ -476,34 +476,34 @@ $stageDotClass = static function (string $st): string {
 <?php else: ?>
 <div class="la-kpi-strip">
     <a class="la-kpi kpi-top-blue <?= $stageFilter === '' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('')) ?>">
-        <div class="la-kpi-lbl"><span class="dot dot-primary"></span> TOTAL LEADS</div>
-        <div class="la-kpi-val"><?= $totalLeads ?></div>
-        <div class="la-kpi-meta">+<?= (int) ($stats['added_today'] ?? 0) ?> added today</div>
+        <div class="la-kpi-lbl"><span class="dot dot-primary"></span> TOTAL RECORDS</div>
+        <div class="la-kpi-val"><?= (int) ($filterCounts['total'] ?? 0) ?></div>
+        <div class="la-kpi-meta">Accounts records in selected filters</div>
     </a>
-    <a class="la-kpi kpi-top-cyan <?= $datePreset === 'today' ? 'kpi-active' : '' ?>" href="<?= $e($dateFilterUrl('today')) ?>">
-        <div class="la-kpi-lbl"><span class="dot dot-info"></span> CALLS TODAY / YEST</div>
-        <div class="la-kpi-val"><?= (int) ($stats['today_calls'] ?? 0) ?> <span class="kpi-subval">/ <?= (int) ($stats['yesterday_calls'] ?? 0) ?></span></div>
-        <div class="la-kpi-meta"><?= $dialRate ?>% dial coverage</div>
+    <a class="la-kpi kpi-top-cyan" href="/calls?department=<?= rawurlencode($deptName) ?>&amp;direction=outbound&amp;start_date=<?= rawurlencode(Clock::istTodayDate()) ?>&amp;end_date=<?= rawurlencode(Clock::istTodayDate()) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-info"></span> CALLS TODAY</div>
+        <div class="la-kpi-val"><?= (int) ($stats['today_calls'] ?? 0) ?></div>
+        <div class="la-kpi-meta">Yesterday: <?= (int) ($stats['yesterday_calls'] ?? 0) ?></div>
     </a>
-    <a class="la-kpi kpi-top-amber <?= $stageFilter === 'Pending Call' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Pending Call')) ?>">
-        <div class="la-kpi-lbl"><span class="dot dot-warning"></span> PENDING CALL</div>
-        <div class="la-kpi-val"><?= (int) ($stats['pending'] ?? 0) ?></div>
-        <div class="la-kpi-meta">awaiting dialing</div>
+    <a class="la-kpi kpi-top-amber <?= $stageFilter === 'Payment Pending' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Payment Pending')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-warning"></span> PAYMENT PENDING</div>
+        <div class="la-kpi-val"><?= (int) ($filterCounts['Payment Pending'] ?? 0) ?></div>
+        <div class="la-kpi-meta">Awaiting payment</div>
     </a>
-    <a class="la-kpi kpi-top-blue <?= $stageFilter === 'Call Received' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Call Received')) ?>">
-        <div class="la-kpi-lbl"><span class="dot dot-primary"></span> CALL RECEIVED</div>
-        <div class="la-kpi-val"><?= (int) ($stats['received'] ?? 0) ?></div>
-        <div class="la-kpi-meta"><?= (int) ($stats['not_received'] ?? 0) ?> not received</div>
+    <a class="la-kpi kpi-top-blue <?= $stageFilter === 'Payment Received' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Payment Received')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-primary"></span> PAYMENT RECEIVED</div>
+        <div class="la-kpi-val"><?= (int) ($filterCounts['Payment Received'] ?? 0) ?></div>
+        <div class="la-kpi-meta">Payments received</div>
     </a>
-    <a class="la-kpi kpi-top-rose <?= $stageFilter === 'Call Failed' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Call Failed')) ?>">
-        <div class="la-kpi-lbl"><span class="dot dot-danger"></span> CALL FAILED</div>
-        <div class="la-kpi-val"><?= (int) ($stats['failed'] ?? 0) ?></div>
-        <div class="la-kpi-meta">click to filter &amp; redial</div>
+    <a class="la-kpi kpi-top-rose <?= $stageFilter === 'Payment Failed' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Payment Failed')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-danger"></span> PAYMENT FAILED</div>
+        <div class="la-kpi-val"><?= (int) ($filterCounts['Payment Failed'] ?? 0) ?></div>
+        <div class="la-kpi-meta">Failed payments</div>
     </a>
-    <a class="la-kpi kpi-top-emerald" href="<?= $e($stageFilterUrl((string) ($allowedStages[0] ?? ''))) ?>">
-        <div class="la-kpi-lbl"><span class="dot dot-success"></span> NOT INTERESTED</div>
-        <div class="la-kpi-val"><?= (int) ($stats['not_interested'] ?? 0) ?></div>
-        <div class="la-kpi-meta">wrong #: <?= (int) ($stats['wrong_number'] ?? 0) ?></div>
+    <a class="la-kpi kpi-top-emerald <?= $stageFilter === 'Reconciled' ? 'kpi-active' : '' ?>" href="<?= $e($stageFilterUrl('Reconciled')) ?>">
+        <div class="la-kpi-lbl"><span class="dot dot-success"></span> RECONCILED</div>
+        <div class="la-kpi-val"><?= (int) ($filterCounts['Reconciled'] ?? 0) ?></div>
+        <div class="la-kpi-meta">Reconciled payments</div>
     </a>
 </div>
 <?php endif; ?>

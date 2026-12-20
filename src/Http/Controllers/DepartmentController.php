@@ -153,7 +153,8 @@ final class DepartmentController
             }
             $interviewFilterCounts = [];
             foreach (array_merge(['', 'Today Total'], StageCatalog::INTERVIEW_STAGES) as $targetStage) {
-                $interviewFilterCounts[$targetStage] = $this->c->interviewRepo->listFiltered($targetStage, 1, $sourceFilter, $q, $scheduledDate, $interestDate, '', $branchFilter, true)[0]['total'];
+                $stageDate = $targetStage === 'Pending Scheduling' ? '' : $scheduledDate;
+                $interviewFilterCounts[$targetStage] = $this->c->interviewRepo->listFiltered($targetStage, 1, $sourceFilter, $q, $stageDate, $interestDate, '', $branchFilter, true)[0]['total'];
             }
             foreach (['received', 'today_not_received', 'failed'] as $targetCall) {
                 $interviewFilterCounts[$targetCall] = $this->c->interviewRepo->listFiltered('', 1, $sourceFilter, $q, $scheduledDate, $interestDate, $targetCall, $branchFilter, true)[0]['total'];
@@ -276,6 +277,7 @@ final class DepartmentController
 
         $filters = [
             'department_id' => $deptId,
+            'department_name' => $deptName,
             'sub_type' => $subType,
             'stage' => $stageFilter,
             'source' => $sourceFilter,

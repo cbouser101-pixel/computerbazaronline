@@ -490,7 +490,13 @@ final class LeadRepository
         } elseif ($subType === 'Hold') {
             $clauses[] = "(l.department_stage = 'Hold' OR l.custom_fields_json LIKE '%\"lead_type\":\"Hold\"%')";
         } elseif ($subType === 'On the Way') {
-            $clauses[] = "(l.department_stage != 'Hold' AND l.department_stage != 'Old' AND (l.custom_fields_json IS NULL OR (l.custom_fields_json NOT LIKE '%\"lead_type\":\"Hold\"%' AND l.custom_fields_json NOT LIKE '%\"lead_type\":\"Old\"%')))";
+            if (($filters['department_name'] ?? '') === 'B2B Order') {
+                [$todayStartUtc] = Clock::istDayRangeUtc();
+                $clauses[] = "l.department_stage != 'Old' AND l.created_at >= ? AND (l.custom_fields_json IS NULL OR l.custom_fields_json NOT LIKE '%\"lead_type\":\"Old\"%')";
+                $params[] = $todayStartUtc;
+            } else {
+                $clauses[] = "(l.department_stage != 'Hold' AND l.department_stage != 'Old' AND (l.custom_fields_json IS NULL OR (l.custom_fields_json NOT LIKE '%\"lead_type\":\"Hold\"%' AND l.custom_fields_json NOT LIKE '%\"lead_type\":\"Old\"%')))";
+            }
         } elseif ($subType === 'Old') {
             [$todayStartUtc] = Clock::istDayRangeUtc();
             $clauses[] = "(l.department_stage = 'Old' OR l.custom_fields_json LIKE '%\"lead_type\":\"Old\"%' OR l.created_at < ?)";

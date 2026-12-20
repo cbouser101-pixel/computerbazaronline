@@ -579,6 +579,7 @@ $t->run('Worker respects scheduled campaigns, pause state, single agent fetch, r
 $t->run('Campaign launch accepts active Vozon agents supported by the worker', function () use ($root, $t): void {
     $vozon = new FakeVozonClient();
     $vozon->agents = [['id' => 'agent_other_department', 'name' => 'General Support Agent', 'status' => 'active']];
+    $vozon->phoneNumbers = [['id' => 'pn_general', 'number' => '+918071583001', 'direction' => 'Both', 'agent_id' => 'agent_other_department', 'agent_name' => 'General Support Agent', 'status' => 'Ready']];
     [$c] = makeTestContainer($root, $vozon);
     $uid = $c->userRepo->create('campaign_mgr', 'campaign_mgr@test.local', 'Campaign Manager', 'VeryStrongPass123!', RbacPolicy::ROLE_MANAGER, null);
     $dept = $c->deptRepo->findByName('HR Calling');
@@ -1037,6 +1038,10 @@ $t->run('Single Vozon key routes HBO/HR and Parcel agents cleanly to their own d
     $vozon->agents = [
         ['id' => 'ag_hbo_real', 'name' => 'HBO Recruiting Agent', 'status' => 'active'],
         ['id' => 'ag_parcel_real', 'name' => 'Parcel Delivery Support', 'status' => 'Live'],
+    ];
+    $vozon->phoneNumbers = [
+        ['id' => 'pn_hbo', 'number' => '+918071583001', 'direction' => 'Both', 'agent_id' => 'ag_hbo_real', 'agent_name' => 'HBO Recruiting Agent', 'status' => 'Ready'],
+        ['id' => 'pn_parcel', 'number' => '+918071583002', 'direction' => 'Both', 'agent_id' => 'ag_parcel_real', 'agent_name' => 'Parcel Delivery Support', 'status' => 'Ready'],
     ];
     $vozon->listedCallsByAgent = [
         'ag_hbo_real' => [[
@@ -2891,6 +2896,8 @@ $t->run('Candidate filter totals deduplicate retries and preserve HR date, sourc
 
 $t->run('Parcel CRM transitions schedule one current notification and Feedback waits exactly three hours', function () use ($root, $t): void {
     $vozon = new FakeVozonClient();
+    $vozon->agents[] = ['id' => 'agent_hold', 'name' => 'HOLD', 'status' => 'Live', 'phone' => '+918071583002'];
+    $vozon->phoneNumbers[] = ['id' => 'pn_hold', 'number' => '+918071583002', 'direction' => 'Both', 'agent_id' => 'agent_hold', 'agent_name' => 'HOLD', 'status' => 'Ready'];
     [$c] = makeTestContainer($root, $vozon);
     $c->db->pdo()->exec("UPDATE departments SET auto_call_enabled=1,vozon_agent_id='agent_hr_live',calling_start='00:00',calling_end='23:59'");
     $send = static function (array $row, string $department = 'Parcel') use ($c): array {
@@ -3171,6 +3178,51 @@ $t->run('Dedicated Parcel and Sales CRM endpoints force target workspace stage, 
     $t->assertSame('Failed Payment', $sfpJson['department_stage'] ?? '');
     $sfpLead = $c->leadRepo->findById((int) $sfpJson['results'][0]['lead_id']);
     $t->assertSame('Failed Payment', $sfpLead['department_stage']);
+});
+
+$t->run('Department filters keep B2B age buckets, Accounts metrics, interview links and CSV aligned', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $_SESSION = [];
+    $c->userRepo->create('filter_audit_admin', 'filter_audit@test.local', 'Filter Audit', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('filter_audit_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+
+    $b2bToday = (int) $c->ingestionService->ingest(['name' => 'Current B2B Order', 'phone' => '9812300011', 'source' => 'Other Data', 'department' => 'B2B Order'], false)['lead_id'];
+    $b2bOld = (int) $c->ingestionService->ingest(['name' => 'Older B2B Order', 'phone' => '9812300012', 'source' => 'Other Data', 'department' => 'B2B Order'], false)['lead_id'];
+    [$yesterdayUtc] = Clock::istDayRangeUtc(Clock::istNow()->modify('-1 day')->format('Y-m-d'));
+    $c->db->pdo()->prepare('UPDATE leads SET created_at = ? WHERE id = ?')->execute([$yesterdayUtc, $b2bOld]);
+    $b2bId = (int) $c->deptRepo->findByName('B2B Order')['id'];
+    $onWayFilters = ['department_id' => $b2bId, 'department_name' => 'B2B Order', 'sub_type' => 'On the Way'];
+    $oldFilters = ['department_id' => $b2bId, 'department_name' => 'B2B Order', 'sub_type' => 'Old'];
+    $t->assertSame(1, $c->leadRepo->countForFilter($onWayFilters));
+    $t->assertSame(1, $c->leadRepo->countForFilter($oldFilters));
+    foreach (['On the Way' => ['Current B2B Order', 'Older B2B Order'], 'Old' => ['Older B2B Order', 'Current B2B Order']] as $type => [$included, $excluded]) {
+        $query = ['name' => 'B2B Order', 'sub_type' => $type];
+        $page = $kernel->handle(new Request('GET', '/department', $query, [], [], []));
+        $csv = $kernel->handle(new Request('GET', '/department', $query + ['export' => 'csv'], [], [], []));
+        ob_start();
+        $csv->send();
+        $csvBody = (string) ob_get_clean();
+        $t->assertSame(200, $page->status());
+        $t->assertTrue(str_contains($page->body(), $included) && !str_contains($page->body(), $excluded), 'B2B page must respect ' . $type);
+        $t->assertTrue(str_contains($csvBody, $included) && !str_contains($csvBody, $excluded), 'B2B CSV must match ' . $type);
+    }
+
+    $accountsLead = (int) $c->ingestionService->ingest(['name' => 'Accounts Payment', 'phone' => '9812300013', 'source' => 'Other Data', 'department' => 'Accounts'], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Payment Received' WHERE id = ?")->execute([$accountsLead]);
+    $accounts = $kernel->handle(new Request('GET', '/department', ['name' => 'Accounts'], [], [], []));
+    $t->assertSame(200, $accounts->status());
+    $t->assertTrue(str_contains($accounts->body(), 'PAYMENT RECEIVED') && str_contains($accounts->body(), 'stage=Payment+Received'));
+    $received = $kernel->handle(new Request('GET', '/department', ['name' => 'Accounts', 'stage' => 'Payment Received'], [], [], []));
+    $t->assertTrue(str_contains($received->body(), 'Accounts Payment'));
+
+    $candidate = (int) $c->ingestionService->ingest(['name' => 'Undated Candidate', 'phone' => '9812300014', 'source' => 'Other Data', 'department' => 'HR Interview'], false)['lead_id'];
+    $c->interviewRepo->ensureForLead($candidate, 'Pending Scheduling');
+    $dated = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview', 'scheduled_date' => Clock::istTodayDate()], [], [], []));
+    $t->assertSame(200, $dated->status());
+    $t->assertTrue(str_contains($dated->body(), 'stage=Pending+Scheduling') && str_contains($dated->body(), 'Undated Candidate') === false);
+    $t->assertTrue((bool) preg_match('/href="([^"\n]*stage=Pending\+Scheduling[^"\n]*)"/', $dated->body(), $matches));
+    $t->assertTrue(!str_contains($matches[1], 'scheduled_date='), 'Pending Scheduling link must clear the scheduled date');
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

@@ -132,7 +132,9 @@ $hasOutboundPhone = $effectiveDisplayPhone !== '';
                 'Cancelled' => ['cnt' => (int) $counts['Cancelled'], 'dot' => 'dot-danger'],
             ];
             foreach ($pillDefs as $stName => $meta):
-                $removeKeys = ['call_filter'];
+                $removeKeys = $stName === 'Pending Scheduling'
+                    ? ['call_filter', 'scheduled_date']
+                    : ['call_filter'];
                 ?>
                 <a href="<?= $e($filterUrl(['stage' => $stName], $removeKeys)) ?>" class="la-pill <?= $stageFilter === $stName ? 'active' : '' ?>">
                     <span class="dot <?= $meta['dot'] ?>"></span>
