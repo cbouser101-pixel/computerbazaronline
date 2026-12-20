@@ -267,7 +267,7 @@ final class DepartmentController
             $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($vozonAgents, $holdAgentId);
         }
         $stageFilter = $req->query('stage', $req->query('status'));
-        $extraFilterStages = array_unique(array_merge(StageCatalog::CALL_STATUSES, ['Not Received / Call Failed', 'Not Called', 'Queued', 'Scheduled Call', 'Call Due', 'Dispatch Failed', 'Today Not Received', 'Old Pending Followup', 'Retry Needed', 'Followup Due', 'Do Not Call'], $deptName === 'HR Calling' ? ['Calling'] : []));
+        $extraFilterStages = array_unique(array_merge(StageCatalog::CALL_STATUSES, ['Not Received / Call Failed', 'Not Called', 'Queued', 'Scheduled Call', 'Call Due', 'Dispatch Failed', 'Today Not Received', 'Old Pending Followup', 'Retry Needed', 'Followup Due', 'Do Not Call'], $deptName === 'HR Calling' ? ['Calling', 'Answered'] : []));
         if ($stageFilter !== '' && !in_array($stageFilter, $extraFilterStages, true) && !in_array($stageFilter, $allowedStages, true)) {
             $stageFilter = '';
         }

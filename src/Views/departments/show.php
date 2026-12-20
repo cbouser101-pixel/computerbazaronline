@@ -273,7 +273,7 @@ $stageDotClass = static function (string $st): string {
                 <select name="stage" class="form-control" data-auto-submit="1" aria-label="Candidate status filter">
                     <option value="">All statuses (<?= (int) ($filterCounts['total'] ?? 0) ?>)</option>
                     <?php foreach ($filterCounts as $filterStage => $filterCount): if ($filterStage === 'total') { continue; } ?>
-                        <option value="<?= $e($filterStage) ?>" <?= $stageFilter === $filterStage ? 'selected' : '' ?>><?= $e($filterStage) ?> (<?= (int) $filterCount ?>)</option>
+                        <option value="<?= $e($filterStage) ?>" <?= $stageFilter === $filterStage ? 'selected' : '' ?>><?= $e($filterStage === 'Answered' ? 'Call Received (all answered)' : ($filterStage === 'Call Received' ? 'Call Received (other outcome)' : $filterStage)) ?> (<?= (int) $filterCount ?>)</option>
                     <?php endforeach; ?>
                 </select>
                 <select name="date_mode" class="form-control" data-auto-submit="1" aria-label="Date filter type">

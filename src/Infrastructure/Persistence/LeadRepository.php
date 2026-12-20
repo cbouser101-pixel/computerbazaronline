@@ -448,6 +448,8 @@ final class LeadRepository
         } elseif ($stage === 'Not Received / Call Failed') {
             $state = $hrCallingDeptId > 0 ? $this->hrActivityStateSql() : 'l.call_status';
             $clauses[] = "($state IN ('Not Received', 'Call Failed'))";
+        } elseif ($hrCallingDeptId > 0 && $stage === 'Answered') {
+            $clauses[] = $this->hrActivityStateSql() . " IN ('Call Received', 'Interview Interested', 'Not Interested')";
         } elseif ($stage === 'Retry Needed') {
             $state = $hrCallingDeptId > 0 ? $this->hrActivityStateSql() : 'l.call_status';
             $clauses[] = "l.do_not_call = 0 AND ($state IN ('Call Failed','Not Received','Dispatch Failed'))";
@@ -472,7 +474,7 @@ final class LeadRepository
             $params[] = $todayStartUtc;
         } elseif ($stage === 'Today Not Received') {
             [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
-            $clauses[] = "(l.call_status = 'Not Received' OR l.department_stage = 'Not Received') AND COALESCE(NULLIF(l.updated_at, ''), l.created_at) BETWEEN ? AND ?";
+            $clauses[] = "(l.call_status = 'Not Received' OR l.department_stage = 'Not Received') AND " . $this->latestDepartmentCallAtSql() . ' BETWEEN ? AND ?';
             array_push($params, $todayStartUtc, $todayEndUtc);
         } elseif ($stage !== '') {
             $clauses[] = '(l.department_stage = ? OR l.call_status = ?)';
@@ -607,6 +609,11 @@ final class LeadRepository
         return "CASE WHEN COALESCE($jobAt, '') > COALESCE($callAt, '') THEN $jobAt ELSE COALESCE($callAt, l.created_at) END";
     }
 
+    private function latestDepartmentCallAtSql(): string
+    {
+        return '(SELECT MAX(lca.started_at) FROM `calls` lca WHERE lca.lead_id = l.id AND lca.department_id = l.department_id AND lca.deleted_at IS NULL)';
+    }
+
     private function hrActivityStateSql(): string
     {
         $hrDept = "(SELECT id FROM `departments` WHERE name = 'HR Calling' LIMIT 1)";
@@ -623,6 +630,7 @@ final class LeadRepository
             . "WHEN $hasCall AND LOWER($latestCall) IN ('failed','busy','cancelled','canceled','error') THEN 'Call Failed' "
             . "WHEN $hasCall AND LOWER($latestCall) IN ('no-answer','no_answer','not_answered','missed') THEN 'Not Received' "
             . "WHEN $hasCall AND l.call_status <> 'Pending Call' THEN l.call_status "
+            . "WHEN $hasCall AND LOWER($latestCall) IN ('completed','ended','user-ended','agent-ended','success') THEN 'Call Received' "
             . "WHEN $hasCall THEN 'Pending Call' "
             . "WHEN $latestJob IN ('queued','sending','accepted','uncertain') THEN 'Queued' "
             . "WHEN $latestJob = 'failed' THEN 'Dispatch Failed' ELSE 'Not Called' END";
@@ -1079,7 +1087,7 @@ final class LeadRepository
         $sql =
             "SELECT COUNT(*) AS total_data,
                     SUM(CASE WHEN l.call_status = 'Call Received' OR l.department_stage = 'Call Received' THEN 1 ELSE 0 END) AS call_received,
-                    SUM(CASE WHEN (l.call_status = 'Not Received' OR l.department_stage = 'Not Received') AND COALESCE(NULLIF(l.updated_at, ''), l.created_at) BETWEEN ? AND ? THEN 1 ELSE 0 END) AS today_not_received,
+                    SUM(CASE WHEN (l.call_status = 'Not Received' OR l.department_stage = 'Not Received') AND " . $this->latestDepartmentCallAtSql() . " BETWEEN ? AND ? THEN 1 ELSE 0 END) AS today_not_received,
                     SUM(CASE WHEN l.call_status = 'Not Received' OR l.department_stage = 'Not Received' THEN 1 ELSE 0 END) AS not_received,
                     SUM(CASE WHEN l.call_status = 'Not Interested' OR l.department_stage = 'Not Interested' THEN 1 ELSE 0 END) AS not_interested,
                     SUM(CASE WHEN l.call_status = 'Wrong Number' OR l.department_stage = 'Wrong Number' THEN 1 ELSE 0 END) AS wrong_number,

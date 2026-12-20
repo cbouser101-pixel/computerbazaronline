@@ -1328,12 +1328,16 @@ $t->run('HR Calling date and outcome filters keep cards, call list, calendar, an
     $candidateScope = ['hr_calling_activity' => $deptId, 'date_preset' => 'today'];
     $candidateSummary = $c->leadRepo->hrActivitySummary($candidateScope);
     $t->assertSame(2, $candidateSummary['total']);
+    $t->assertSame(1, $c->leadRepo->countForFilter($candidateScope + ['stage' => 'Answered']));
     foreach (['Interview Interested' => 1, 'Not Received' => 1, 'Call Failed' => 0, 'Call Received' => 0, 'Not Interested' => 0, 'Wrong Number' => 0] as $stage => $expected) {
         $t->assertSame($expected, $c->leadRepo->countForFilter($candidateScope + ['stage' => $stage]), 'HR card filter must match ' . $stage);
     }
     $missedPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today', 'stage' => 'Not Received / Call Failed'], [], [], []));
     $t->assertTrue(str_contains($missedPage->body(), '1 matching candidate(s)') && str_contains($missedPage->body(), 'today_no_answer'));
     $t->assertTrue(!str_contains($missedPage->body(), 'today_interested'), 'Combined missed/failed card must exclude interested candidates');
+    $answeredPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today', 'stage' => 'Answered'], [], [], []));
+    $t->assertTrue(str_contains($answeredPage->body(), '1 matching candidate(s)') && str_contains($answeredPage->body(), 'today_interested'));
+    $t->assertTrue(!str_contains($answeredPage->body(), 'today_no_answer'), 'Answered card must exclude missed candidates');
     $sourcePage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today', 'source' => 'Job FB Data'], [], [], []));
     $t->assertTrue(str_contains($sourcePage->body(), 'Today (IST)') && str_contains($sourcePage->body(), '1 matching candidate(s)'), 'Source and date filters must show one candidate');
     $t->assertTrue(!str_contains($sourcePage->body(), 'today_no_answer'), 'Source filter must also apply to the call list');
@@ -1355,6 +1359,9 @@ $t->run('HR Calling date and outcome filters keep cards, call list, calendar, an
     $t->assertSame(0, $report['totals']['failed']);
     $t->assertSame(1, $report['totals']['interested_calls']);
     $t->assertSame(0, $report['totals']['pending_calls']);
+    $unclassifiedLead = (int) $c->ingestionService->ingest(['name' => 'Answered Without Analysis', 'phone' => '9811111113', 'source' => 'Other Data', 'department' => 'HR Calling'], false)['lead_id'];
+    $c->callRepo->upsertByProviderCallId(['provider_call_id' => 'completed_unclassified', 'lead_id' => $unclassifiedLead, 'department_id' => $deptId, 'agent_id' => 'agent_hr_live', 'to_number' => '+919811111113', 'status' => 'completed', 'started_at' => $todayUtc]);
+    $t->assertSame(2, $c->leadRepo->countForFilter($candidateScope + ['stage' => 'Answered']), 'Completed calls without analysis are still answered');
 });
 
 $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call, call-batch, and unified HR Interview work end-to-end', function () use ($root, $t): void {
@@ -3225,6 +3232,17 @@ $t->run('Department filters keep B2B age buckets, Accounts metrics, interview li
     $received = $kernel->handle(new Request('GET', '/department', ['name' => 'Accounts', 'stage' => 'Payment Received'], [], [], []));
     $t->assertTrue(str_contains($received->body(), 'Accounts Payment'));
 
+    $parcelId = (int) $c->deptRepo->findByName('Parcel')['id'];
+    $missedParcel = (int) $c->ingestionService->ingest(['name' => 'Missed Parcel', 'phone' => '9812300015', 'source' => 'Other Data', 'department' => 'Parcel'], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET call_status = 'Not Received', updated_at = ? WHERE id = ?")->execute([Clock::utcNow(), $missedParcel]);
+    $parcelFilters = ['department_id' => $parcelId, 'stage' => 'Today Not Received'];
+    $t->assertSame(0, $c->leadRepo->countForFilter($parcelFilters), 'Lead update without a call is not a missed call today');
+    $c->callRepo->upsertByProviderCallId(['provider_call_id' => 'parcel_missed_today', 'lead_id' => $missedParcel, 'department_id' => $parcelId, 'status' => 'no-answer', 'started_at' => Clock::utcNow(), 'to_number' => '+919812300015']);
+    $t->assertSame(1, $c->leadRepo->countForFilter($parcelFilters));
+    $t->assertSame(1, $c->leadRepo->salesParcelBoardCounts(['department_id' => $parcelId])['today_not_received']);
+    $parcelMissedPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'stage' => 'Today Not Received'], [], [], []));
+    $t->assertTrue(str_contains($parcelMissedPage->body(), 'Missed Parcel'));
+
     $hrCalling = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today', 'stage' => 'Call Failed'], [], [], []));
     $t->assertSame(200, $hrCalling->status());
     $searchStart = strpos($hrCalling->body(), '<search>');
@@ -3242,6 +3260,53 @@ $t->run('Department filters keep B2B age buckets, Accounts metrics, interview li
     $t->assertTrue(str_contains($dated->body(), 'stage=Pending+Scheduling') && str_contains($dated->body(), 'Undated Candidate') === false);
     $t->assertTrue((bool) preg_match('/href="([^"\n]*stage=Pending\+Scheduling[^"\n]*)"/', $dated->body(), $matches));
     $t->assertTrue(!str_contains($matches[1], 'scheduled_date='), 'Pending Scheduling link must clear the scheduled date');
+});
+
+$t->run('Every operational department keeps stage counts, cards and CSV in the same scope', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $_SESSION = [];
+    $c->userRepo->create('all_dept_audit', 'all_dept_audit@test.local', 'Department Audit', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('all_dept_audit', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+    $cases = [
+        'Accounts' => 'Payment Received',
+        'Sales' => 'Order Done',
+        'Parcel' => 'Delivered',
+        'RTO' => 'Agree to Order Receive',
+        'Field Payment' => 'Order Done',
+        'Feedback' => 'Satisfied',
+        'Final Customer Sales' => 'Order Done',
+        'B2B Order' => 'Order Done',
+    ];
+    $suffix = 20;
+    foreach ($cases as $name => $stage) {
+        $label = 'Audit ' . $name;
+        $leadId = (int) $c->ingestionService->ingest(['name' => $label, 'phone' => '98123000' . $suffix++, 'source' => 'Other Data', 'department' => $name], false)['lead_id'];
+        $c->db->pdo()->prepare('UPDATE leads SET department_stage = ? WHERE id = ?')->execute([$stage, $leadId]);
+        $deptId = (int) $c->deptRepo->findByName($name)['id'];
+        $t->assertSame(1, $c->leadRepo->countForFilter(['department_id' => $deptId, 'stage' => $stage]), $name . ' stage count');
+        $query = ['name' => $name, 'stage' => $stage];
+        $page = $kernel->handle(new Request('GET', '/department', $query, [], [], []));
+        $t->assertSame(200, $page->status());
+        $t->assertTrue(str_contains($page->body(), $label), $name . ' filtered page');
+        $csv = $kernel->handle(new Request('GET', '/department', $query + ['export' => 'csv'], [], [], []));
+        ob_start();
+        $csv->send();
+        $csvBody = (string) ob_get_clean();
+        $t->assertTrue(str_contains($csvBody, $label), $name . ' filtered CSV');
+        $summaryPage = $kernel->handle(new Request('GET', '/department', ['name' => $name], [], [], []));
+        preg_match_all('/<a class="hr-report-metric[^\"]*" href="([^\"]+)">\s*<div class="hr-report-label[^\"]*">[^<]+<\/div>\s*<div class="hr-report-value">(\d+)<\/div>/s', $summaryPage->body(), $cardMatches, PREG_SET_ORDER);
+        if ($name !== 'Accounts') {
+            $t->assertTrue($cardMatches !== [], $name . ' summary cards must render');
+        }
+        foreach ($cardMatches as $cardMatch) {
+            $shown = (int) $cardMatch[2];
+            if ($shown === 0) { continue; }
+            parse_str((string) parse_url(html_entity_decode($cardMatch[1], ENT_QUOTES), PHP_URL_QUERY), $cardQuery);
+            $cardPage = $kernel->handle(new Request('GET', '/department', $cardQuery, [], [], []));
+            $t->assertTrue(str_contains($cardPage->body(), $shown . ' matching record(s)'), $name . ' card count must match its opened list');
+        }
+    }
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

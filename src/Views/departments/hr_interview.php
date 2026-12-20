@@ -226,7 +226,7 @@ $todayMissedCalls = (int) ($interviewFilterCounts['today_not_received'] ?? 0);
 $targetSchedDate = $scheduledDate !== '' ? $scheduledDate : $todayIstDate;
 $todayDoneCount = (int) ($interviewBoard['today_completed'] ?? ($interviewFilterCounts['Completed'] ?? 0));
 $interviewMetrics = [
-    ['Total Interested Interview Candidate', (int) ($interviewFilterCounts['all_interest'] ?? 0), (int) ($interviewFilterCounts['today_interest'] ?? 0) . ' interested from calls today · IST', 'rose', $filterUrl([], ['stage', 'call_filter', 'scheduled_date', 'interest_date']), $stageFilter === '' && $callFilter === '' && $scheduledDate === '' && $interestDate === ''],
+    ['Total Interview Candidates', (int) ($interviewFilterCounts['all_interest'] ?? 0), (int) ($interviewFilterCounts['today_interest'] ?? 0) . ' interested from calls today · IST', 'rose', $filterUrl([], ['stage', 'call_filter', 'scheduled_date', 'interest_date']), $stageFilter === '' && $callFilter === '' && $scheduledDate === '' && $interestDate === ''],
     ['Call Received', (int) ($interviewFilterCounts['received'] ?? 0), 'Received calls for selected candidates', 'cyan', $filterUrl(['call_filter' => 'received'], ['stage']), $callFilter === 'received'],
     ['Call Not Received', $todayMissedCalls, 'Unanswered calls today · IST', 'yellow', $filterUrl(['call_filter' => 'today_not_received'], ['stage']), $callFilter === 'today_not_received'],
     ['Today Final Confirmation Interview', (int) ($interviewFilterCounts['Today Final Confirmed'] ?? 0), 'Confirmed interviews in selected view', 'amber', $filterUrl(['stage' => 'Today Final Confirmed'], ['call_filter']), $stageFilter === 'Today Final Confirmed'],

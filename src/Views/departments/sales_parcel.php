@@ -127,7 +127,7 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
         ['TOTAL FINAL (B2B, B2C)', $totalData, ($subType !== '' ? $subType : 'B2B & B2C') . ' final sales', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
         ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
         ['TODAY CALL NOT RECEIVED', $todayNotReceived, 'Today · not answered', 'yellow', $buildUrl(['stage' => 'Today Not Received']), $stageFilter === 'Today Not Received'],
-        ['TODAY FINAL ORDER', (int) ($filterCounts['Today Final Order'] ?? 0), 'Finalized orders today', 'blue', $buildUrl(['stage' => 'Today Final Order']), $stageFilter === 'Today Final Order'],
+        ['TODAY FINAL ORDER', (int) ($filterCounts['Today Final Order'] ?? 0), 'Orders in Today Final Order stage', 'blue', $buildUrl(['stage' => 'Today Final Order']), $stageFilter === 'Today Final Order'],
         ['NEXT FOLLOW-UP', (int) ($filterCounts['Next Follow-up'] ?? 0), 'Scheduled follow-ups', 'rose', $buildUrl(['stage' => 'Next Follow-up']), $stageFilter === 'Next Follow-up'],
         ['NOT INTERESTED', $notInterested, 'Saved not interested', 'red', $buildUrl(['stage' => 'Not Interested']), $stageFilter === 'Not Interested'],
         ['ORDER DONE', $orderDone, 'Confirmed orders', 'lime', $buildUrl(['stage' => 'Order Done']), $stageFilter === 'Order Done'],
@@ -139,7 +139,7 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
         ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
         ['TODAY CALL NOT RECEIVED', $todayNotReceived, 'Today · not answered', 'blue', $buildUrl(['stage' => 'Today Not Received']), $stageFilter === 'Today Not Received'],
         ['NOT INTERESTED', $notInterested, 'Saved not interested', 'amber', $buildUrl(['stage' => 'Not Interested']), $stageFilter === 'Not Interested'],
-        ['TODAY FINAL', (int) ($filterCounts['Today Final'] ?? 0), 'Finalized B2B today', 'green', $buildUrl(['stage' => 'Today Final']), $stageFilter === 'Today Final'],
+        ['TODAY FINAL', (int) ($filterCounts['Today Final'] ?? 0), 'Orders in Today Final stage', 'green', $buildUrl(['stage' => 'Today Final']), $stageFilter === 'Today Final'],
         ['ORDER DONE', $orderDone, 'Confirmed B2B orders', 'lime', $buildUrl(['stage' => 'Order Done']), $stageFilter === 'Order Done'],
     ];
     $gridCls = 'hr-report-grid hr-report-grid-6';
@@ -190,9 +190,9 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
 
 if ($isFeedback) {
     $cards = [
-        ['TOTAL CALL', (int) ($filterCounts['total'] ?? 0), 'Records in selected filters', 'blue', $buildUrl([], ['stage']), $stageFilter === ''],
+        ['TOTAL RECORDS', (int) ($filterCounts['total'] ?? 0), 'Records in selected filters', 'blue', $buildUrl([], ['stage']), $stageFilter === ''],
         ['CALL RECEIVED', (int) ($filterCounts['Call Received'] ?? 0), $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
-        ['TODAY CALL NOT RECEIVED', (int) ($filterCounts['Not Received'] ?? 0), 'Not answered calls', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
+        ['CALL NOT RECEIVED', (int) ($filterCounts['Not Received'] ?? 0), 'Not answered in selected filters', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
         ['SATISFIED', (int) ($filterCounts['Satisfied'] ?? 0), 'Happy customer feedback', 'green', $buildUrl(['stage' => 'Satisfied']), $stageFilter === 'Satisfied'],
         ['COMPLAINT REGISTERED', (int) ($filterCounts['Complaint Registered'] ?? 0), 'Logged customer complaints', 'red', $buildUrl(['stage' => 'Complaint Registered']), $stageFilter === 'Complaint Registered'],
         ['EXECUTIVE RELATED PROBLEM', (int) ($filterCounts['Executive Related Problem'] ?? 0), 'Agent / executive issue', 'amber', $buildUrl(['stage' => 'Executive Related Problem']), $stageFilter === 'Executive Related Problem'],
