@@ -417,6 +417,7 @@ final class DepartmentController
                 'scope' => $boardSummary,
                 'today' => $this->c->callRepo->scopedOutcomeSummary($callScopeDeptId, $boardTodayFilters),
                 'interviews' => $this->c->interviewRepo->filteredBoardCounts('', '', '', '', $boardLeadIds),
+                'today_interview_done' => (int) $this->c->interviewRepo->filteredBoardCounts('Today Interview Done')['today_completed'],
             ];
             $latestCallStartedAt = $this->c->callRepo->latestStartedAt($callScopeDeptId, $selectedAgentFilter);
         }
