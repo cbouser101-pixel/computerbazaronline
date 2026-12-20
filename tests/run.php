@@ -1390,7 +1390,8 @@ $t->run('HR Calling date and outcome filters keep cards, call list, calendar, an
     $finalPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today'], [], [], []));
     $t->assertTrue(str_contains($finalPage->body(), '5 calls = 2 received + 3 not received'), 'Wrong number attempt must be included in the complete call total');
     $t->assertTrue(str_contains($finalPage->body(), '3 not received = 1 missed + 0 failed + 1 wrong + 1 pending/other'), 'Wrong number must appear in the non-received breakdown');
-    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Wrong Number<\/div>\s*<div class="hr-report-value">1<\/div>.*?<div class="hr-report-label[^\"]*">Today Interview Done<\/div>\s*<div class="hr-report-value">1<\/div>/s', $finalPage->body()), 'Wrong number and completed interview cards must reflect their saved records');
+    $t->assertTrue(!preg_match('/<div class="hr-report-label[^\"]*">Wrong Number<\/div>/', $finalPage->body()), 'HR Calling must not show a Wrong Number report card');
+    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Today Interview Done<\/div>\s*<div class="hr-report-value">1<\/div>/s', $finalPage->body()), 'Today completed interview card must still reflect its saved record');
 });
 
 $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call, call-batch, and unified HR Interview work end-to-end', function () use ($root, $t): void {
