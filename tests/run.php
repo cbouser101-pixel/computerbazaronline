@@ -1308,13 +1308,17 @@ $t->run('HR Calling date and outcome filters keep cards, call list, calendar, an
     $todayFilters = ['agent_id' => 'agent_hr_live', 'date_preset' => 'today'];
     $todaySummary = $c->callRepo->outcomeSummary(null, 'agent_hr_live', $todayFilters);
     $t->assertSame(2, $todaySummary['total']);
-    $t->assertSame(1, $todaySummary['Call Received']);
-    $t->assertSame(1, $todaySummary['Not Received']);
-    $t->assertSame(1, $todaySummary['Interview Interested']);
+    $t->assertSame(0, $todaySummary['Call Received'], 'Interested outcome is counted in its own exclusive bucket');
+    $t->assertSame(1, $todaySummary['Not Received'], 'No answer outcome bucket');
+    $t->assertSame(1, $todaySummary['Interview Interested'], 'Interested outcome bucket');
     $t->assertSame(0, $todaySummary['Call Failed']);
-    $t->assertSame(1, $c->callRepo->countRecentWithLeads(null, $todayFilters + ['outcome_stage' => 'Not Received']));
-    $t->assertSame(1, $c->callRepo->countRecentWithLeads(null, $todayFilters + ['source' => 'Job FB Data']));
-    $t->assertSame(1, $c->callRepo->countRecentWithLeads(null, $todayFilters + ['q' => 'Today Interested']));
+    $t->assertSame($todaySummary['total'], $todaySummary['Pending Call'] + $todaySummary['Call Received'] + $todaySummary['Call Failed'] + $todaySummary['Not Received'] + $todaySummary['Interview Interested'] + $todaySummary['Not Interested'] + $todaySummary['Wrong Number'], 'Call outcome buckets must account for every attempt exactly once');
+    $t->assertSame(1, $c->callRepo->countRecentWithLeads(null, $todayFilters + ['outcome_stage' => 'Not Received']), 'Not Received attempt filter');
+    $t->assertSame(1, $c->callRepo->countRecentWithLeads(null, $todayFilters + ['source' => 'Job FB Data']), 'Source scoped attempt filter');
+    $t->assertSame(1, $c->callRepo->countRecentWithLeads(null, $todayFilters + ['q' => 'Today Interested']), 'Search scoped attempt filter');
+    $ledgerFilter = $c->callRepo->listFiltered(['department_id' => $deptId, 'date_preset' => 'today', 'source' => 'Job FB Data', 'outcome_stage' => 'Interview Interested']);
+    $t->assertSame(1, $ledgerFilter['total'], 'Call ledger must honor date, source, and exclusive outcome filters together');
+    $t->assertSame('today_interested', $ledgerFilter['rows'][0]['provider_call_id']);
     $t->assertSame(2, $c->callRepo->dailyCountsForMonth(null, 'agent_hr_live', substr($today, 0, 7))[$today]);
     $t->assertSame($todayUtc, $c->callRepo->latestStartedAt(null, 'agent_hr_live'));
 
@@ -1323,14 +1327,14 @@ $t->run('HR Calling date and outcome filters keep cards, call list, calendar, an
     $t->assertSame(200, $todayPage->status());
     $t->assertTrue(str_contains($todayPage->body(), 'Today (IST)') && str_contains($todayPage->body(), '2 saved call attempts'), 'Today summary must show two saved call attempts');
     $t->assertTrue(str_contains($todayPage->body(), 'hr-report-grid'), 'Unified HR colored report grid must render');
-    $t->assertTrue((bool) preg_match('/Today Total Data<\/div>\s*<div class="hr-report-value">2<\/div>/', $todayPage->body()), 'Today data card must use today candidate scope');
-    $t->assertTrue((bool) preg_match('/Today Total Call<\/div>\s*<div class="hr-report-value">2<\/div>/', $todayPage->body()), 'Today call card must use today attempt scope');
+    $t->assertTrue(str_contains($todayPage->body(), 'Pending Call') && str_contains($todayPage->body(), 'outcome_stage=Pending+Call'), 'Unclassified call attempts must have a visible pending bucket and working ledger link');
+    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Today Total<\/div>\s*<div class="hr-report-split">.*?<strong>2<\/strong>.*?<strong>2<\/strong>/s', $todayPage->body()), 'Today combined card must show today candidates and attempts');
     $t->assertTrue(!str_contains($todayPage->body(), 'aria-label="Stage filters"'), 'HR Calling should not duplicate status filters above the cards');
     $t->assertTrue(str_contains($todayPage->body(), 'yesterday_failed'), 'Candidate history must retain older calls while latest activity matches today');
     $candidateScope = ['hr_calling_activity' => $deptId, 'date_preset' => 'today'];
     $candidateSummary = $c->leadRepo->hrActivitySummary($candidateScope);
     $t->assertSame(2, $candidateSummary['total']);
-    $t->assertSame(1, $c->leadRepo->countForFilter($candidateScope + ['stage' => 'Answered']));
+    $t->assertSame(1, $c->leadRepo->countForFilter($candidateScope + ['stage' => 'Answered']), 'Candidate answered stage count');
     foreach (['Interview Interested' => 1, 'Not Received' => 1, 'Call Failed' => 0, 'Call Received' => 0, 'Not Interested' => 0, 'Wrong Number' => 0] as $stage => $expected) {
         $t->assertSame($expected, $c->leadRepo->countForFilter($candidateScope + ['stage' => $stage]), 'HR card filter must match ' . $stage);
     }
@@ -1435,8 +1439,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $hrAllRes = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
     $t->assertSame(200, $hrAllRes->status());
     $t->assertTrue(str_contains($hrAllRes->body(), '2 saved call attempts'), 'Activity summary must distinguish calls from candidates');
-    $t->assertTrue((bool) preg_match('/Total Data<\/div>\s*<div class="hr-report-value">2<\/div>/', $hrAllRes->body()), 'All-time data card must count all matching candidates');
-    $t->assertTrue((bool) preg_match('/Total Calls<\/div>\s*<div class="hr-report-value">2<\/div>/', $hrAllRes->body()), 'All-time call card must count all matching attempts');
+    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Total<\/div>\s*<div class="hr-report-split">.*?<strong>2<\/strong>.*?<strong>2<\/strong>/s', $hrAllRes->body()), 'All-time combined card must show candidates and call attempts');
     $t->assertTrue(str_contains($hrAllRes->body(), 'Call selected (<span id="callBatchCountBadge">0</span>)'), 'Call button starts at zero until cards are selected');
     $t->assertSame(2, $c->callRepo->countRecentWithLeads(null, ['agent_id' => 'agent_hr_live', 'outcome_stage' => 'Call Failed']));
 
@@ -2683,7 +2686,7 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
     $t->assertSame(200, $hrDefaultPage->status());
     $t->assertTrue(str_contains($hrDefaultPage->body(), 'From CRM'), 'HR Calling must display From CRM filter pill');
     $t->assertTrue(str_contains($hrDefaultPage->body(), 'CRM Fresh Candidate'), 'Queued CRM candidate must appear in the default unified list');
-    $t->assertTrue(str_contains($hrDefaultPage->body(), 'Today Interview Done'), 'HR Calling must show Today Interview Done card');
+    $t->assertTrue(!str_contains($hrDefaultPage->body(), 'Today Interview Done'), 'HR Calling metrics should keep interview completion in HR Interview reporting');
 
     $hrCrmPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'crm' => '1'], [], [], []));
     $t->assertSame(200, $hrCrmPage->status());

@@ -121,7 +121,9 @@ final class CallRepository
                     SUM(CASE WHEN LOWER(c.status) IN ('completed', 'user-ended', 'agent-ended', 'ended', 'success') THEN 1 ELSE 0 END) AS done_calls,
                     AVG(CASE WHEN c.duration_sec > 0 THEN c.duration_sec ELSE NULL END) AS avg_dur,
                     SUM(CASE WHEN LOWER(c.direction) = 'inbound' THEN 1 ELSE 0 END) AS inbound_calls
-             FROM `calls` c LEFT JOIN `departments` d ON d.id = c.department_id $whereSql"
+             FROM `calls` c LEFT JOIN `departments` d ON d.id = c.department_id
+             LEFT JOIN `leads` l ON l.id = c.lead_id AND l.deleted_at IS NULL
+                AND SUBSTR(l.phone_e164, -10) = SUBSTR(CASE WHEN c.direction = 'inbound' THEN c.from_number ELSE c.to_number END, -10) $whereSql"
         );
         $sumStmt->execute($params);
         $sumRow = $sumStmt->fetch() ?: [];
@@ -130,6 +132,8 @@ final class CallRepository
         $listStmt = $this->pdo->prepare(
             "SELECT c.*, d.name AS department_name
              FROM `calls` c LEFT JOIN `departments` d ON d.id = c.department_id
+             LEFT JOIN `leads` l ON l.id = c.lead_id AND l.deleted_at IS NULL
+                AND SUBSTR(l.phone_e164, -10) = SUBSTR(CASE WHEN c.direction = 'inbound' THEN c.from_number ELSE c.to_number END, -10)
              $whereSql
              ORDER BY c.started_at DESC, c.id DESC
              LIMIT ? OFFSET ?"
@@ -179,7 +183,10 @@ final class CallRepository
     {
         [$whereSql, $params] = $this->buildWhere($filters);
         $stmt = $this->pdo->prepare(
-            "SELECT c.*, d.name AS department_name FROM `calls` c LEFT JOIN `departments` d ON d.id = c.department_id $whereSql ORDER BY c.started_at DESC, c.id DESC LIMIT ?"
+            "SELECT c.*, d.name AS department_name FROM `calls` c LEFT JOIN `departments` d ON d.id = c.department_id
+             LEFT JOIN `leads` l ON l.id = c.lead_id AND l.deleted_at IS NULL
+                AND SUBSTR(l.phone_e164, -10) = SUBSTR(CASE WHEN c.direction = 'inbound' THEN c.from_number ELSE c.to_number END, -10)
+             $whereSql ORDER BY c.started_at DESC, c.id DESC LIMIT ?"
         );
         $idx = 1;
         foreach ($params as $p) {
@@ -366,8 +373,8 @@ final class CallRepository
         $sql = "SELECT
                     COUNT(*) AS total,
                     SUM(CASE WHEN s.latest_outcome = 'Pending Call' OR (NOT ($completed OR $noAnswer OR $failed) AND s.latest_outcome NOT IN ('Call Received','Call Failed','Not Received','Wrong Number','Interview Interested','Not Interested')) THEN 1 ELSE 0 END) AS pending_call,
-                    SUM(CASE WHEN s.latest_outcome = 'Call Received' OR ($completed AND s.latest_outcome NOT IN ('Pending Call','Call Failed','Not Received')) THEN 1 ELSE 0 END) AS call_received,
-                    SUM(CASE WHEN s.latest_outcome = 'Call Failed' OR ($failed AND s.latest_outcome NOT IN ('Pending Call','Call Received','Not Received','Wrong Number','Interview Interested','Not Interested')) THEN 1 ELSE 0 END) AS call_failed,
+                    SUM(CASE WHEN s.latest_outcome = 'Call Received' OR ($completed AND s.latest_outcome NOT IN ('Pending Call','Call Received','Call Failed','Not Received','Wrong Number','Interview Interested','Not Interested')) THEN 1 ELSE 0 END) AS call_received,
+                    SUM(CASE WHEN s.latest_outcome = 'Call Failed' OR ($failed AND s.latest_outcome NOT IN ('Pending Call','Call Received','Call Failed','Not Received','Wrong Number','Interview Interested','Not Interested')) THEN 1 ELSE 0 END) AS call_failed,
                     SUM(CASE WHEN s.latest_outcome = 'Not Received' OR ($noAnswer AND s.latest_outcome NOT IN ('Pending Call','Call Received','Call Failed','Not Received','Wrong Number','Interview Interested','Not Interested')) THEN 1 ELSE 0 END) AS not_received,
                     SUM(CASE WHEN s.latest_outcome = 'Interview Interested' THEN 1 ELSE 0 END) AS interview_interested,
                     SUM(CASE WHEN s.latest_outcome = 'Not Interested' THEN 1 ELSE 0 END) AS not_interested,
@@ -574,6 +581,7 @@ final class CallRepository
         $manualBaseOverride = "$latestOutcome IN ('Pending Call','Call Received','Call Failed','Not Received')";
         return match ($stage) {
             'Call Received' => "($latestOutcome = 'Call Received' OR ($completed AND $latestOutcome NOT IN ('Pending Call','Call Failed','Not Received')))",
+            'Call Received Only' => "($latestOutcome = 'Call Received' OR ($completed AND $latestOutcome NOT IN ('Pending Call','Call Received','Call Failed','Not Received','Wrong Number','Interview Interested','Not Interested')))",
             'Not Received' => "($latestOutcome = 'Not Received' OR ($noAnswer AND NOT $manualBaseOverride AND $latestOutcome NOT IN ('Wrong Number','Interview Interested','Not Interested')))",
             'Call Failed' => "($latestOutcome = 'Call Failed' OR ($failed AND $latestOutcome NOT IN ('Pending Call','Call Received','Not Received','Wrong Number','Interview Interested','Not Interested')))",
             'Pending Call' => "($latestOutcome = 'Pending Call' OR (NOT ($completed OR $noAnswer OR $failed) AND $latestOutcome NOT IN ('Call Received','Call Failed','Not Received','Wrong Number','Interview Interested','Not Interested')))",
@@ -832,6 +840,20 @@ final class CallRepository
             $clauses[] = 'LOWER(c.status) = LOWER(?)';
             $params[] = (string) $filters['status'];
         }
+        $source = trim((string) ($filters['source'] ?? ''));
+        if ($source !== '') {
+            $clauses[] = 'l.source = ?';
+            $params[] = \LeadOps\Domain\Lead\SourceCatalog::normalize($source);
+        }
+        $origin = trim((string) ($filters['origin'] ?? ''));
+        if (in_array($origin, ['crm', 'api', 'manual', 'csv', 'vozon'], true)) {
+            $clauses[] = 'EXISTS (SELECT 1 FROM `lead_origins` lo WHERE lo.lead_id = c.lead_id AND lo.origin = ?)';
+            $params[] = $origin;
+        }
+        $outcomeStage = trim((string) ($filters['outcome_stage'] ?? ''));
+        if ($outcomeStage !== '') {
+            $clauses[] = self::outcomeStageCondition($outcomeStage);
+        }
         if (!empty($filters['direction'])) {
             $clauses[] = 'LOWER(c.direction) = LOWER(?)';
             $params[] = (string) $filters['direction'];
@@ -841,6 +863,24 @@ final class CallRepository
             $clauses[] = '(c.from_number LIKE ? OR c.to_number LIKE ?)';
             $params[] = $term;
             $params[] = $term;
+        }
+        $datePreset = trim((string) ($filters['date_preset'] ?? ''));
+        if ($datePreset === 'today') {
+            [$startUtc, $endUtc] = Clock::istDayRangeUtc();
+            $clauses[] = 'c.started_at BETWEEN ? AND ?';
+            array_push($params, $startUtc, $endUtc);
+        } elseif ($datePreset === 'yesterday') {
+            $yesterday = (new \DateTimeImmutable('yesterday', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            [$startUtc, $endUtc] = Clock::istDayRangeUtc($yesterday);
+            $clauses[] = 'c.started_at BETWEEN ? AND ?';
+            array_push($params, $startUtc, $endUtc);
+        } elseif (in_array($datePreset, ['7d', '30d'], true)) {
+            $today = new \DateTimeImmutable('today', new \DateTimeZone('Asia/Kolkata'));
+            $days = $datePreset === '7d' ? 6 : 29;
+            [$startUtc] = Clock::istDayRangeUtc($today->modify('-' . $days . ' days')->format('Y-m-d'));
+            [, $endUtc] = Clock::istDayRangeUtc($today->format('Y-m-d'));
+            $clauses[] = 'c.started_at BETWEEN ? AND ?';
+            array_push($params, $startUtc, $endUtc);
         }
         if (!empty($filters['start_date']) && preg_match('/^\d{4}-\d{2}-\d{2}$/', (string) $filters['start_date'])) {
             [$startUtc] = Clock::istDayRangeUtc((string) $filters['start_date']);
