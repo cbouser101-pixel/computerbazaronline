@@ -182,6 +182,16 @@ $hasOutboundPhone = $effectiveDisplayPhone !== '';
                 <span class="text-muted">to</span>
                 <input name="interest_date" type="date" value="<?= $e($interestDate) ?>" class="form-control" aria-label="Interested call date" title="Interested call date">
             </div>
+            <select id="ivStageSel" name="stage" class="form-control" data-auto-submit="1" aria-label="Interview status filter">
+                <option value="">All Statuses (<?= (int) ($interviewFilterCounts[''] ?? 0) ?>)</option>
+                <?php if ($stageFilter === 'Today Total'): ?>
+                    <option value="Today Total" selected>Scheduled &amp; Confirmed (<?= (int) ($interviewFilterCounts['Today Total'] ?? 0) ?>)</option>
+                <?php endif; ?>
+                <?php foreach ($stages as $st): ?>
+                    <option value="<?= $e($st) ?>" <?= $stageFilter === $st ? 'selected' : '' ?>><?= $e($st) ?> (<?= (int) ($interviewFilterCounts[$st] ?? 0) ?>)</option>
+                <?php endforeach; ?>
+                <option value="Today Interview Done" <?= $stageFilter === 'Today Interview Done' ? 'selected' : '' ?>>Today Interview Done (<?= (int) ($interviewFilterCounts['Today Interview Done'] ?? 0) ?>)</option>
+            </select>
             <select id="ivBranchSel" name="branch" class="form-control" data-auto-submit="1" aria-label="Branch">
                 <option value="">All Branches</option>
                 <?php foreach ($branches as $br): ?>
@@ -192,15 +202,6 @@ $hasOutboundPhone = $effectiveDisplayPhone !== '';
                 <option value="">All Sources</option>
                 <?php foreach ($sources as $src): ?>
                     <option value="<?= $e($src) ?>" <?= $sourceFilter === $src ? 'selected' : '' ?>><?= $e($src) ?></option>
-                <?php endforeach; ?>
-            </select>
-            <select id="ivStageSel" name="stage" class="form-control" data-auto-submit="1" aria-label="Stage">
-                <option value="">All Stages</option>
-                <?php if ($stageFilter === 'Today Total'): ?>
-                    <option value="Today Total" selected>Scheduled &amp; Confirmed</option>
-                <?php endif; ?>
-                <?php foreach ($stages as $st): ?>
-                    <option value="<?= $e($st) ?>" <?= $stageFilter === $st ? 'selected' : '' ?>><?= $e($st) ?></option>
                 <?php endforeach; ?>
             </select>
             <button type="submit" class="btn btn-primary btn-sm">Filter</button>

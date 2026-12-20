@@ -4,12 +4,18 @@ declare(strict_types=1);
 $candidateCounts = $filterCounts ?? [];
 $todayCounts = $todayActivitySummary ?? [];
 $boardToday = $hrCallingBoard['today'] ?? [];
+$boardScope = $hrCallingBoard['scope'] ?? [];
 $todayCompleted = (int) ($hrCallingBoard['interviews']['today_completed'] ?? 0);
+$isTodayScope = $datePreset === 'today' && $dateFrom === '' && $dateTo === '';
+$dataCardLabel = $isTodayScope ? 'Today Total Data' : 'Total Data';
+$callCardLabel = $isTodayScope ? 'Today Total Call' : 'Total Call';
+$scopeCandidateTotal = (int) ($candidateCounts['total'] ?? 0);
+$scopeCallTotal = (int) ($boardScope['total'] ?? 0);
 $callReceivedOnly = (int) ($candidateCounts['Call Received'] ?? 0);
 $callAnsweredTotal = (int) ($candidateCounts['Answered'] ?? ($callReceivedOnly + (int) ($candidateCounts['Interview Interested'] ?? 0) + (int) ($candidateCounts['Not Interested'] ?? 0)));
 $boardMetrics = [
-    ['Today Total Data', (int) ($todayCounts['total'] ?? 0), 'Total HR data: ' . (int) ($candidateCounts['total'] ?? 0) . ' · IST', 'blue', $stageFilterUrl(''), $stageFilter === ''],
-    ['Today Total Call', (int) ($boardToday['total'] ?? ($todayCounts['total'] ?? 0)), 'Calls started today · IST', 'green', $dateFilterUrl('today', true), $datePreset === 'today' && $stageFilter === ''],
+    [$dataCardLabel, $scopeCandidateTotal, $isTodayScope ? 'Total HR data: ' . (int) ($hrCallingBoard['leads']['total_data'] ?? $scopeCandidateTotal) . ' · IST' : $periodLabel . ' · unique candidates (Today: ' . (int) ($todayCounts['total'] ?? 0) . ')', 'blue', $stageFilterUrl(''), $stageFilter === ''],
+    [$callCardLabel, $scopeCallTotal, $isTodayScope ? 'Calls started today · IST' : $periodLabel . ' · saved call attempts (Today: ' . (int) ($boardToday['total'] ?? 0) . ')', 'green', $isTodayScope ? $dateFilterUrl('today', true) : $stageFilterUrl(''), ($isTodayScope && $stageFilter === '')],
     ['Call Received', $callAnsweredTotal, $periodLabel . ' · all answered (' . $callReceivedOnly . ' awaiting outcome)', 'cyan', $stageFilterUrl('Answered'), $stageFilter === 'Answered'],
     ['Call Not Received / Failed', (int) ($candidateCounts['Not Received'] ?? 0) + (int) ($candidateCounts['Call Failed'] ?? 0), $periodLabel . ' · unanswered & failed calls', 'yellow', $stageFilterUrl('Not Received / Call Failed'), $stageFilter === 'Not Received / Call Failed'],
     ['Interview Interested', (int) ($candidateCounts['Interview Interested'] ?? 0), $periodLabel . ' · interested candidates', 'lime', $stageFilterUrl('Interview Interested'), $stageFilter === 'Interview Interested'],

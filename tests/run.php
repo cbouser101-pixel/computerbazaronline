@@ -1439,7 +1439,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $hrAllRes = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
     $t->assertSame(200, $hrAllRes->status());
     $t->assertTrue(str_contains($hrAllRes->body(), '2 saved call attempts'), 'Activity summary must distinguish calls from candidates');
-    $t->assertTrue(str_contains($hrAllRes->body(), 'Total HR data: 2'), 'Activity summary must show total HR candidates');
+    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Total Data<\/div>\s*<div class="hr-report-value">2<\/div>/s', $hrAllRes->body()), 'All-time Total Data card must show all-time unique candidates');
     $t->assertTrue(str_contains($hrAllRes->body(), 'Call selected (<span id="callBatchCountBadge">0</span>)'), 'Call button starts at zero until cards are selected');
     $t->assertSame(2, $c->callRepo->countRecentWithLeads(null, ['agent_id' => 'agent_hr_live', 'outcome_stage' => 'Call Failed']));
 

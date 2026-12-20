@@ -284,7 +284,7 @@ $stageOptions = StageCatalog::stagesFor($deptName);
         <form method="GET" action="/department" class="la-search-row" id="deptFilterForm">
             <input type="hidden" name="name" value="<?= $e($deptName) ?>">
             <?php if ($subType !== ''): ?><input type="hidden" name="sub_type" value="<?= $e($subType) ?>"><?php endif; ?>
-            <select name="stage" class="form-control" data-auto-submit="1" aria-label="Call and followup status">
+            <select id="deptStageSel" name="stage" class="form-control" data-auto-submit="1" aria-label="Call and followup status">
                 <option value="">All statuses (<?= (int) ($filterCounts['total'] ?? 0) ?>)</option>
                 <?php foreach ($filterCounts as $filterStage => $filterCount): if ($filterStage === 'total') { continue; } ?>
                     <option value="<?= $e($filterStage) ?>" <?= $stageFilter === $filterStage ? 'selected' : '' ?>><?= $e($filterStage) ?> (<?= (int) $filterCount ?>)</option>
@@ -308,12 +308,6 @@ $stageOptions = StageCatalog::stagesFor($deptName);
             <select name="origin" class="form-control" data-auto-submit="1" aria-label="Record origin">
                 <?php foreach (['' => 'All origins', 'crm' => 'CRM', 'api' => 'API', 'manual' => 'Manual', 'csv' => 'CSV', 'vozon' => 'Vozon'] as $ov => $ol): ?>
                     <option value="<?= $e($ov) ?>" <?= $originFilter === $ov ? 'selected' : '' ?>><?= $e($ol) ?></option>
-                <?php endforeach; ?>
-            </select>
-            <select id="deptStageSel" name="stage" class="form-control" data-auto-submit="1" aria-label="Filter by status">
-                <option value="">All Statuses</option>
-                <?php foreach ($stageOptions as $stOpt): ?>
-                    <option value="<?= $e($stOpt) ?>" <?= $stageFilter === $stOpt ? 'selected' : '' ?>><?= $e($stOpt) ?></option>
                 <?php endforeach; ?>
             </select>
             <select id="deptSortSel" name="sort" class="form-control" data-auto-submit="1" aria-label="Sort order">

@@ -270,10 +270,28 @@ $stageDotClass = static function (string $st): string {
                 <input id="deptDateTo" name="date_to" type="date" value="<?= $e($dateTo) ?>" class="form-control" aria-label="To date">
             </div>
             <?php if ($isHrCalling): ?>
+                <?php
+                $hrDropdownStages = [
+                    'Pending Call' => 'Pending Call',
+                    'Answered' => 'Call Received (all answered)',
+                    'Call Received' => 'Call Received (unclassified)',
+                    'Not Received' => 'Not Received',
+                    'Call Failed' => 'Call Failed',
+                    'Not Received / Call Failed' => 'Not Received / Call Failed',
+                    'Interview Interested' => 'Interview Interested',
+                    'Not Interested' => 'Not Interested',
+                    'Wrong Number' => 'Wrong Number',
+                    'Not Called' => 'Not Called',
+                    'Queued' => 'Queued',
+                ];
+                if ($stageFilter !== '' && !isset($hrDropdownStages[$stageFilter])) {
+                    $hrDropdownStages[$stageFilter] = $stageFilter;
+                }
+                ?>
                 <select name="stage" class="form-control" data-auto-submit="1" aria-label="Candidate status filter">
-                    <option value="">All statuses (<?= (int) ($filterCounts['total'] ?? 0) ?>)</option>
-                    <?php foreach ($filterCounts as $filterStage => $filterCount): if ($filterStage === 'total') { continue; } ?>
-                        <option value="<?= $e($filterStage) ?>" <?= $stageFilter === $filterStage ? 'selected' : '' ?>><?= $e($filterStage === 'Answered' ? 'Call Received (all answered)' : ($filterStage === 'Call Received' ? 'Call Received (unclassified)' : $filterStage)) ?> (<?= (int) $filterCount ?>)</option>
+                    <option value="">All Statuses (<?= (int) ($filterCounts['total'] ?? 0) ?>)</option>
+                    <?php foreach ($hrDropdownStages as $stageVal => $stageLabel): ?>
+                        <option value="<?= $e($stageVal) ?>" <?= $stageFilter === $stageVal ? 'selected' : '' ?>><?= $e($stageLabel) ?> (<?= (int) ($filterCounts[$stageVal] ?? 0) ?>)</option>
                     <?php endforeach; ?>
                 </select>
                 <select name="date_mode" class="form-control" data-auto-submit="1" aria-label="Date filter type">
