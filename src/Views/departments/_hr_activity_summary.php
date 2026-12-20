@@ -11,13 +11,16 @@ $dataCardLabel = $isTodayScope ? 'Today Total Data' : 'Total Data';
 $scopeCandidateTotal = (int) ($candidateCounts['total'] ?? 0);
 $scopeCallTotal = (int) ($boardScope['total'] ?? 0);
 $callReceivedOnly = (int) ($candidateCounts['Call Received'] ?? 0);
-$callAnsweredTotal = (int) ($candidateCounts['Answered'] ?? ($callReceivedOnly + (int) ($candidateCounts['Interview Interested'] ?? 0) + (int) ($candidateCounts['Not Interested'] ?? 0)));
+$interestedCount = (int) ($candidateCounts['Interview Interested'] ?? 0);
+$notInterestedCount = (int) ($candidateCounts['Not Interested'] ?? 0);
+$callAnsweredTotal = (int) ($candidateCounts['Answered'] ?? ($callReceivedOnly + $interestedCount + $notInterestedCount));
 $boardMetrics = [
     [$dataCardLabel, $scopeCandidateTotal, $periodLabel . ' · ' . $scopeCallTotal . ' call attempts (IST)', 'blue', $stageFilterUrl(''), $stageFilter === ''],
-    ['Call Received', $callAnsweredTotal, $periodLabel . ' · all answered (' . $callReceivedOnly . ' awaiting outcome)', 'cyan', $stageFilterUrl('Answered'), $stageFilter === 'Answered'],
+    ['Call Received', $callAnsweredTotal, $interestedCount . ' interested · ' . $notInterestedCount . ' not interested · ' . $callReceivedOnly . ' unclear', 'cyan', $stageFilterUrl('Answered'), $stageFilter === 'Answered'],
     ['Call Not Received / Failed', (int) ($candidateCounts['Not Received'] ?? 0) + (int) ($candidateCounts['Call Failed'] ?? 0), $periodLabel . ' · unanswered & failed calls', 'yellow', $stageFilterUrl('Not Received / Call Failed'), $stageFilter === 'Not Received / Call Failed'],
-    ['Interview Interested', (int) ($candidateCounts['Interview Interested'] ?? 0), $periodLabel . ' · interested candidates', 'lime', $stageFilterUrl('Interview Interested'), $stageFilter === 'Interview Interested'],
-    ['Not Interested Call', (int) ($candidateCounts['Not Interested'] ?? 0), $periodLabel . ' · not interested calls', 'indigo', $stageFilterUrl('Not Interested'), $stageFilter === 'Not Interested'],
+    ['Interview Interested', $interestedCount, $periodLabel . ' · interested candidates', 'lime', $stageFilterUrl('Interview Interested'), $stageFilter === 'Interview Interested'],
+    ['Not Interested Call', $notInterestedCount, $periodLabel . ' · not interested calls', 'indigo', $stageFilterUrl('Not Interested'), $stageFilter === 'Not Interested'],
+    ['Unclear / Callback', $callReceivedOnly, $periodLabel . ' · answered, no clear yes/no', 'orange', $stageFilterUrl('Call Received'), $stageFilter === 'Call Received'],
     ['Wrong Number', (int) ($candidateCounts['Wrong Number'] ?? 0), $periodLabel . ' · wrong numbers', 'red', $stageFilterUrl('Wrong Number'), $stageFilter === 'Wrong Number'],
     ['Today Interview Done', $todayCompleted, 'Interviews completed today · IST', 'lime', '/department?name=HR+Interview&stage=Today+Interview+Done', false],
 ];
@@ -27,7 +30,7 @@ $boardMetrics = [
     <span><?= (int) ($hrCallingBoard['scope']['total'] ?? 0) ?> saved call attempts</span>
     <?php if (!empty($syncStatus['error'])): ?><span class="hr-sync-warning">Call sync unavailable; showing saved records.</span><?php endif; ?>
 </div>
-<section class="hr-report-grid hr-report-grid-7" aria-label="HR Calling report">
+<section class="hr-report-grid hr-report-grid-8" aria-label="HR Calling report">
     <?php foreach ($boardMetrics as [$label, $value, $description, $color, $href, $isActive]): ?>
         <a class="hr-report-metric <?= $isActive ? 'kpi-active' : '' ?>" href="<?= $e($href) ?>">
             <div class="hr-report-label hr-report-<?= $color ?>"><?= $e($label) ?></div>
