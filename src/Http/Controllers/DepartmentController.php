@@ -474,6 +474,12 @@ final class DepartmentController
         $filterCounts['total'] = $this->c->leadRepo->countForFilter(array_merge($filters, ['stage' => '']));
         $todayActivityFilters = array_merge($filters, ['stage' => '', 'date_preset' => 'today', 'date_from' => '', 'date_to' => '']);
         $todayActivitySummary = $deptName === 'HR Calling' ? $this->c->leadRepo->hrActivitySummary($todayActivityFilters) : [];
+        $hrAllTimeCandidateCount = $deptName === 'HR Calling'
+            ? $this->c->leadRepo->countForFilter(array_merge($filters, ['stage' => '', 'date_preset' => '', 'date_from' => '', 'date_to' => '']))
+            : 0;
+        $hrYesterdayCandidateCount = $deptName === 'HR Calling'
+            ? $this->c->leadRepo->countForFilter(array_merge($filters, ['stage' => '', 'date_preset' => 'yesterday', 'date_from' => '', 'date_to' => '']))
+            : 0;
         $salesParcelBoard = in_array($deptName, ['Sales', 'Parcel', 'Field Payment', 'B2B Order', 'Final Customer Sales', 'RTO', 'Feedback'], true)
             ? $this->c->leadRepo->salesParcelBoardCounts($filters)
             : [];
@@ -507,6 +513,8 @@ final class DepartmentController
             'hrActivitySummary' => $hrActivitySummary,
             'filterCounts' => $filterCounts,
             'todayActivitySummary' => $todayActivitySummary,
+            'hrAllTimeCandidateCount' => $hrAllTimeCandidateCount,
+            'hrYesterdayCandidateCount' => $hrYesterdayCandidateCount,
             'activityPage' => $activityPage,
             'activityPageCount' => max(1, (int) ceil((int) $dir['total'] / $activityPageSize)),
             'crmLeadsCount' => $crmLeadsCount,
