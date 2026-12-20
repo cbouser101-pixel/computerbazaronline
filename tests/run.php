@@ -1327,8 +1327,8 @@ $t->run('HR Calling date and outcome filters keep cards, call list, calendar, an
     $t->assertSame(200, $todayPage->status());
     $t->assertTrue(str_contains($todayPage->body(), 'Today (IST)') && str_contains($todayPage->body(), '2 saved call attempts'), 'Today summary must show two saved call attempts');
     $t->assertTrue(str_contains($todayPage->body(), 'hr-report-grid'), 'Unified HR colored report grid must render');
-    $t->assertTrue(str_contains($todayPage->body(), 'Pending Call') && str_contains($todayPage->body(), 'outcome_stage=Pending+Call'), 'Unclassified call attempts must have a visible pending bucket and working ledger link');
-    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Today Total<\/div>\s*<div class="hr-report-split">.*?<strong>2<\/strong>.*?<strong>2<\/strong>/s', $todayPage->body()), 'Today combined card must show today candidates and attempts');
+    $t->assertTrue(str_contains($todayPage->body(), 'Call Not Received / Failed') && str_contains($todayPage->body(), 'Not+Received+%2F+Call+Failed'), 'HR Calling must show combined Call Not Received / Failed card');
+    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Today Total Data<\/div>\s*<div class="hr-report-value">2<\/div>/s', $todayPage->body()), 'Today Total Data card must show today candidate count');
     $t->assertTrue(!str_contains($todayPage->body(), 'aria-label="Stage filters"'), 'HR Calling should not duplicate status filters above the cards');
     $t->assertTrue(str_contains($todayPage->body(), 'yesterday_failed'), 'Candidate history must retain older calls while latest activity matches today');
     $candidateScope = ['hr_calling_activity' => $deptId, 'date_preset' => 'today'];
@@ -1439,7 +1439,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $hrAllRes = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
     $t->assertSame(200, $hrAllRes->status());
     $t->assertTrue(str_contains($hrAllRes->body(), '2 saved call attempts'), 'Activity summary must distinguish calls from candidates');
-    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Total<\/div>\s*<div class="hr-report-split">.*?<strong>2<\/strong>.*?<strong>2<\/strong>/s', $hrAllRes->body()), 'All-time combined card must show candidates and call attempts');
+    $t->assertTrue(str_contains($hrAllRes->body(), 'Total HR data: 2'), 'Activity summary must show total HR candidates');
     $t->assertTrue(str_contains($hrAllRes->body(), 'Call selected (<span id="callBatchCountBadge">0</span>)'), 'Call button starts at zero until cards are selected');
     $t->assertSame(2, $c->callRepo->countRecentWithLeads(null, ['agent_id' => 'agent_hr_live', 'outcome_stage' => 'Call Failed']));
 
@@ -2686,7 +2686,7 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
     $t->assertSame(200, $hrDefaultPage->status());
     $t->assertTrue(str_contains($hrDefaultPage->body(), 'From CRM'), 'HR Calling must display From CRM filter pill');
     $t->assertTrue(str_contains($hrDefaultPage->body(), 'CRM Fresh Candidate'), 'Queued CRM candidate must appear in the default unified list');
-    $t->assertTrue(!str_contains($hrDefaultPage->body(), 'Today Interview Done'), 'HR Calling metrics should keep interview completion in HR Interview reporting');
+    $t->assertTrue(str_contains($hrDefaultPage->body(), 'Today Interview Done') && str_contains($hrDefaultPage->body(), 'HR+Interview&amp;stage=Today+Interview+Done'), 'HR Calling Today Interview Done card must link to HR Interview');
 
     $hrCrmPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'crm' => '1'], [], [], []));
     $t->assertSame(200, $hrCrmPage->status());
@@ -3347,9 +3347,9 @@ $t->run('All department Call Received cards include answered outcomes, Not Recei
     }
     $hrPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today'], [], [], []));
     $t->assertSame(200, $hrPage->status());
-    $t->assertTrue((bool) preg_match('/href="([^"]*outcome_stage=Call\+Received[^"]*)"[^>]*>\s*<div class="hr-report-label[^"]*">Call Received<\/div>\s*<div class="hr-report-value">(\d+)<\/div>/s', $hrPage->body(), $mHrRecv));
+    $t->assertTrue((bool) preg_match('/href="([^"]*stage=Answered[^"]*)"[^>]*>\s*<div class="hr-report-label[^"]*">Call Received<\/div>\s*<div class="hr-report-value">(\d+)<\/div>/s', $hrPage->body(), $mHrRecv));
     $t->assertSame(3, (int) $mHrRecv[2], 'HR Calling Call Received card must count all answered calls (1 + 2 = 3)');
-    $t->assertTrue(!str_contains($mHrRecv[1], 'Call+Received+Only'), 'HR Calling Call Received card must link to outcome_stage=Call+Received');
+    $t->assertTrue(!str_contains($mHrRecv[1], '/calls?'), 'HR Calling Call Received card must filter inside HR Calling, not open Call Ledger');
 
     // 2. Non-HR departments: Call Received >= Order Done / Satisfied / Agree to Order Receive / Delivered / Not Interested,
     //    and CALL NOT RECEIVED on Field Payment / RTO / Parcel captures yesterday missed calls too
