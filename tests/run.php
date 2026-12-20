@@ -1323,6 +1323,8 @@ $t->run('HR Calling date and outcome filters keep cards, call list, calendar, an
     $t->assertSame(200, $todayPage->status());
     $t->assertTrue(str_contains($todayPage->body(), 'Today (IST)') && str_contains($todayPage->body(), '2 saved call attempts'), 'Today summary must show two saved call attempts');
     $t->assertTrue(str_contains($todayPage->body(), 'hr-report-grid'), 'Unified HR colored report grid must render');
+    $t->assertTrue((bool) preg_match('/Today Total Data<\/div>\s*<div class="hr-report-value">2<\/div>/', $todayPage->body()), 'Today data card must use today candidate scope');
+    $t->assertTrue((bool) preg_match('/Today Total Call<\/div>\s*<div class="hr-report-value">2<\/div>/', $todayPage->body()), 'Today call card must use today attempt scope');
     $t->assertTrue(!str_contains($todayPage->body(), 'aria-label="Stage filters"'), 'HR Calling should not duplicate status filters above the cards');
     $t->assertTrue(str_contains($todayPage->body(), 'yesterday_failed'), 'Candidate history must retain older calls while latest activity matches today');
     $candidateScope = ['hr_calling_activity' => $deptId, 'date_preset' => 'today'];
@@ -1433,6 +1435,8 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $hrAllRes = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
     $t->assertSame(200, $hrAllRes->status());
     $t->assertTrue(str_contains($hrAllRes->body(), '2 saved call attempts'), 'Activity summary must distinguish calls from candidates');
+    $t->assertTrue((bool) preg_match('/Total Data<\/div>\s*<div class="hr-report-value">2<\/div>/', $hrAllRes->body()), 'All-time data card must count all matching candidates');
+    $t->assertTrue((bool) preg_match('/Total Calls<\/div>\s*<div class="hr-report-value">2<\/div>/', $hrAllRes->body()), 'All-time call card must count all matching attempts');
     $t->assertTrue(str_contains($hrAllRes->body(), 'Call selected (<span id="callBatchCountBadge">0</span>)'), 'Call button starts at zero until cards are selected');
     $t->assertSame(2, $c->callRepo->countRecentWithLeads(null, ['agent_id' => 'agent_hr_live', 'outcome_stage' => 'Call Failed']));
 
