@@ -1327,11 +1327,13 @@ $t->run('HR Calling date and outcome filters keep cards, call list, calendar, an
     $t->assertSame(200, $todayPage->status());
     $t->assertTrue(str_contains($todayPage->body(), 'Today (IST)') && str_contains($todayPage->body(), '2 calls'), 'Today filter pill must label its count as calls');
     $t->assertTrue(str_contains($todayPage->body(), 'hr-report-grid'), 'Unified HR colored report grid must render');
-    $t->assertTrue(str_contains($todayPage->body(), 'Call Not Received / Failed / Other') && str_contains($todayPage->body(), 'Not+Received+%2F+Call+Failed'), 'HR Calling must account for all non-answered attempts');
-    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Today Total Data<\/div>\s*<div class="hr-report-split">.*?<span>Call attempts<\/span><strong>2<\/strong>.*?<span>Candidates<\/span><strong>2<\/strong>/s', $todayPage->body()), 'Today total card must show call and candidate counts together');
+    $t->assertTrue(str_contains($todayPage->body(), 'Call Not Received / Failed') && str_contains($todayPage->body(), 'Not+Received+%2F+Call+Failed'), 'Missed card must keep its original candidate filter');
+    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Today Total Calls<\/div>\s*<div class="hr-report-value">2<\/div>/s', $todayPage->body()), 'Today total card must show saved call attempts');
+    $t->assertTrue(str_contains($todayPage->body(), '2 calls = 1 received + 1 not received + 0 failed + 0 pending/other'), 'Today call attempts must have a complete outcome breakdown');
     $allTimePage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
-    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Total Data<\/div>\s*<div class="hr-report-split">.*?<span>Call attempts<\/span><strong>3<\/strong>.*?<span>Candidates<\/span><strong>2<\/strong>/s', $allTimePage->body()), 'Repeat attempts must raise the call total without raising the unique candidate total');
-    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Call Received<\/div>\s*<div class="hr-report-value">1<\/div>.*?<div class="hr-report-label[^\"]*">Call Not Received \/ Failed \/ Other<\/div>\s*<div class="hr-report-value">2<\/div>/s', $allTimePage->body()), 'Answered and other attempt cards must add up to all three saved attempts');
+    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Total Calls<\/div>\s*<div class="hr-report-value">3<\/div>/s', $allTimePage->body()), 'Repeat attempts must raise the call total');
+    $t->assertTrue(str_contains($allTimePage->body(), '2 matching candidate(s)') && str_contains($allTimePage->body(), '3 calls = 1 received + 1 not received + 1 failed + 0 pending/other'), 'Unique candidate filters and call attempt breakdown must remain separate');
+    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Call Received<\/div>\s*<div class="hr-report-value">1<\/div>.*?<div class="hr-report-label[^\"]*">Call Not Received \/ Failed<\/div>\s*<div class="hr-report-value">1<\/div>/s', $allTimePage->body()), 'Outcome cards must continue to count candidates by latest activity');
     $t->assertTrue(str_contains($allTimePage->body(), 'data-auto-refresh="0"') && str_contains($allTimePage->body(), 'id="refreshHrActivity"'), 'HR Calling shows a manual refresh control for new live data');
     $t->assertTrue(!str_contains($todayPage->body(), 'aria-label="Stage filters"'), 'HR Calling should not duplicate status filters above the cards');
     $t->assertTrue(str_contains($todayPage->body(), 'yesterday_failed'), 'Candidate history must retain older calls while latest activity matches today');
@@ -1372,6 +1374,11 @@ $t->run('HR Calling date and outcome filters keep cards, call list, calendar, an
     $unclassifiedLead = (int) $c->ingestionService->ingest(['name' => 'Answered Without Analysis', 'phone' => '9811111113', 'source' => 'Other Data', 'department' => 'HR Calling'], false)['lead_id'];
     $c->callRepo->upsertByProviderCallId(['provider_call_id' => 'completed_unclassified', 'lead_id' => $unclassifiedLead, 'department_id' => $deptId, 'agent_id' => 'agent_hr_live', 'to_number' => '+919811111113', 'status' => 'completed', 'started_at' => $todayUtc]);
     $t->assertSame(2, $c->leadRepo->countForFilter($candidateScope + ['stage' => 'Answered']), 'Completed calls without analysis are still answered');
+    $pendingLead = (int) $c->ingestionService->ingest(['name' => 'Call Still Ringing', 'phone' => '9811111114', 'source' => 'Other Data', 'department' => 'HR Calling'], false)['lead_id'];
+    $c->callRepo->upsertByProviderCallId(['provider_call_id' => 'pending_call', 'lead_id' => $pendingLead, 'department_id' => $deptId, 'agent_id' => 'agent_hr_live', 'to_number' => '+919811111114', 'status' => 'ringing', 'started_at' => $todayUtc]);
+    $pendingPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today'], [], [], []));
+    $t->assertTrue(str_contains($pendingPage->body(), '4 calls = 2 received + 1 not received + 0 failed + 1 pending/other'), 'Pending attempts must appear in the total breakdown without becoming missed calls');
+    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Call Not Received \/ Failed<\/div>\s*<div class="hr-report-value">1<\/div>/s', $pendingPage->body()), 'Pending attempts must not inflate the missed candidate filter');
 });
 
 $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call, call-batch, and unified HR Interview work end-to-end', function () use ($root, $t): void {
@@ -1443,7 +1450,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $hrAllRes = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling'], [], [], []));
     $t->assertSame(200, $hrAllRes->status());
     $t->assertTrue(str_contains($hrAllRes->body(), '2 calls'), 'All-time filter pill must label its count as calls');
-    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Total Data<\/div>\s*<div class="hr-report-split">.*?<span>Call attempts<\/span><strong>2<\/strong>.*?<span>Candidates<\/span><strong>2<\/strong>/s', $hrAllRes->body()), 'All-time total card must show call and candidate counts together');
+    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Total Calls<\/div>\s*<div class="hr-report-value">2<\/div>/s', $hrAllRes->body()), 'All-time total card must show saved call attempts');
     $t->assertTrue(str_contains($hrAllRes->body(), 'Call selected (<span id="callBatchCountBadge">0</span>)'), 'Call button starts at zero until cards are selected');
     $t->assertSame(2, $c->callRepo->countRecentWithLeads(null, ['agent_id' => 'agent_hr_live', 'outcome_stage' => 'Call Failed']));
 

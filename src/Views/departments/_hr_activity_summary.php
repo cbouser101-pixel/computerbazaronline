@@ -7,8 +7,7 @@ $boardToday = $hrCallingBoard['today'] ?? [];
 $boardScope = $hrCallingBoard['scope'] ?? [];
 $todayCompleted = (int) ($hrCallingBoard['interviews']['today_completed'] ?? 0);
 $isTodayScope = $datePreset === 'today' && $dateFrom === '' && $dateTo === '';
-$dataCardLabel = $isTodayScope ? 'Today Total Data' : 'Total Data';
-$scopeCandidateTotal = (int) ($candidateCounts['total'] ?? 0);
+$dataCardLabel = $isTodayScope ? 'Today Total Calls' : 'Total Calls';
 $scopeCallTotal = (int) ($boardScope['total'] ?? 0);
 $callReceivedOnly = (int) ($candidateCounts['Call Received'] ?? 0);
 $interestedCount = (int) ($candidateCounts['Interview Interested'] ?? 0);
@@ -19,9 +18,9 @@ $scopeNotReceivedCalls = (int) ($boardScope['Not Received'] ?? 0);
 $scopeFailedCalls = (int) ($boardScope['Call Failed'] ?? 0);
 $scopeOtherCalls = max(0, $scopeCallTotal - $scopeAnsweredCalls - $scopeNotReceivedCalls - $scopeFailedCalls);
 $boardMetrics = [
-    [$dataCardLabel, ['left_label' => 'Call attempts', 'left' => $scopeCallTotal, 'right_label' => 'Candidates', 'right' => $scopeCandidateTotal], $periodLabel . ' · saved attempts (IST)', 'blue', $stageFilterUrl(''), $stageFilter === ''],
-    ['Call Received', $scopeAnsweredCalls, $periodLabel . ' · answered call attempts · ' . $callAnsweredTotal . ' candidates', 'cyan', $stageFilterUrl('Answered'), $stageFilter === 'Answered'],
-    ['Call Not Received / Failed / Other', $scopeCallTotal - $scopeAnsweredCalls, $scopeNotReceivedCalls . ' not received · ' . $scopeFailedCalls . ' failed · ' . $scopeOtherCalls . ' pending/other', 'yellow', $stageFilterUrl('Not Received / Call Failed'), $stageFilter === 'Not Received / Call Failed'],
+    [$dataCardLabel, $scopeCallTotal, $periodLabel . ' · saved call attempts (IST)', 'blue', $stageFilterUrl(''), $stageFilter === ''],
+    ['Call Received', $callAnsweredTotal, $interestedCount . ' interested · ' . $notInterestedCount . ' not interested · ' . $callReceivedOnly . ' unclear', 'cyan', $stageFilterUrl('Answered'), $stageFilter === 'Answered'],
+    ['Call Not Received / Failed', (int) ($candidateCounts['Not Received'] ?? 0) + (int) ($candidateCounts['Call Failed'] ?? 0), $periodLabel . ' · unanswered & failed candidates', 'yellow', $stageFilterUrl('Not Received / Call Failed'), $stageFilter === 'Not Received / Call Failed'],
     ['Interview Interested', $interestedCount, $periodLabel . ' · interested candidates', 'lime', $stageFilterUrl('Interview Interested'), $stageFilter === 'Interview Interested'],
     ['Not Interested Call', $notInterestedCount, $periodLabel . ' · not interested calls', 'indigo', $stageFilterUrl('Not Interested'), $stageFilter === 'Not Interested'],
     ['Unclear / Callback', $callReceivedOnly, $periodLabel . ' · answered, no clear yes/no', 'orange', $stageFilterUrl('Call Received'), $stageFilter === 'Call Received'],
@@ -31,6 +30,7 @@ $boardMetrics = [
 ?>
 <div class="hr-scope-bar" role="status">
     <span><strong>HR Calling activity</strong> · <?= (int) $totalMatching ?> matching candidate(s) · <?= $e($periodLabel) ?> (IST)</span>
+    <span><?= $scopeCallTotal ?> calls = <?= $scopeAnsweredCalls ?> received + <?= $scopeNotReceivedCalls ?> not received + <?= $scopeFailedCalls ?> failed + <?= $scopeOtherCalls ?> pending/other</span>
     <?php if (!empty($syncStatus['error'])): ?><span class="hr-sync-warning">Call sync unavailable; showing saved records.</span><?php endif; ?>
 </div>
 <section class="hr-report-grid hr-report-grid-8" aria-label="HR Calling report">
