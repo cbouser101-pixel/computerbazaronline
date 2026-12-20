@@ -538,6 +538,7 @@ endif; ?>
     data-agent-id="<?= $e($agentFilter) ?>"
     data-sync-due="<?= !empty($syncStatus['due']) ? '1' : '0' ?>"
     data-can-sync="<?= $canCall ? '1' : '0' ?>"
+    data-auto-refresh="<?= $isHrCalling ? '0' : '1' ?>"
 >
     <div class="pagination">
         <div class="inline-form">
@@ -550,7 +551,7 @@ endif; ?>
                 <a href="<?= $e($contactsUrl) ?>" class="btn btn-sm <?= !$showRecentCalls ? 'btn-primary' : 'btn-secondary' ?>">Contacts (<?= (int) $totalMatching ?>)</a>
             <?php endif; ?>
         </div>
-        <span class="text-muted"><span id="liveSyncStatusBadge"><?= (int) ($liveSig['active_calls'] ?? 0) > 0 ? ('Live · ' . (int) $liveSig['active_calls'] . ' active call(s)') : (!empty($syncStatus['success']) ? 'Live Vozon sync active' : 'Syncing latest Vozon calls...') ?></span></span>
+        <span class="text-muted"><span id="liveSyncStatusBadge"><?= (int) ($liveSig['active_calls'] ?? 0) > 0 ? ('Live · ' . (int) $liveSig['active_calls'] . ' active call(s)') : (!empty($syncStatus['success']) ? 'Live Vozon sync active' : 'Syncing latest Vozon calls...') ?></span><?php if ($isHrCalling): ?> <button type="button" id="refreshHrActivity" class="btn btn-secondary btn-sm hidden">Refresh data</button><?php endif; ?></span>
     </div>
 
     <?php if ($isHrCalling): ?>

@@ -1280,6 +1280,20 @@
     var callLivePollBusy = false;
     var callQuickSyncBusy = false;
     var lastClientQuickSyncAt = 0;
+    function refreshCallViewOrNotify(root) {
+        if (root.getAttribute('data-auto-refresh') === '0') {
+            var refreshBtn = document.getElementById('refreshHrActivity');
+            if (refreshBtn) refreshBtn.classList.remove('hidden');
+            var badge = document.getElementById('liveSyncStatusBadge');
+            if (badge) badge.textContent = 'New call data available';
+            return;
+        }
+        navigateFast(window.location.href, false, false);
+    }
+    document.addEventListener('click', function (e) {
+        if (!e.target.closest('#refreshHrActivity')) return;
+        navigateFast(window.location.href, false, false);
+    });
     function pollLiveCallsOnce() {
         var liveRoot = document.querySelector('[data-live-calls-root]');
         if (!liveRoot || callLivePollBusy || document.hidden) return;
@@ -1298,7 +1312,8 @@
                 var currentRoot = document.querySelector('[data-live-calls-root]');
                 if (!currentRoot) return;
                 var badge = document.getElementById('liveSyncStatusBadge') || document.getElementById('callRefreshStatus');
-                if (badge) {
+                var hrRefreshBtn = document.getElementById('refreshHrActivity');
+                if (badge && !(currentRoot.getAttribute('data-auto-refresh') === '0' && hrRefreshBtn && !hrRefreshBtn.classList.contains('hidden'))) {
                     if (data.active_calls > 0) {
                         badge.textContent = 'Live · ' + data.active_calls + ' active call(s) · ' + new Date().toLocaleTimeString();
                     } else if (data.sync_ok) {
@@ -1307,8 +1322,8 @@
                 }
                 var curVer = currentRoot.getAttribute('data-version') || '';
                 if (data.version && data.version !== curVer && canSafelyAutoRefresh(false)) {
-                    navigateFast(window.location.href, false, false);
-                    return;
+                    refreshCallViewOrNotify(currentRoot);
+                    if (currentRoot.getAttribute('data-auto-refresh') !== '0') return;
                 }
                 var canSync = currentRoot.getAttribute('data-can-sync') === '1' && Boolean(data.can_sync);
                 if (data.sync_due && canSync && !callQuickSyncBusy && (Date.now() - lastClientQuickSyncAt) >= 5000) {
@@ -1330,7 +1345,7 @@
                             var latestRoot = document.querySelector('[data-live-calls-root]');
                             var latestVer = latestRoot ? (latestRoot.getAttribute('data-version') || '') : '';
                             if ((syncRes.new_calls > 0 || (syncRes.version && syncRes.version !== latestVer)) && canSafelyAutoRefresh(false)) {
-                                navigateFast(window.location.href, false, false);
+                                if (latestRoot) refreshCallViewOrNotify(latestRoot);
                             }
                         })
                         .catch(function () {})
