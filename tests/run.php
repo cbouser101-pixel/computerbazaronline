@@ -3316,5 +3316,147 @@ $t->run('Every operational department keeps stage counts, cards and CSV in the s
     }
 });
 
+$t->run('All department Call Received cards include answered outcomes, Not Received respects scope, HR Interview stays consistent, and AI classifies all sales/RTO/payment stages', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $_SESSION = [];
+    $c->userRepo->create('consistency_admin', 'consistency@test.local', 'Consistency Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('consistency_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+
+    // 1. HR Calling: 1 unclassified Call Received + 2 Interview Interested today => Call Received card must show 3 (>= 2), never 1
+    $hrDept = $c->deptRepo->findByName('HR Calling');
+    $hrId = (int) $hrDept['id'];
+    $hrAgentId = trim((string) ($hrDept['vozon_agent_id'] ?? ''));
+    $todayUtc = Clock::istDateTimeToUtc(Clock::istTodayDate() . ' 11:00:00');
+    $hrPhones = ['9899001101', '9899001102', '9899001103'];
+    foreach ($hrPhones as $idx => $phone) {
+        $lid = (int) $c->ingestionService->ingest(['name' => 'HR Cand ' . $idx, 'phone' => $phone, 'source' => 'Other Data', 'department' => 'HR Calling'], false)['lead_id'];
+        $outcome = $idx === 0 ? 'Call Received' : 'Interview Interested';
+        $cid = $c->callRepo->upsertByProviderCallId([
+            'provider_call_id' => 'hr_cons_' . $idx,
+            'lead_id' => $lid,
+            'department_id' => $hrId,
+            'agent_id' => $hrAgentId,
+            'to_number' => '+91' . $phone,
+            'status' => 'completed',
+            'duration_seconds' => 45,
+            'started_at' => $todayUtc,
+        ]);
+        $c->db->pdo()->prepare('INSERT INTO call_logs (lead_id, call_id, provider_call_id, status_assigned, called_at) VALUES (?, ?, ?, ?, ?)')
+            ->execute([$lid, $cid, 'hr_cons_' . $idx, $outcome, $todayUtc]);
+    }
+    $hrPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'date_preset' => 'today'], [], [], []));
+    $t->assertSame(200, $hrPage->status());
+    $t->assertTrue((bool) preg_match('/href="([^"]*outcome_stage=Call\+Received[^"]*)"[^>]*>\s*<div class="hr-report-label[^"]*">Call Received<\/div>\s*<div class="hr-report-value">(\d+)<\/div>/s', $hrPage->body(), $mHrRecv));
+    $t->assertSame(3, (int) $mHrRecv[2], 'HR Calling Call Received card must count all answered calls (1 + 2 = 3)');
+    $t->assertTrue(!str_contains($mHrRecv[1], 'Call+Received+Only'), 'HR Calling Call Received card must link to outcome_stage=Call+Received');
+
+    // 2. Non-HR departments: Call Received >= Order Done / Satisfied / Agree to Order Receive / Delivered / Not Interested,
+    //    and CALL NOT RECEIVED on Field Payment / RTO / Parcel captures yesterday missed calls too
+    $yesterdayUtc = Clock::istDateTimeToUtc((new DateTimeImmutable('-1 day', new DateTimeZone('Asia/Kolkata')))->format('Y-m-d') . ' 15:00:00');
+    $salesId = (int) $c->deptRepo->findByName('Sales')['id'];
+    $salesLead = (int) $c->ingestionService->ingest(['name' => 'Sales Order', 'phone' => '9899002101', 'source' => 'Other Data', 'department' => 'Sales'], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Order Done', call_status = 'Call Received' WHERE id = ?")->execute([$salesLead]);
+    $salesBoard = $c->leadRepo->salesParcelBoardCounts(['department_id' => $salesId, 'department_name' => 'Sales']);
+    $t->assertSame(1, $salesBoard['order_done']);
+    $t->assertSame(1, $salesBoard['call_received'], 'Sales Call Received must include Order Done');
+    $t->assertSame(1, $c->leadRepo->countForFilter(['department_id' => $salesId, 'department_name' => 'Sales', 'stage' => 'Call Received']));
+
+    $fpId = (int) $c->deptRepo->findByName('Field Payment')['id'];
+    $fpMissed = (int) $c->ingestionService->ingest(['name' => 'FP Yesterday Missed', 'phone' => '9899002201', 'source' => 'Other Data', 'department' => 'Field Payment'], false)['lead_id'];
+    $fpCallId = $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'fp_yesterday_missed_1',
+        'lead_id' => $fpMissed,
+        'department_id' => $fpId,
+        'to_number' => '+919899002201',
+        'status' => 'no-answer',
+        'duration_seconds' => 0,
+        'started_at' => $yesterdayUtc,
+    ]);
+    $c->db->pdo()->prepare("UPDATE leads SET call_status = 'Not Received', updated_at = ? WHERE id = ?")->execute([$yesterdayUtc, $fpMissed]);
+    $fpPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Field Payment'], [], [], []));
+    $t->assertTrue((bool) preg_match('/href="([^"]*stage=Not\+Received[^"]*)"[^>]*>\s*<div class="hr-report-label[^"]*">CALL NOT RECEIVED<\/div>\s*<div class="hr-report-value">(\d+)<\/div>/s', $fpPage->body(), $mFpMissed));
+    $t->assertSame(1, (int) $mFpMissed[2], 'Field Payment CALL NOT RECEIVED must reflect all-time Not Received when viewing All time');
+
+    // 2b. Non-HR Today filter includes a lead created yesterday that was called today, and Accounts stats count answered calls
+    $rtoId = (int) $c->deptRepo->findByName('RTO')['id'];
+    $rtoLead = (int) $c->ingestionService->ingest(['name' => 'RTO Yesterday Lead Called Today', 'phone' => '9899002301', 'source' => 'Other Data', 'department' => 'RTO'], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET created_at = ?, department_stage = 'Agree to Order Receive' WHERE id = ?")->execute([$yesterdayUtc, $rtoLead]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'rto_today_call_1',
+        'lead_id' => $rtoLead,
+        'department_id' => $rtoId,
+        'to_number' => '+919899002301',
+        'status' => 'completed',
+        'duration_seconds' => 30,
+        'started_at' => $todayUtc,
+    ]);
+    $rtoTodayBoard = $c->leadRepo->salesParcelBoardCounts(['department_id' => $rtoId, 'department_name' => 'RTO', 'date_preset' => 'today']);
+    $t->assertSame(1, $rtoTodayBoard['total_data'], 'RTO Today filter must include lead created yesterday and called today');
+    $t->assertSame(1, $rtoTodayBoard['call_received'], 'RTO Today Call Received must include Agree to Order Receive / completed call');
+
+    // 3. HR Interview: clicking another stage pill must NOT zero out Today Interview Done card
+    $candDone = (int) $c->ingestionService->ingest(['name' => 'Done Today Cand', 'phone' => '9899003101', 'source' => 'Other Data', 'department' => 'HR Interview'], false)['lead_id'];
+    $c->interviewRepo->syncStageFromLead($candDone, 'Completed');
+    $candCancel = (int) $c->ingestionService->ingest(['name' => 'Cancelled Cand', 'phone' => '9899003102', 'source' => 'Other Data', 'department' => 'HR Interview'], false)['lead_id'];
+    $c->interviewRepo->syncStageFromLead($candCancel, 'Cancelled');
+    $intCancelledPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Interview', 'stage' => 'Cancelled'], [], [], []));
+    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^"]*">Today Interview Done<\/div>\s*<div class="hr-report-value">(\d+)<\/div>/s', $intCancelledPage->body(), $mDoneCard));
+    $t->assertSame(1, (int) $mDoneCard[1], 'Today Interview Done card must stay 1 when viewing Cancelled stage');
+
+    // 4. OpenAiCallAnalysisService classifies Field Payment, Final Customer Sales, B2B Order, RTO cleanly
+    $aiCases = [
+        ['Field Payment', '9899004101', 'Customer paid via UPI today, order confirmed', 'Interview Interested', 'Call Received', 'Order Done'],
+        ['Final Customer Sales', '9899004102', 'Kal follow up karke confirm karenge', 'Interview Interested', 'Call Received', 'Next Follow-up'],
+        ['B2B Order', '9899004103', 'Aaj final dispatch kar dijiye bulk order', 'Interview Interested', 'Call Received', 'Today Final'],
+        ['RTO', '9899004104', 'Customer said agree hai parcel receive kar lenge', 'Interview Interested', 'Call Received', 'Agree to Order Receive'],
+    ];
+    foreach ($aiCases as $idx => [$dept, $phone, $transcript, $aiOutcome, $expectedCallStatus, $expectedStage]) {
+        $lid = (int) $c->ingestionService->ingest(['name' => 'AI ' . $dept, 'phone' => $phone, 'source' => 'Other Data', 'department' => $dept], false)['lead_id'];
+        $did = (int) $c->deptRepo->findByName($dept)['id'];
+        $provId = 'ai_cons_' . $idx;
+        $c->db->pdo()->prepare('UPDATE leads SET vozon_call_id = ? WHERE id = ?')->execute([$provId, $lid]);
+        $c->callRepo->upsertByProviderCallId([
+            'provider_call_id' => $provId,
+            'lead_id' => $lid,
+            'department_id' => $did,
+            'to_number' => '+91' . $phone,
+            'status' => 'completed',
+            'duration_seconds' => 60,
+            'transcription' => $transcript,
+            'started_at' => $todayUtc,
+        ]);
+        $svc = new \LeadOps\Services\OpenAiCallAnalysisService($c->db->pdo(), $c->logger, 'test-key', 'gpt-4.1-mini', static function () use ($aiOutcome, $transcript): array {
+            $interest = $aiOutcome === 'Not Interested' ? 'not_interested' : ($aiOutcome === 'Interview Interested' ? 'interested' : 'unclear');
+            return [
+                'status' => 'completed',
+                'output' => [[
+                    'content' => [[
+                        'type' => 'output_text',
+                        'text' => json_encode([
+                            'summary' => $transcript,
+                            'interest' => $interest,
+                            'interview_ready' => $interest === 'interested' ? 'yes' : 'no',
+                            'reason' => 'confirmed',
+                            'candidate_name' => '',
+                            'city' => '',
+                            'branch' => '',
+                            'interview_notes' => '',
+                            'slot_agreed' => false,
+                            'interview_date' => '',
+                            'interview_time' => '',
+                            'feedback_status' => '',
+                        ]),
+                    ]],
+                ]],
+            ];
+        });
+        $svc->processPending(5);
+        $updated = $c->leadRepo->findById($lid);
+        $t->assertSame($expectedCallStatus, $updated['call_status'], $dept . ' call_status must not store Interview Interested');
+        $t->assertSame($expectedStage, $updated['department_stage'], $dept . ' stage must match analyzed outcome');
+    }
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

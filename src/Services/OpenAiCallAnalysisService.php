@@ -230,10 +230,13 @@ final class OpenAiCallAnalysisService
                                 (string) ($call['transcription'] ?? '')
                             );
                             if ($isCurrentLeadCall) {
+                                $leadCallStatus = (!in_array($deptName, ['HR Calling', 'HR Interview'], true) && $outcome === 'Interview Interested')
+                                    ? 'Call Received'
+                                    : $outcome;
                                 $this->pdo->prepare(
                                     'UPDATE `leads` SET `name` = ?, `city` = ?, `call_status` = ?, `department_stage` = ?, `interest_summary` = ?, `updated_at` = ?
                                      WHERE `id` = ? AND `vozon_call_id` = ?'
-                                )->execute([$finalLeadName, $finalLeadCity, $outcome, $nextDeptStage, $result['summary'], Clock::utcNow(), $leadId, $current['provider_call_id']]);
+                                )->execute([$finalLeadName, $finalLeadCity, $leadCallStatus, $nextDeptStage, $result['summary'], Clock::utcNow(), $leadId, $current['provider_call_id']]);
                             } elseif ($finalLeadName !== (string) ($leadRow['name'] ?? '') || $finalLeadCity !== (string) ($leadRow['city'] ?? '')) {
                                 $this->pdo->prepare(
                                     'UPDATE `leads` SET `name` = ?, `city` = ?, `updated_at` = ? WHERE `id` = ?'
@@ -522,6 +525,7 @@ final class OpenAiCallAnalysisService
         string $transcript
     ): string {
         $text = strtolower($transcript . "\n" . (string) ($analysis['summary'] ?? '') . "\n" . (string) ($analysis['reason'] ?? ''));
+        $isInterested = $outcome === 'Interview Interested' || (($analysis['interest'] ?? '') === 'interested');
         if ($deptName === 'Feedback') {
             return \LeadOps\Domain\Department\OrderWorkflow::feedbackStage($analysis) ?? $currentStage;
         }
@@ -532,13 +536,64 @@ final class OpenAiCallAnalysisService
             if ($outcome === 'Not Interested') {
                 return 'Not Interested';
             }
-            if ($outcome === 'Interview Interested' || preg_match('/order confirm|order done|book kar|pack bhej|cod|address|payment done/', $text)) {
-                if (preg_match('/kal|tomorrow|next day|baad mein|parso/', $text)) {
-                    return 'Final Customer Next Day';
+            if ($isInterested || preg_match('/order confirm|order done|book kar|pack bhej|cod|address|payment done/', $text)) {
+                if (preg_match('/kal|tomorrow|next day|baad mein|parso|final customer order/', $text)) {
+                    return 'Final Customer Order';
                 }
                 return 'Order Done';
             }
             return $currentStage !== '' ? $currentStage : 'Sales Customer';
+        }
+        if (strcasecmp($deptName, 'Field Payment') === 0) {
+            if ($outcome === 'Not Interested') {
+                return 'Not Interested';
+            }
+            if ($isInterested || preg_match('/payment done|paid|order done|order confirm|book kar/', $text)) {
+                if (preg_match('/kal|tomorrow|next day|baad mein|parso|final customer order/', $text)) {
+                    return 'Final Customer Order';
+                }
+                return 'Order Done';
+            }
+            return $currentStage !== '' ? $currentStage : 'Failed Payment';
+        }
+        if (strcasecmp($deptName, 'Final Customer Sales') === 0) {
+            if ($outcome === 'Not Interested') {
+                return 'Not Interested';
+            }
+            if ($isInterested || preg_match('/order confirm|order done|book kar|payment done/', $text)) {
+                if (preg_match('/kal|tomorrow|next day|baad mein|parso|follow ?up/', $text)) {
+                    return 'Next Follow-up';
+                }
+                if (preg_match('/today final|aaj final|dispatch/', $text)) {
+                    return 'Today Final Order';
+                }
+                return 'Order Done';
+            }
+            return $currentStage !== '' ? $currentStage : 'Today Final Order';
+        }
+        if (strcasecmp($deptName, 'B2B Order') === 0) {
+            if ($outcome === 'Not Interested') {
+                return 'Not Interested';
+            }
+            if ($isInterested || preg_match('/order confirm|order done|book kar|payment done/', $text)) {
+                if (preg_match('/today final|aaj final/', $text)) {
+                    return 'Today Final';
+                }
+                return 'Order Done';
+            }
+            return $currentStage !== '' ? $currentStage : 'On the Way';
+        }
+        if (strcasecmp($deptName, 'RTO') === 0) {
+            if ($outcome === 'Not Interested' || preg_match('/cancel|nahi lena|mat bhejo|refuse|return kar/', $text)) {
+                return 'Final Order Cancelled';
+            }
+            if ($isInterested || preg_match('/agree|le lenge|receive|accept|bhej do|reattempt|delivery karwa/', $text)) {
+                return 'Agree to Order Receive';
+            }
+            if ($outcome === 'Not Received' || $outcome === 'Call Failed') {
+                return 'Old Customer Pending Call';
+            }
+            return $currentStage !== '' ? $currentStage : 'RTO';
         }
         if (strcasecmp($deptName, 'Parcel') === 0) {
             // Shipment lifecycle is authoritative CRM data. Call analysis updates

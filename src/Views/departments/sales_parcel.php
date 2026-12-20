@@ -102,6 +102,7 @@ $board = $salesParcelBoard ?? [];
 $totalData = (int) ($board['total_data'] ?? 0);
 $callReceived = (int) ($board['call_received'] ?? 0);
 $todayNotReceived = (int) ($board['today_not_received'] ?? 0);
+$notReceived = (int) ($board['not_received'] ?? 0);
 $notInterested = (int) ($board['not_interested'] ?? 0);
 $orderDone = (int) ($board['order_done'] ?? 0);
 $wrongNumber = (int) ($board['wrong_number'] ?? 0);
@@ -116,7 +117,7 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
     $cards = [
         ['TOTAL DATA', $totalData, 'Failed Payment leads', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
         ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
-        ['CALL NOT RECEIVED', $todayNotReceived, 'Today · not answered', 'yellow', $buildUrl(['stage' => 'Today Not Received']), $stageFilter === 'Today Not Received'],
+        ['CALL NOT RECEIVED', $notReceived, $periodLabel . ' · not answered', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
         ['NOT INTERESTED', $notInterested, 'Saved not interested', 'amber', $buildUrl(['stage' => 'Not Interested']), $stageFilter === 'Not Interested'],
         ['FINAL CUSTOMER ORDER', (int) ($filterCounts['Final Customer Order'] ?? $nextDayFollowup), 'Final customer order', 'green', $buildUrl(['stage' => 'Final Customer Order']), $stageFilter === 'Final Customer Order'],
         ['ORDER DONE', $orderDone, 'Confirmed / paid orders', 'lime', $buildUrl(['stage' => 'Order Done']), $stageFilter === 'Order Done'],
@@ -147,7 +148,7 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
     $cards = [
         ['TOTAL RTO CALL', $totalData, 'RTO orders in view', 'blue', $buildUrl([], ['stage']), $stageFilter === ''],
         ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
-        ['CALL NOT RECEIVED', $todayNotReceived, 'Today · not answered', 'yellow', $buildUrl(['stage' => 'Today Not Received']), $stageFilter === 'Today Not Received'],
+        ['CALL NOT RECEIVED', $notReceived, $periodLabel . ' · not answered', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
         ['AGREE TO ORDER RECEIVE', (int) ($filterCounts['Agree to Order Receive'] ?? 0), 'Agreed to accept delivery', 'lime', $buildUrl(['stage' => 'Agree to Order Receive']), $stageFilter === 'Agree to Order Receive'],
         ['FINAL ORDER CANCELLED', (int) ($filterCounts['Final Order Cancelled'] ?? 0), 'Confirmed RTO cancelled', 'red', $buildUrl(['stage' => 'Final Order Cancelled']), $stageFilter === 'Final Order Cancelled'],
         ['OLD CUSTOMER PENDING CALL', (int) ($filterCounts['Old Customer Pending Call'] ?? $oldPending), 'Pending older RTO calls', 'yellow', $buildUrl(['stage' => 'Old Customer Pending Call']), $stageFilter === 'Old Customer Pending Call'],
@@ -168,7 +169,7 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
     $cards = [
         ['TOTAL HOLD', $totalData, 'Hold parcel orders', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
         ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
-        ['CALL NOT RECEIVED', $todayNotReceived, 'Today · not answered', 'yellow', $buildUrl(['stage' => 'Today Not Received']), $stageFilter === 'Today Not Received'],
+        ['CALL NOT RECEIVED', $notReceived, $periodLabel . ' · not answered', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
         ['ORDER CANCELLED', $orderCancelled, 'Cancelled parcels', 'red', $buildUrl(['stage' => 'Order Cancelled']), $stageFilter === 'Order Cancelled'],
         ['OTHER PROBLEM', $otherProblem, 'Delivery / courier issue', 'rose', $buildUrl(['stage' => 'Other Problem']), $stageFilter === 'Other Problem'],
         ['ALL DONE NO PROBLEM', $allDone, 'Resolved / no issue', 'green', $buildUrl(['stage' => 'All Done']), $stageFilter === 'All Done'],
@@ -179,7 +180,7 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
     $cards = [
         ['TOTAL ON THE WAY', $totalData, ($subType !== '' ? $subType : 'On the Way & Hold') . ' parcels', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
         ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
-        ['CALL NOT RECEIVED', $todayNotReceived, 'Today · not answered', 'yellow', $buildUrl(['stage' => 'Today Not Received']), $stageFilter === 'Today Not Received'],
+        ['CALL NOT RECEIVED', $notReceived, $periodLabel . ' · not answered', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
         ['ORDER CANCELLED', $orderCancelled, 'Cancelled parcels', 'red', $buildUrl(['stage' => 'Order Cancelled']), $stageFilter === 'Order Cancelled'],
         ['OTHER PROBLEM', $otherProblem, 'Delivery / courier issue', 'rose', $buildUrl(['stage' => 'Other Problem']), $stageFilter === 'Other Problem'],
         ['ALL DONE NO PROBLEM', $allDone, 'Resolved / no issue', 'green', $buildUrl(['stage' => 'All Done']), $stageFilter === 'All Done'],

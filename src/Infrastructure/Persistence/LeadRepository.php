@@ -472,6 +472,8 @@ final class LeadRepository
             [$todayStartUtc] = Clock::istDayRangeUtc();
             $clauses[] = "(l.department_stage = 'Old Pending Followup' OR (l.created_at < ? AND l.department_stage IN ('Sales Customer','Failed Payment','Pending Call','Not Received','Call Failed','On the Way','Hold')))";
             $params[] = $todayStartUtc;
+        } elseif ($stage === 'Call Received' && $hrCallingDeptId === 0) {
+            $clauses[] = $this->nonHrReceivedCondition();
         } elseif ($stage === 'Today Not Received') {
             [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
             $clauses[] = "(l.call_status = 'Not Received' OR l.department_stage = 'Not Received') AND " . $this->latestDepartmentCallAtSql() . ' BETWEEN ? AND ?';
@@ -544,7 +546,9 @@ final class LeadRepository
         } elseif ($duration === 'long') {
             $clauses[] = 'l.call_duration > 120';
         }
-        $activityDateColumn = $hrCallingDeptId > 0 ? $this->hrActivityDateSql() : 'l.created_at';
+        $activityDateColumn = $hrCallingDeptId > 0
+            ? $this->hrActivityDateSql()
+            : 'COALESCE(NULLIF(' . $this->latestDepartmentCallAtSql() . ", ''), l.created_at)";
         $datePreset = trim((string) ($filters['date_preset'] ?? ''));
         $dateFrom = trim((string) ($filters['date_from'] ?? ''));
         $dateTo = trim((string) ($filters['date_to'] ?? ''));
@@ -938,19 +942,19 @@ final class LeadRepository
 
         $stmt = $this->pdo->prepare(
             "SELECT COUNT(*) AS total,
-                    SUM(CASE WHEN `created_at` BETWEEN ? AND ? THEN 1 ELSE 0 END) AS added_today,
-                    SUM(CASE WHEN `call_status` != 'Pending Call' THEN 1 ELSE 0 END) AS called,
-                    SUM(CASE WHEN `call_status` = 'Pending Call' THEN 1 ELSE 0 END) AS pending,
-                    SUM(CASE WHEN `call_status` = 'Call Received' THEN 1 ELSE 0 END) AS received,
-                    SUM(CASE WHEN `call_status` = 'Call Failed' OR `department_stage` = 'Call Failed' THEN 1 ELSE 0 END) AS failed,
-                    SUM(CASE WHEN `call_status` = 'Not Received' THEN 1 ELSE 0 END) AS not_received,
-                    SUM(CASE WHEN `call_status` = 'Interview Interested' THEN 1 ELSE 0 END) AS interested,
-                    SUM(CASE WHEN `call_status` = 'Not Interested' THEN 1 ELSE 0 END) AS not_interested,
-                    SUM(CASE WHEN `call_status` = 'Wrong Number' THEN 1 ELSE 0 END) AS wrong_number,
-                    AVG(CASE WHEN `call_duration` > 0 THEN `call_duration` ELSE NULL END) AS avg_duration,
-                    MAX(`call_duration`) AS max_duration
-             FROM `leads`
-             WHERE `department_id` = ? AND `deleted_at` IS NULL"
+                    SUM(CASE WHEN l.`created_at` BETWEEN ? AND ? THEN 1 ELSE 0 END) AS added_today,
+                    SUM(CASE WHEN l.`call_status` != 'Pending Call' THEN 1 ELSE 0 END) AS called,
+                    SUM(CASE WHEN l.`call_status` = 'Pending Call' THEN 1 ELSE 0 END) AS pending,
+                    SUM(CASE WHEN " . $this->nonHrReceivedCondition() . " THEN 1 ELSE 0 END) AS received,
+                    SUM(CASE WHEN l.`call_status` = 'Call Failed' OR l.`department_stage` = 'Call Failed' THEN 1 ELSE 0 END) AS failed,
+                    SUM(CASE WHEN l.`call_status` = 'Not Received' OR l.`department_stage` = 'Not Received' THEN 1 ELSE 0 END) AS not_received,
+                    SUM(CASE WHEN l.`call_status` = 'Interview Interested' THEN 1 ELSE 0 END) AS interested,
+                    SUM(CASE WHEN l.`call_status` = 'Not Interested' OR l.`department_stage` = 'Not Interested' THEN 1 ELSE 0 END) AS not_interested,
+                    SUM(CASE WHEN l.`call_status` = 'Wrong Number' OR l.`department_stage` = 'Wrong Number' THEN 1 ELSE 0 END) AS wrong_number,
+                    AVG(CASE WHEN l.`call_duration` > 0 THEN l.`call_duration` ELSE NULL END) AS avg_duration,
+                    MAX(l.`call_duration`) AS max_duration
+             FROM `leads` l
+             WHERE l.`department_id` = ? AND l.`deleted_at` IS NULL"
         );
         $stmt->execute([$startUtc, $endUtc, $departmentId]);
         $row = $stmt->fetch() ?: [];
@@ -1086,13 +1090,13 @@ final class LeadRepository
         [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
         $sql =
             "SELECT COUNT(*) AS total_data,
-                    SUM(CASE WHEN l.call_status = 'Call Received' OR l.department_stage = 'Call Received' THEN 1 ELSE 0 END) AS call_received,
+                    SUM(CASE WHEN " . $this->nonHrReceivedCondition() . " THEN 1 ELSE 0 END) AS call_received,
                     SUM(CASE WHEN (l.call_status = 'Not Received' OR l.department_stage = 'Not Received') AND " . $this->latestDepartmentCallAtSql() . " BETWEEN ? AND ? THEN 1 ELSE 0 END) AS today_not_received,
                     SUM(CASE WHEN l.call_status = 'Not Received' OR l.department_stage = 'Not Received' THEN 1 ELSE 0 END) AS not_received,
                     SUM(CASE WHEN l.call_status = 'Not Interested' OR l.department_stage = 'Not Interested' THEN 1 ELSE 0 END) AS not_interested,
                     SUM(CASE WHEN l.call_status = 'Wrong Number' OR l.department_stage = 'Wrong Number' THEN 1 ELSE 0 END) AS wrong_number,
                     SUM(CASE WHEN l.department_stage = 'Order Done' THEN 1 ELSE 0 END) AS order_done,
-                    SUM(CASE WHEN l.department_stage = 'Final Customer Next Day' THEN 1 ELSE 0 END) AS next_day_followup,
+                    SUM(CASE WHEN l.department_stage IN ('Final Customer Order', 'Final Customer Next Day') THEN 1 ELSE 0 END) AS next_day_followup,
                     SUM(CASE WHEN l.department_stage = 'Old Pending Followup' OR (l.created_at < ? AND l.department_stage IN ('Sales Customer','Failed Payment','Pending Call','Not Received','Call Failed','On the Way','Hold')) THEN 1 ELSE 0 END) AS old_pending,
                     SUM(CASE WHEN l.department_stage = 'Order Cancelled' THEN 1 ELSE 0 END) AS order_cancelled,
                     SUM(CASE WHEN l.department_stage = 'Other Problem' THEN 1 ELSE 0 END) AS other_problem,
@@ -1128,6 +1132,29 @@ final class LeadRepository
             'hold_count' => $holdCount,
             'on_the_way_count' => max(0, $total - $holdCount),
         ];
+    }
+
+    /** Matches every non-HR lead whose call was answered or reached an answered post-call stage. */
+    private function nonHrReceivedCondition(): string
+    {
+        return "(l.call_status IN ('Call Received', 'Interview Interested', 'Not Interested')
+            OR l.department_stage IN (
+                'Call Received', 'Order Done', 'Delivered', 'Order Cancelled',
+                'Final Customer Order', 'Final Customer Next Day', 'Today Final Order',
+                'Today Final', 'Next Follow-up', 'Agree to Order Receive',
+                'Final Order Cancelled', 'Satisfied', 'Not Satisfied',
+                'Complaint Registered', 'Executive Related Problem',
+                'Parcel Related Problem', 'Product Related Problem',
+                'All Done', 'Other Problem', 'Not Interested'
+            )
+            OR EXISTS (
+                SELECT 1 FROM `calls` cr_sp
+                WHERE cr_sp.lead_id = l.id
+                  AND cr_sp.department_id = l.department_id
+                  AND cr_sp.deleted_at IS NULL
+                  AND LOWER(cr_sp.status) IN ('completed', 'ended', 'user-ended', 'agent-ended', 'success')
+                  AND COALESCE((SELECT cl_sp.status_assigned FROM `call_logs` cl_sp WHERE cl_sp.call_id = cr_sp.id ORDER BY cl_sp.id DESC LIMIT 1), '') NOT IN ('Pending Call', 'Call Failed', 'Not Received')
+            ))";
     }
 
     /**

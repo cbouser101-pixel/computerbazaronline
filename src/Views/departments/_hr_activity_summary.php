@@ -12,6 +12,8 @@ $scopeCallTotal = $isTodayScope
 $scopeTotalLabel = $isTodayScope ? 'Today Total' : ($periodLabel === 'All time' ? 'Total' : $periodLabel . ' Total');
 $scopeTotalHref = $isTodayScope ? $dateFilterUrl('today', true) : $stageFilterUrl('');
 $callScope = $hrCallingBoard['scope'] ?? [];
+$callReceivedOnly = (int) ($callScope['Call Received'] ?? 0);
+$callAnsweredTotal = (int) ($callScope['answered'] ?? ($callReceivedOnly + (int) ($callScope['Interview Interested'] ?? 0) + (int) ($callScope['Not Interested'] ?? 0)));
 $callOutcomeUrl = static function (string $outcome = '') use ($datePreset, $dateFrom, $dateTo, $search, $sourceFilter, $originFilter): string {
     $params = ['department' => 'HR Calling'];
     if ($outcome !== '') { $params['outcome_stage'] = $outcome; }
@@ -26,7 +28,7 @@ $callOutcomeUrl = static function (string $outcome = '') use ($datePreset, $date
 $boardMetrics = [
     [$scopeTotalLabel, ['left_label' => 'Candidates', 'left' => $scopeLeadTotal, 'right_label' => 'Call attempts', 'right' => $scopeCallTotal], $periodLabel . ' · selected scope', 'blue', $scopeTotalHref, $stageFilter === '' && ($isTodayScope || $datePreset === '' && $dateFrom === '' && $dateTo === '')],
     ['Pending Call', (int) ($callScope['Pending Call'] ?? 0), $periodLabel . ' · no classified outcome yet', 'orange', $callOutcomeUrl('Pending Call'), false],
-    ['Call Received', (int) ($callScope['Call Received'] ?? 0), $periodLabel . ' · answered with no other outcome', 'cyan', $callOutcomeUrl('Call Received Only'), false],
+    ['Call Received', $callAnsweredTotal, $periodLabel . ' · all answered (' . $callReceivedOnly . ' awaiting outcome)', 'cyan', $callOutcomeUrl('Call Received'), false],
     ['Call Not Received', (int) ($callScope['Not Received'] ?? 0), $periodLabel . ' · no answer', 'yellow', $callOutcomeUrl('Not Received'), false],
     ['Call Failed', (int) ($callScope['Call Failed'] ?? 0), $periodLabel . ' · provider failed', 'orange', $callOutcomeUrl('Call Failed'), false],
     ['Interview Interested', (int) ($callScope['Interview Interested'] ?? 0), $periodLabel . ' · call outcome', 'lime', $callOutcomeUrl('Interview Interested'), false],
@@ -37,7 +39,7 @@ $boardMetrics = [
 <div class="hr-scope-bar" role="status">
     <span><strong>HR Calling activity</strong> · <?= (int) $totalMatching ?> matching candidate(s) · <?= $e($periodLabel) ?> (IST)</span>
     <span><?= (int) ($hrCallingBoard['scope']['total'] ?? 0) ?> saved call attempts</span>
-    <span>Each call attempt has one outcome; outcome counts add up to call attempts.</span>
+    <span>Call Received includes all answered calls (Interview Interested, Not Interested &amp; unclassified).</span>
     <?php if (!empty($syncStatus['error'])): ?><span class="hr-sync-warning">Call sync unavailable; showing saved records.</span><?php endif; ?>
 </div>
 <section class="hr-report-grid hr-report-grid-8" aria-label="HR Calling report">

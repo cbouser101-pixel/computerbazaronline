@@ -338,6 +338,7 @@ final class CallRepository
             'total' => $scoped['total'],
             'today_calls' => $todayCalls,
             'yesterday_calls' => $yesterdayCalls,
+            'answered' => $scoped['answered'],
             'Pending Call' => $scoped['Pending Call'],
             'Call Received' => $scoped['Call Received'],
             'Call Failed' => $scoped['Call Failed'],
@@ -354,6 +355,7 @@ final class CallRepository
     {
         $empty = [
             'total' => 0,
+            'answered' => 0,
             'Pending Call' => 0,
             'Call Received' => 0,
             'Call Failed' => 0,
@@ -372,6 +374,7 @@ final class CallRepository
         $failed = "s.lstatus IN ('failed','busy','cancelled','canceled','error')";
         $sql = "SELECT
                     COUNT(*) AS total,
+                    SUM(CASE WHEN s.latest_outcome = 'Call Received' OR ($completed AND s.latest_outcome NOT IN ('Pending Call','Call Failed','Not Received')) THEN 1 ELSE 0 END) AS answered,
                     SUM(CASE WHEN s.latest_outcome = 'Pending Call' OR (NOT ($completed OR $noAnswer OR $failed) AND s.latest_outcome NOT IN ('Call Received','Call Failed','Not Received','Wrong Number','Interview Interested','Not Interested')) THEN 1 ELSE 0 END) AS pending_call,
                     SUM(CASE WHEN s.latest_outcome = 'Call Received' OR ($completed AND s.latest_outcome NOT IN ('Pending Call','Call Received','Call Failed','Not Received','Wrong Number','Interview Interested','Not Interested')) THEN 1 ELSE 0 END) AS call_received,
                     SUM(CASE WHEN s.latest_outcome = 'Call Failed' OR ($failed AND s.latest_outcome NOT IN ('Pending Call','Call Received','Call Failed','Not Received','Wrong Number','Interview Interested','Not Interested')) THEN 1 ELSE 0 END) AS call_failed,
@@ -393,6 +396,7 @@ final class CallRepository
         $row = $stmt->fetch() ?: [];
         return [
             'total' => (int) ($row['total'] ?? 0),
+            'answered' => (int) ($row['answered'] ?? 0),
             'Pending Call' => (int) ($row['pending_call'] ?? 0),
             'Call Received' => (int) ($row['call_received'] ?? 0),
             'Call Failed' => (int) ($row['call_failed'] ?? 0),
