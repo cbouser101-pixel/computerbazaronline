@@ -1391,7 +1391,7 @@ $t->run('HR Calling date and outcome filters keep cards, call list, calendar, an
     $t->assertTrue(str_contains($finalPage->body(), '5 calls = 2 received + 3 not received'), 'Wrong number attempt must be included in the complete call total');
     $t->assertTrue(str_contains($finalPage->body(), '3 not received = 1 missed + 0 failed + 1 wrong + 1 pending/other'), 'Wrong number must appear in the non-received breakdown');
     $t->assertTrue(!preg_match('/<div class="hr-report-label[^\"]*">Wrong Number<\/div>/', $finalPage->body()), 'HR Calling must not show a Wrong Number report card');
-    $t->assertTrue((bool) preg_match('/<div class="hr-report-label[^\"]*">Today Interview Done<\/div>\s*<div class="hr-report-value">1<\/div>/s', $finalPage->body()), 'Today completed interview card must still reflect its saved record');
+    $t->assertTrue(!preg_match('/<div class="hr-report-label[^\"]*">Today Interview Done<\/div>/', $finalPage->body()), 'HR Calling must not show Today Interview Done report card');
 });
 
 $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call, call-batch, and unified HR Interview work end-to-end', function () use ($root, $t): void {
@@ -2710,7 +2710,7 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
     $t->assertSame(200, $hrDefaultPage->status());
     $t->assertTrue(str_contains($hrDefaultPage->body(), 'From CRM'), 'HR Calling must display From CRM filter pill');
     $t->assertTrue(str_contains($hrDefaultPage->body(), 'CRM Fresh Candidate'), 'Queued CRM candidate must appear in the default unified list');
-    $t->assertTrue(str_contains($hrDefaultPage->body(), 'Today Interview Done') && str_contains($hrDefaultPage->body(), 'HR+Interview&amp;stage=Today+Interview+Done'), 'HR Calling Today Interview Done card must link to HR Interview');
+    $t->assertTrue(!preg_match('/<div class="hr-report-label[^\"]*">Today Interview Done<\/div>/', $hrDefaultPage->body()), 'HR Calling report must omit the interview completion card');
 
     $hrCrmPage = $kernel->handle(new Request('GET', '/department', ['name' => 'HR Calling', 'crm' => '1'], [], [], []));
     $t->assertSame(200, $hrCrmPage->status());

@@ -2,7 +2,6 @@
 declare(strict_types=1);
 
 $boardScope = $hrCallingBoard['scope'] ?? [];
-$todayCompleted = (int) ($hrCallingBoard['today_interview_done'] ?? 0);
 $isTodayScope = $datePreset === 'today' && $dateFrom === '' && $dateTo === '';
 $dataCardLabel = $isTodayScope ? 'Today Total Calls' : 'Total Calls';
 $scopeCallTotal = (int) ($boardScope['total'] ?? 0);
@@ -22,7 +21,6 @@ $boardMetrics = [
     ['Interview Interested', $interestedCount, $periodLabel . ' · interested call attempts', 'lime', $stageFilterUrl('Interview Interested'), $stageFilter === 'Interview Interested'],
     ['Not Interested Call', $notInterestedCount, $periodLabel . ' · not interested call attempts', 'indigo', $stageFilterUrl('Not Interested'), $stageFilter === 'Not Interested'],
     ['Unclear / Callback', $callReceivedOnly, $periodLabel . ' · answered, no clear yes/no', 'orange', $stageFilterUrl('Call Received'), $stageFilter === 'Call Received'],
-    ['Today Interview Done', $todayCompleted, 'Interviews completed today · IST', 'lime', '/department?name=HR+Interview&stage=Today+Interview+Done', false],
 ];
 ?>
 <div class="hr-scope-bar" role="status">
@@ -32,7 +30,7 @@ $boardMetrics = [
     <span><?= $callNotReceivedTotal ?> not received = <?= $scopeNotReceivedCalls ?> missed + <?= $scopeFailedCalls ?> failed + <?= $wrongNumberCount ?> wrong + <?= $scopeOtherCalls ?> pending/other</span>
     <?php if (!empty($syncStatus['error'])): ?><span class="hr-sync-warning">Call sync unavailable; showing saved records.</span><?php endif; ?>
 </div>
-<section class="hr-report-grid hr-report-grid-7" aria-label="HR Calling report">
+<section class="hr-report-grid hr-report-grid-6" aria-label="HR Calling report">
     <?php foreach ($boardMetrics as [$label, $value, $description, $color, $href, $isActive]): ?>
         <a class="hr-report-metric <?= $isActive ? 'kpi-active' : '' ?>" href="<?= $e($href) ?>">
             <div class="hr-report-label hr-report-<?= $color ?>"><?= $e($label) ?></div>
