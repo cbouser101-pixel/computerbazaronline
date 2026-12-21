@@ -288,6 +288,10 @@ final class CallController
         if (!empty($res['success'])) {
             $res['calls_analyzed'] = $this->c->callAnalysisService->processPending($quick ? 8 : 50, !$quick);
         }
+        $workerRes = $this->dispatchQueuedCallsIfWorkerIdle();
+        if ($workerRes !== null) {
+            $res['dispatched'] = $workerRes;
+        }
         if ($req->wantsJson()) {
             $sig = $this->c->callRepo->liveActivitySignature();
             $res['version'] = $sig['version'];
@@ -544,6 +548,44 @@ final class CallController
         return Response::stream($statusCode, $headers, static function () use ($body): void {
             echo $body;
         });
+    }
+
+    /** @return array<string, mixed>|null */
+    private function dispatchQueuedCallsIfWorkerIdle(): ?array
+    {
+        if ($this->c->rootPath === '') {
+            return null;
+        }
+        $hbPath = $this->c->rootPath . '/storage/worker-heartbeat.json';
+        if (is_file($hbPath)) {
+            $hb = json_decode((string) @file_get_contents($hbPath), true);
+            if (is_array($hb) && (time() - (int) ($hb['ts'] ?? 0)) < 10) {
+                return null;
+            }
+        }
+        $lockPath = $this->c->rootPath . '/storage/leadops_worker.lock';
+        $lock = @fopen($lockPath, 'c+');
+        if ($lock === false || !@flock($lock, LOCK_EX | LOCK_NB)) {
+            if ($lock !== false) {
+                @fclose($lock);
+            }
+            return null;
+        }
+        try {
+            $this->c->crmPullService->syncDueConnectors(3);
+            $this->c->campaignService->processDueScheduledCampaigns();
+            $this->c->orderAutomationService->reconcile(50);
+            $batchSize = (int) $this->c->appConfig->get('worker.batch_size', 10);
+            $dispatched = $this->c->dispatchService->dispatchDueJobs($batchSize, 'web-sync');
+            @file_put_contents($hbPath, json_encode(['ts' => time(), 'last_error' => $dispatched['last_error'] ?? '', 'source' => 'web_sync']), LOCK_EX);
+            return $dispatched;
+        } catch (\Throwable $e) {
+            $this->c->logger->warning('Web sync queue dispatch failed', ['error' => $e->getMessage()]);
+            return null;
+        } finally {
+            @flock($lock, LOCK_UN);
+            @fclose($lock);
+        }
     }
 
     public static function formatMmss(int $sec): string
