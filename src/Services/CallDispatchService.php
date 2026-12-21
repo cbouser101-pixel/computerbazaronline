@@ -425,7 +425,6 @@ final class CallDispatchService
                 }
                 $httpCode = (int) ($callRes['http_code'] ?? 0);
                 $errText = $this->enrichPhoneNumberError((string) $callRes['error'], $agentName, $agentPhones[$agentId] ?? '', $agentsResp['agents']);
-                $result['last_error'] = $errText;
 
                 $maxAttempts = (int) $job['max_attempts'];
                 $retryDelaySeconds = $campaignId !== null
@@ -433,6 +432,10 @@ final class CallDispatchService
                     : (max(1, (int) ($job['auto_retry_delay_minutes'] ?? 60)) * 60);
                 $isBillingError = $httpCode === 402
                     || (bool) preg_match('/balance|credit|recharge|insufficient|payment|fund|quota|wallet|billing|subscription/i', $errText);
+                $isSupersededSetup = (bool) preg_match('/cancelled or superseded|superseded before dialing/i', (string) $callRes['error']);
+                if (!$isSupersededSetup) {
+                    $result['last_error'] = $errText;
+                }
                 $isRateLimited = $httpCode === 429
                     || (bool) preg_match('/429|too many|rate.?limit|concurrency|busy|cps|channels?|cancelled or superseded|superseded before dialing|already in progress|active call/i', (string) $callRes['error']);
                 $isTransientGateway = in_array($httpCode, [0, 408, 502, 503, 504], true);
@@ -457,7 +460,15 @@ final class CallDispatchService
                     ]);
                 }
 
-                if ($isBillingError) {
+                if ($isSupersededSetup) {
+                    $this->recordGlobalRateLimitCooldown(20);
+                    $nextAt = Clock::utcAfterSeconds($priorQuickRetries < 3 ? 20 : 300);
+                    $retryTag = '[r=' . min($priorQuickRetries + 1, 3) . '/3]';
+                    $retryMsg = $retryTag . ' Waiting for Vozon call setup; retry scheduled.';
+                    $this->jobs->releaseTransientRetry($jobId, $retryMsg, $nextAt);
+                    $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $retryMsg, $nextAt);
+                    $result['waiting']++;
+                } elseif ($isBillingError) {
                     $nextAt = Clock::utcAfterSeconds(120);
                     $this->jobs->markFailedOrRetry($jobId, 'queued', $errText, $nextAt);
                     $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $errText, $nextAt);
@@ -702,7 +713,12 @@ final class CallDispatchService
         if (!$callRes['success']) {
             $httpCode = (int) ($callRes['http_code'] ?? 0);
             $errText = $this->enrichPhoneNumberError((string) $callRes['error'], $agentName, $agentPhone, $agentsResp['agents']);
+            $isSupersededSetup = (bool) preg_match('/cancelled or superseded|superseded before dialing/i', (string) $callRes['error']);
+            if ($isSupersededSetup) {
+                $errText = 'Call setup is busy. Please retry shortly.';
+            }
             $isRateLimited = $httpCode === 429
+                || $isSupersededSetup
                 || (bool) preg_match('/429|too many|rate.?limit|concurrency|busy|cps|channels?/i', (string) $callRes['error']);
             $isTransient = !empty($callRes['uncertain_timeout']) || $isRateLimited || $httpCode === 408 || $httpCode === 0 || $httpCode >= 500;
 

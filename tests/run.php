@@ -4668,6 +4668,18 @@ $t->run('Vozon nested call envelope unwrap, retry idempotency keys, and clean Sa
     $j2Row = $c->db->pdo()->query("SELECT status, attempts FROM outbound_call_jobs WHERE lead_id = {$l2} LIMIT 1")->fetch(PDO::FETCH_ASSOC);
     $t->assertSame('queued', $j2Row['status']);
     $t->assertSame(0, (int) $j2Row['attempts'], 'Superseded setup transient retry must not burn attempt count');
+    $t->assertSame('', $d3['last_error'], 'Superseded setup must not be returned as a visible queue error');
+    for ($retry = 0; $retry < 4; $retry++) {
+        $c->dispatchService->configurePacing(0, static function (): void {}, sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'pace_superseded_' . bin2hex(random_bytes(4)) . '.json', 1, 3);
+        $c->db->pdo()->prepare('UPDATE outbound_call_jobs SET run_after = ? WHERE lead_id = ?')->execute([Clock::utcAfterSeconds(-5), $l2]);
+        $repeat = $c->dispatchService->dispatchDueJobs(1);
+        $t->assertSame(0, $repeat['failed'], 'Repeated setup cancellations must remain retryable');
+        $t->assertSame('', $repeat['last_error'], 'Repeated setup cancellations must not leak provider error text');
+    }
+    $j2Row = $c->db->pdo()->query("SELECT status, attempts, last_error FROM outbound_call_jobs WHERE lead_id = {$l2} LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+    $t->assertSame('queued', $j2Row['status']);
+    $t->assertSame(0, (int) $j2Row['attempts']);
+    $t->assertTrue(!str_contains($j2Row['last_error'], 'cancelled or superseded'), 'Stored queue state must not contain raw provider error text');
     $cleanPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales'], [], [], []))->body();
     $t->assertTrue(!str_contains($cleanPage, 'cancelled or superseded') && !str_contains($cleanPage, 'Queue status ('), 'Sales page and cards must never display Queue status or superseded error text');
 });
