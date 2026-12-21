@@ -3825,8 +3825,7 @@ $t->run('Sales queue summary separates ready queued jobs from uncertain timeouts
 
     $salesPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales'], [], [], []));
     $t->assertSame(200, $salesPage->status());
-    $t->assertTrue(str_contains($salesPage->body(), 'Queue status (2 queued · 0 failed):'), 'Sales banner must show 2 queued without blaming timeout');
-    $t->assertTrue(str_contains($salesPage->body(), 'Timeout verification (2 unverified):'), 'Sales banner must surface unverified timeout count separately');
+    $t->assertTrue(!str_contains($salesPage->body(), 'Queue status (') && !str_contains($salesPage->body(), 'Timeout verification ('), 'Sales page must stay clean without noisy Queue status or Timeout yellow banners');
 
     // 2. Vozon history contains the answered call for lPlaced, and does NOT contain any call for lMissing
     $vozon->listedCallsByAgent['agent_sales_live'] = [[
@@ -4657,6 +4656,20 @@ $t->run('Vozon nested call envelope unwrap, retry idempotency keys, and clean Sa
     $t->assertSame(1, $d2['sent']);
     $secondKey = (string) ($vozon->outboundRequests[1]['idempotency_key'] ?? '');
     $t->assertTrue($secondKey !== $firstKey && str_starts_with($secondKey, $firstKey . ':a2'), 'Retry attempt must send distinct attempt-scoped Idempotency-Key');
+
+    // 3. "Outbound call setup was cancelled or superseded before dialing" is treated as transient concurrency retry without failing lead or showing Queue banner
+    $c->db->pdo()->exec("UPDATE calls SET status = 'completed' WHERE agent_id = 'agent_sales_env'");
+    $c->dispatchService->configurePacing(0, static function (): void {}, sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'pace_500_c_' . bin2hex(random_bytes(4)) . '.json', 1, 3);
+    $vozon->failNextOutbound = true;
+    $vozon->nextHttpCode = 409;
+    $vozon->nextError = 'Outbound call setup was cancelled or superseded before dialing';
+    $d3 = $c->dispatchService->dispatchDueJobs(1);
+    $t->assertSame(0, $d3['failed'], 'Superseded setup must retry automatically instead of failing lead');
+    $j2Row = $c->db->pdo()->query("SELECT status, attempts FROM outbound_call_jobs WHERE lead_id = {$l2} LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+    $t->assertSame('queued', $j2Row['status']);
+    $t->assertSame(0, (int) $j2Row['attempts'], 'Superseded setup transient retry must not burn attempt count');
+    $cleanPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales'], [], [], []))->body();
+    $t->assertTrue(!str_contains($cleanPage, 'cancelled or superseded') && !str_contains($cleanPage, 'Queue status ('), 'Sales page and cards must never display Queue status or superseded error text');
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

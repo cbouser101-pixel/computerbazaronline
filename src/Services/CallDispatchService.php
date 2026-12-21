@@ -97,6 +97,27 @@ final class CallDispatchService
      */
     public function dispatchDueJobs(int $batchSize = 10, string $workerId = '', ?int $campaignId = null, int $timeBudgetSeconds = 0): array
     {
+        $mutexPath = $this->paceLockPath . '.dispatch.lock';
+        $mutexFh = @fopen($mutexPath, 'c+b');
+        if ($mutexFh !== false && !@flock($mutexFh, LOCK_EX | LOCK_NB)) {
+            @fclose($mutexFh);
+            return ['sent' => 0, 'waiting' => 0, 'failed' => 0, 'reclaimed' => 0, 'last_error' => ''];
+        }
+        try {
+            return $this->doDispatchDueJobs($batchSize, $workerId, $campaignId, $timeBudgetSeconds);
+        } finally {
+            if (is_resource($mutexFh)) {
+                @flock($mutexFh, LOCK_UN);
+                @fclose($mutexFh);
+            }
+        }
+    }
+
+    /**
+     * @return array{sent: int, waiting: int, failed: int, reclaimed: int, last_error: string}
+     */
+    private function doDispatchDueJobs(int $batchSize = 10, string $workerId = '', ?int $campaignId = null, int $timeBudgetSeconds = 0): array
+    {
         $dispatchStartedAt = microtime(true);
         $effectiveBudget = $timeBudgetSeconds > 0 ? $timeBudgetSeconds : max(20, $this->leaseSeconds - 20);
         $worker = $workerId !== '' ? $workerId : ('w-' . getmypid() . '-' . bin2hex(random_bytes(3)));
@@ -413,7 +434,7 @@ final class CallDispatchService
                 $isBillingError = $httpCode === 402
                     || (bool) preg_match('/balance|credit|recharge|insufficient|payment|fund|quota|wallet|billing|subscription/i', $errText);
                 $isRateLimited = $httpCode === 429
-                    || (bool) preg_match('/429|too many|rate.?limit|concurrency|busy|cps|channels?/i', (string) $callRes['error']);
+                    || (bool) preg_match('/429|too many|rate.?limit|concurrency|busy|cps|channels?|cancelled or superseded|superseded before dialing|already in progress|active call/i', (string) $callRes['error']);
                 $isTransientGateway = in_array($httpCode, [0, 408, 502, 503, 504], true);
 
                 if ($httpCode === 500) {
@@ -501,7 +522,10 @@ final class CallDispatchService
                 $data = $callRes['data'];
                 $from = (string) ($data['callerNumber'] ?? '');
                 $to = (string) ($data['calledNumber'] ?? $phone);
-                $status = (string) ($data['status'] ?? 'queued');
+                $rawStatus = strtolower(trim((string) ($data['status'] ?? '')));
+                $status = ($rawStatus !== '' && (\LeadOps\Domain\Call\CallClassifier::isActiveStatus($rawStatus) || \LeadOps\Domain\Call\CallClassifier::isTerminalStatus($rawStatus)))
+                    ? $rawStatus
+                    : 'initiated';
                 $started = Clock::parseProviderIsoToUtc(isset($data['startedAt']) ? (string) $data['startedAt'] : null);
 
                 $this->calls->upsertByProviderCallId([

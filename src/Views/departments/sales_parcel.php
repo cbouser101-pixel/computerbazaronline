@@ -372,18 +372,6 @@ $boundStatus = (string) ($boundAgentObj['status'] ?? '');
 <?php elseif (!$autoCallOn): ?>
     <div class="hr-sync-warning" role="status">Automatic calling is disabled for <strong><?= $e($displayTitle) ?></strong>. Enable Auto-Call in <a href="/department-settings">Department Calling &amp; Agent Setup</a> (Window: <?= $e($winStart12) ?>–<?= $e($winEnd12) ?> IST).</div>
 <?php endif; ?>
-<?php if ($qCnt > 0 || $sCnt > 0): ?>
-    <div class="hr-sync-warning" role="status">
-        Queue status (<?= $qCnt ?> queued<?= $sCnt > 0 ? ' · ' . $sCnt . ' sending' : '' ?> · <?= $fCnt ?> failed):
-        <strong><?= $e($waitReason !== '' ? $waitReason : 'Dialing automatically 1-by-1 within IST calling hours.') ?></strong>
-    </div>
-<?php endif; ?>
-<?php if ($uCnt > 0): ?>
-    <div class="hr-sync-warning" role="status">
-        Timeout verification (<?= $uCnt ?> unverified): <strong><?= $e($uncertainReason !== '' ? $uncertainReason : 'Provider timeout; verify Vozon history before retry.') ?></strong> — Click <strong>Sync &amp; Dispatch</strong> to verify Vozon history and auto-resolve.
-    </div>
-<?php endif; ?>
-<?php if (empty($workerHealthy)): ?><div class="hr-sync-warning" role="status">Automatic calling worker has not checked in within 3 minutes. Calls stay queued until it resumes or you click <strong>Sync &amp; Dispatch</strong>.</div><?php endif; ?>
 
 <div class="hr-scope-bar" role="status">
     <span><strong><?= $e($displayTitle) ?><?= $subType !== '' ? (' · ' . $e($subType)) : '' ?></strong> · <?= (int) $totalMatching ?> matching record(s) · <?= $e($periodLabel) ?> (IST)</span>
@@ -483,9 +471,6 @@ $boundStatus = (string) ($boundAgentObj['status'] ?? '');
                 }
                 if ($isFeedback && !empty($orderPlan['run_after'])) {
                     $summaryParts[] = 'Due: ' . Clock::formatUtcToIst($orderPlan['run_after'], 'd M Y, h:i A') . ' IST';
-                }
-                if (!empty($lead['latest_job_error'])) {
-                    $summaryParts[] = (string) $lead['latest_job_error'];
                 }
                 $summaryText = implode("\n", array_unique(array_filter(array_map('trim', $summaryParts))));
 

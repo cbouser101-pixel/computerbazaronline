@@ -165,6 +165,8 @@ final class JobRepository
                AND j.`last_error` NOT LIKE 'Waiting for 1 CPS%'
                AND j.`last_error` NOT LIKE 'Carrier busy%'
                AND j.`last_error` NOT LIKE 'Vozon call failed (HTTP 500)%'
+               AND j.`last_error` NOT LIKE '%cancelled or superseded%'
+               AND j.`last_error` NOT LIKE '%Superseded%'
                AND j.`last_error` NOT LIKE '[r=%'{$winWhere}
              ORDER BY j.`updated_at` DESC, j.`id` DESC LIMIT 1"
         );
@@ -434,6 +436,7 @@ final class JobRepository
                       OR `last_error` LIKE 'Waiting for workspace%'
                       OR `last_error` LIKE 'Waiting for 1 CPS%'
                       OR `last_error` LIKE '%429%'
+                      OR `last_error` LIKE '%cancelled or superseded%'
                       OR `last_error` LIKE 'Transient provider%'
                   )";
         $params = [$now, $now, $now];
