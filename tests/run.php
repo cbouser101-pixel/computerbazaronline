@@ -143,6 +143,32 @@ final class FakeVozonClient implements VozonClientInterface
         }
         return ['success' => true, 'status' => 200, 'content_type' => 'audio/mpeg', 'content_range' => '', 'body' => 'FAKE_MP3_BYTES_1234', 'error' => ''];
     }
+
+    /** @var list<array<string, mixed>> */
+    public array $createdCampaigns = [];
+    /** @var list<array{campaign_id: string, leads: list<array<string, mixed>>}> */
+    public array $campaignLeadsUploads = [];
+    /** @var list<array{campaign_id: string, concurrency: int, options: array<string, mixed>}> */
+    public array $campaignLaunches = [];
+
+    public function createCampaign(string $name, string $agentId, array $options = []): array
+    {
+        $cid = 'vz_camp_' . (count($this->createdCampaigns) + 1);
+        $this->createdCampaigns[] = ['id' => $cid, 'name' => $name, 'agentId' => $agentId, 'options' => $options];
+        return ['success' => true, 'http_code' => 201, 'campaign_id' => $cid, 'data' => ['id' => $cid, 'name' => $name], 'error' => ''];
+    }
+
+    public function addCampaignLeads(string $campaignId, array $leads): array
+    {
+        $this->campaignLeadsUploads[] = ['campaign_id' => $campaignId, 'leads' => $leads];
+        return ['success' => true, 'http_code' => 200, 'data' => ['added' => count($leads)], 'error' => ''];
+    }
+
+    public function launchCampaign(string $campaignId, int $concurrency = 3, array $options = []): array
+    {
+        $this->campaignLaunches[] = ['campaign_id' => $campaignId, 'concurrency' => $concurrency, 'options' => $options];
+        return ['success' => true, 'http_code' => 200, 'data' => ['status' => 'running'], 'error' => ''];
+    }
 }
 
 final class TestRunner
@@ -214,6 +240,7 @@ function makeTestContainer(string $root, ?FakeVozonClient $vozon = null): array
     $fakeVozon = $vozon ?? new FakeVozonClient();
 
     $c = new \LeadOps\Core\Container($root, $appConfig, $dbConfig, $securityConfig, $logger, $db, $fakeVozon);
+    $c->dispatchService->configurePacing(0, null, sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'leadops_test_pace_' . bin2hex(random_bytes(6)) . '.json');
     $c->deptRepo->seedDefaults('agent_hr_live');
     // Set wide calling window for deterministic dispatch tests
     $hr = $c->deptRepo->findByName('HR Calling');
@@ -1160,12 +1187,16 @@ $t->run('Campaign launch and resume dispatch initial batch immediately without w
         'launch_agent_id' => 'agent_hr_live',
     ], [], []));
     $t->assertSame(302, $launchRes->status());
-    $t->assertSame(2, $vozon->outboundCalls, 'Launch should immediately dial up to campaign concurrency');
+    $t->assertSame(1, $vozon->outboundCalls, 'Launch should serialize 1 active call per Vozon agent');
 
     $queuedRemaining = (int) $c->db->pdo()->query("SELECT COUNT(*) FROM outbound_call_jobs WHERE campaign_id = {$campaignId} AND status = 'queued'")->fetchColumn();
-    $t->assertSame(1, $queuedRemaining, 'Remaining lead should stay queued for worker');
+    $t->assertSame(2, $queuedRemaining, 'Remaining leads stay queued until active call finishes');
 
-    // Pause then resume should immediately dispatch the remaining queued lead
+    // Finish active call #1 so next resume dispatches #2
+    $c->db->pdo()->exec("UPDATE calls SET status = 'completed' WHERE status = 'queued'");
+    $c->jobRepo->releaseConcurrencyWaitingJobs((int) $dept['id']);
+
+    // Pause then resume should immediately dispatch the next queued lead
     $pauseRes = $kernel->handle(new Request('POST', '/campaigns/toggle', [], [
         '_csrf' => $csrf,
         'department' => 'HR Calling',
@@ -1179,7 +1210,7 @@ $t->run('Campaign launch and resume dispatch initial batch immediately without w
         'campaign_id' => (string) $campaignId,
     ], [], []));
     $t->assertSame(302, $resumeRes->status());
-    $t->assertSame(3, $vozon->outboundCalls, 'Resume should immediately dispatch remaining queued lead');
+    $t->assertSame(2, $vozon->outboundCalls, 'Resume should dispatch next queued lead once active call finishes');
 });
 
 $t->run('Request strips subdirectory/public/index.php base paths, returns JSON 404 for API callers, and accepts Bearer worker token', function () use ($root, $t): void {
@@ -1498,6 +1529,9 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $t->assertSame(302, $batchRes->status());
     $t->assertSame($callsBefore + 1, $vozon->outboundCalls, 'call-batch should dial selected lead immediately');
 
+    // Complete first HR call before CSV start_calling dials the same HR Calling agent
+    $c->db->pdo()->exec("UPDATE calls SET status = 'completed' WHERE status = 'queued'");
+
     // 4. Department CSV Bulk Import with start_calling=1 imports strictly into HR Calling and dials immediately
     $csvTmp = tempnam(sys_get_temp_dir(), 'dept_csv_') . '.csv';
     file_put_contents($csvTmp, "Name,Phone,Email,City,Source,Department\nRohan CSV,9810099001,rohan@example.com,Delhi,Job FB Data,Parcel\n");
@@ -1573,6 +1607,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     ], false)['lead_id'];
     $c->interviewRepo->ensureForLead($linkedId);
     $c->db->pdo()->prepare("UPDATE `departments` SET `vozon_agent_id` = 'agent_hr_live' WHERE `name` = 'HR Interview'")->execute();
+    $c->db->pdo()->exec("UPDATE `calls` SET `status` = 'completed' WHERE `status` = 'queued'");
     $beforeLinkedCalls = $vozon->outboundCalls;
     $linkedBatch = $kernel->handle(new Request('POST', '/department/call-batch', [], [
         '_csrf' => $csrf,
@@ -1582,9 +1617,15 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
         'campaign_name' => 'Interview Followups',
     ], [], []));
     $t->assertSame(302, $linkedBatch->status());
-    $t->assertSame($beforeLinkedCalls + 2, $vozon->outboundCalls, 'Both linked interview candidates should dial');
+    $t->assertSame($beforeLinkedCalls + 1, $vozon->outboundCalls, 'First linked interview candidate dials immediately (max 1 active per agent)');
+    $c->db->pdo()->exec("UPDATE `calls` SET `status` = 'completed' WHERE `status` = 'queued'");
+    $c->jobRepo->releaseConcurrencyWaitingJobs();
+    $c->dispatchService->dispatchDueJobs(10);
+    $t->assertSame($beforeLinkedCalls + 2, $vozon->outboundCalls, 'Second linked interview candidate dials once first completes');
     $t->assertTrue(!isset($_SESSION['flash_err']), 'Linked interview batch must not reject valid contacts');
     $t->assertSame('HR Interview', $vozon->outboundRequests[count($vozon->outboundRequests) - 1]['metadata']['department']);
+    $c->db->pdo()->prepare("UPDATE `calls` SET `status` = 'in-progress' WHERE `lead_id` = ?")
+        ->execute([$linkedId]);
 
     $beforeFilteredCalls = $vozon->outboundCalls;
     $filteredInterviewBatch = $kernel->handle(new Request('POST', '/department/call-batch', [], [
@@ -1623,6 +1664,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $t->assertSame(200, $manualCall->status());
     $t->assertTrue(($manualResult['success'] ?? false) === true, 'Single linked interview call should be accepted');
     $t->assertSame('HR Interview', $vozon->outboundRequests[count($vozon->outboundRequests) - 1]['metadata']['department']);
+    $c->db->pdo()->exec("UPDATE `calls` SET `status` = 'completed' WHERE `status` = 'queued'");
 
     $c->db->pdo()->prepare("UPDATE `leads` SET `call_status` = 'Interview Interested' WHERE `id` = ?")->execute([$hrInterestedId]);
     $beforeInterestedCalls = $vozon->outboundCalls;
@@ -3507,6 +3549,7 @@ $t->run('Blocked jobs never starve ready departments and billing-delayed jobs re
     $hrReady = (int) $c->ingestionService->ingest(['name' => 'Ready HR Behind Blocked', 'phone' => '9876500099', 'source' => 'Other Data', 'department' => 'HR Calling'], true)['lead_id'];
     $res = $c->dispatchService->dispatchDueJobs(10);
     $t->assertSame(1, $res['sent'], 'Ready HR Calling job must dispatch even with 12 blocked jobs ahead of it');
+    $c->db->pdo()->exec("UPDATE calls SET status = 'completed' WHERE status = 'queued'");
 
     // Simulate a billing/balance failure -> must requeue with short backoff (not permanent failed)
     $vozon->failNextOutbound = true;
@@ -3532,11 +3575,15 @@ $t->run('Blocked jobs never starve ready departments and billing-delayed jobs re
     $fbAfter = $c->db->pdo()->query("SELECT run_after FROM outbound_call_jobs WHERE lead_id = {$fbLead} LIMIT 1")->fetchColumn();
     $t->assertSame($future3h, $fbAfter, 'releaseDelayedJobs must preserve Feedback 3-hour post-delivery delay');
 
-    // Now balance is recharged -> both HR jobs dispatch immediately
+    // Now balance is recharged -> first HR job dispatches immediately; completing it lets the second dispatch
     $vozon->failNextOutbound = false;
     $vozon->nextError = '';
-    $afterRecharge = $c->dispatchService->dispatchDueJobs(10);
-    $t->assertSame(2, $afterRecharge['sent'], 'Both previously balance-blocked HR jobs must dispatch immediately after recharge');
+    $afterRecharge1 = $c->dispatchService->dispatchDueJobs(10);
+    $t->assertSame(1, $afterRecharge1['sent'], 'First previously balance-blocked HR job must dispatch immediately after recharge');
+    $c->db->pdo()->exec("UPDATE calls SET status = 'completed' WHERE status = 'queued'");
+    $c->jobRepo->releaseConcurrencyWaitingJobs((int) $hrDept['id']);
+    $afterRecharge2 = $c->dispatchService->dispatchDueJobs(10);
+    $t->assertSame(1, $afterRecharge2['sent'], 'Second previously balance-blocked HR job must dispatch once first completes');
 });
 
 $t->run('Sales calling reconciles unqueued leads, dispatches fairly alongside HR backlog, and exposes Sync & Dispatch', function () use ($root, $t): void {
@@ -3568,11 +3615,11 @@ $t->run('Sales calling reconciles unqueued leads, dispatches fairly alongside HR
     $queuedAfter = (int) $c->db->pdo()->query("SELECT COUNT(*) FROM outbound_call_jobs WHERE lead_id = {$salesLeadId} AND status = 'queued'")->fetchColumn();
     $t->assertSame(1, $queuedAfter, 'OrderAutomationService::reconcile must enqueue unqueued Sales lead without order_id');
 
-    // 2. Fair dispatch of batchSize=4 must send both HR Calling and Sales in the very first batch
+    // 2. Fair dispatch of batchSize=4 must send 1 HR Calling + 1 Sales (respecting max 1 per agent and max 2 workspace)
     $disp = $c->dispatchService->dispatchDueJobs(4);
-    $t->assertSame(4, $disp['sent']);
+    $t->assertSame(2, $disp['sent']);
     $sentDepts = array_map(static fn (array $req): string => (string) ($req['metadata']['department'] ?? ''), $vozon->outboundRequests);
-    $t->assertTrue(in_array('Sales', $sentDepts, true), 'Sales must dispatch alongside HR Calling instead of being starved by HR backlog');
+    $t->assertTrue(in_array('HR Calling', $sentDepts, true) && in_array('Sales', $sentDepts, true), 'Sales and HR Calling must dispatch 1 each fairly within per-agent/workspace caps');
 
     // 3. Sales UI renders Sync & Dispatch button
     $salesPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales'], [], [], []));
@@ -4071,9 +4118,13 @@ $t->run('Sales enforces 7:00 PM to 9:00 AM IST intake, dashboard visibility, and
         $t->assertTrue(str_contains($nightPage->body(), 'Morning Sales Payment'), 'Morning 8:15 AM lead must appear in Sales dashboard');
         $t->assertTrue(!str_contains($nightPage->body(), 'Daytime Legacy Sales'), 'Daytime lead must still be excluded from Sales dashboard');
 
-        // Dispatch at 08:15 AM IST calls the evening/morning leads cleanly
-        $dispNight = $c->dispatchService->dispatchDueJobs(10);
-        $t->assertSame(2, $dispNight['sent'], 'Both 7 PM - 9 AM Sales leads must dispatch inside the night calling window');
+        // Dispatch at 08:15 AM IST calls evening/morning leads sequentially (1 active per agent at a time)
+        $dispNight1 = $c->dispatchService->dispatchDueJobs(10);
+        $t->assertSame(1, $dispNight1['sent'], 'First 7 PM - 9 AM Sales lead must dispatch inside the night calling window');
+        $c->db->pdo()->exec("UPDATE calls SET status = 'completed' WHERE status = 'queued'");
+        $c->jobRepo->releaseConcurrencyWaitingJobs((int) $salesDept['id']);
+        $dispNight2 = $c->dispatchService->dispatchDueJobs(10);
+        $t->assertSame(1, $dispNight2['sent'], 'Second 7 PM - 9 AM Sales lead must dispatch after first call finishes');
 
         // 4. At 11:00 AM IST (05:30 UTC), any queued night lead stays waiting for 19:00 - 09:00 window instead of dialing during daytime
         Clock::setTestNowUtc('2026-12-21 15:00:00'); // 8:30 PM IST
@@ -4129,6 +4180,124 @@ $t->run('Migration 015 clears all historical Sales data while preserving other d
     ]];
     $c->syncService->syncIncremental(true);
     $t->assertSame(0, (int) $pdo->query("SELECT COUNT(*) FROM leads WHERE department_id = {$salesId}")->fetchColumn(), 'Pre-reset Vozon Sales history must never be re-imported');
+});
+
+$t->run('PhoneNormalizer strictly validates Indian +91 numbers and strips double 91 prefixes', function () use ($t): void {
+    $t->assertSame('+919820012345', PhoneNormalizer::toE164('91919820012345'), 'Double 91 prefix should collapse');
+    $t->assertSame('+919820012345', PhoneNormalizer::toE164('+91 9198200-12345'), 'Spaced +91 double 91 should collapse');
+    $t->assertSame(null, PhoneNormalizer::toE164('+91919896089'), '9 digits after +91 must be rejected');
+    $t->assertSame(null, PhoneNormalizer::toE164('919896089'), '9 unprefixed digits must be rejected');
+    $t->assertSame(null, PhoneNormalizer::toE164('+912919511576'), 'Invalid Indian starting digit 2 must be rejected');
+    $t->assertSame(null, PhoneNormalizer::toE164('2919511576'), 'Invalid 10-digit non-[6-9] number must be rejected');
+    $t->assertSame('+447911123456', PhoneNormalizer::toE164('+44 7911 123456'), 'Valid non-Indian E.164 must pass');
+});
+
+$t->run('Vozon dispatch enforces per-agent max 1, workspace max 3, global 2.5s pacing, 429/502 retries, and webhook slot unlock', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents = [
+        ['id' => '6aae378fec07f05a0f7b435c', 'name' => 'Sales', 'status' => 'Live', 'phone' => '+918071583002'],
+        ['id' => '6b1645246e45a13723a27a7a', 'name' => 'AI HR CALLING', 'status' => 'Live', 'phone' => '+918071583001'],
+        ['id' => '6c0000000000000000000003', 'name' => 'Parcel Hold', 'status' => 'Live', 'phone' => '+918071583003'],
+    ];
+    $vozon->phoneNumbers = [
+        ['id' => 'pn_sales', 'number' => '+918071583002', 'direction' => 'Both', 'agent_id' => '6aae378fec07f05a0f7b435c', 'agent_name' => 'Sales', 'status' => 'Ready'],
+        ['id' => 'pn_hr', 'number' => '+918071583001', 'direction' => 'Both', 'agent_id' => '6b1645246e45a13723a27a7a', 'agent_name' => 'AI HR CALLING', 'status' => 'Ready'],
+        ['id' => 'pn_parcel', 'number' => '+918071583003', 'direction' => 'Both', 'agent_id' => '6c0000000000000000000003', 'agent_name' => 'Parcel Hold', 'status' => 'Ready'],
+    ];
+    [$c] = makeTestContainer($root, $vozon);
+    $uid = $c->userRepo->create('pace_admin', 'pace@test.local', 'Pace Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+
+    $hrDept = $c->deptRepo->findByName('HR Calling');
+    $salesDept = $c->deptRepo->findByName('Sales');
+    $c->deptRepo->updateSettings((int) $hrDept['id'], '00:00', '23:59', '6b1645246e45a13723a27a7a', true);
+    $c->deptRepo->updateSettings((int) $salesDept['id'], '00:00', '23:59', '6aae378fec07f05a0f7b435c', true);
+
+    $sleepMicros = [];
+    $paceFile = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'leadops_pace_verify_' . bin2hex(random_bytes(5)) . '.json';
+    $c->dispatchService->configurePacing(2500, static function (int $us) use (&$sleepMicros): void {
+        $sleepMicros[] = $us;
+    }, $paceFile, 1, 3);
+
+    // Enqueue 2 Sales + 2 HR leads
+    $s1 = (int) $c->ingestionService->ingest(['name' => 'Sales One', 'phone' => '9876543210', 'source' => 'Client CRM', 'department' => 'Sales'], true)['lead_id'];
+    $s2 = (int) $c->ingestionService->ingest(['name' => 'Sales Two', 'phone' => '9876543211', 'source' => 'Client CRM', 'department' => 'Sales'], true)['lead_id'];
+    $h1 = (int) $c->ingestionService->ingest(['name' => 'HR One', 'phone' => '9876543212', 'source' => 'Job FB Data', 'department' => 'HR Calling'], true)['lead_id'];
+    $h2 = (int) $c->ingestionService->ingest(['name' => 'HR Two', 'phone' => '9876543213', 'source' => 'Job FB Data', 'department' => 'HR Calling'], true)['lead_id'];
+
+    // First dispatch: at most 1 Sales + 1 HR = 2 total, and global pace sleep >= ~2500ms between them
+    $d1 = $c->dispatchService->dispatchDueJobs(10);
+    $t->assertSame(2, $d1['sent'], 'Workspace must dispatch 1 Sales + 1 HR call concurrently');
+    $t->assertTrue(count($sleepMicros) >= 1 && $sleepMicros[0] >= 2300000, 'Second outbound call must pace >= ~2.5s after first');
+
+    // Second dispatch while both agents remain active must send 0
+    $d2 = $c->dispatchService->dispatchDueJobs(10);
+    $t->assertSame(0, $d2['sent'], 'Additional queued leads must wait while agents already have 1 active call');
+
+    // Simulate active inbound call filling workspace concurrency 3 -> blocks any 4th agent call
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'vz_inbound_busy_3',
+        'department_id' => (int) $hrDept['id'],
+        'agent_id' => '6c0000000000000000000003',
+        'direction' => 'inbound',
+        'status' => 'in-progress',
+        'started_at' => Clock::utcNow(),
+    ]);
+    $t->assertSame(3, $c->callRepo->countActiveWorkspace(), 'Workspace active count must reflect 3 concurrent calls (2 outbound + 1 inbound)');
+    $c->db->pdo()->exec("UPDATE calls SET status = 'completed' WHERE provider_call_id = 'vz_inbound_busy_3'");
+
+    // Complete HR call via Vozon webhook -> immediately unlocks h2!
+    $hrCallId = (string) $c->db->pdo()->query("SELECT vozon_call_id FROM leads WHERE id = {$h1}")->fetchColumn();
+    $whPayload = [
+        'event' => 'call.completed',
+        'call' => [
+            'id' => $hrCallId,
+            'agentId' => '6b1645246e45a13723a27a7a',
+            'status' => 'completed',
+            'durationSeconds' => 25,
+            'callerNumber' => '+918071583001',
+            'calledNumber' => '+919876543212',
+        ],
+    ];
+    $rawWh = json_encode($whPayload);
+    $c->syncService->processWebhook($whPayload, $rawWh);
+
+    // Trigger 429 on HR #2 -> must remain queued (NOT failed) and preserve attempts=0
+    $vozon->failNextOutbound = true;
+    $vozon->nextHttpCode = 429;
+    $vozon->nextError = '429 Too Many Requests - concurrency busy';
+    $d3 = $c->dispatchService->dispatchDueJobs(10);
+    $t->assertSame(0, $d3['sent']);
+    $t->assertSame(0, $d3['failed'], 'HTTP 429 must never count as failed');
+    $h2Job = $c->db->pdo()->query("SELECT status, attempts, last_error FROM outbound_call_jobs WHERE lead_id = {$h2} LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+    $t->assertSame('queued', $h2Job['status'], 'HTTP 429 must keep lead queued');
+    $t->assertSame(0, (int) $h2Job['attempts'], 'HTTP 429 must not consume retry attempts');
+
+    // Manual call on 503 transient failure must not mark lead as Call Failed
+    $vozon->nextHttpCode = 503;
+    $vozon->nextError = '503 Service Unavailable';
+    $c->db->pdo()->exec("UPDATE calls SET status = 'completed'");
+    $manualLead = (int) $c->ingestionService->ingest(['name' => 'Manual Safe', 'phone' => '9876543214', 'source' => 'Client CRM', 'department' => 'Sales'], false)['lead_id'];
+    $manualRes = $c->dispatchService->triggerManualCall($manualLead, $uid, 'pace_admin', '127.0.0.1');
+    $t->assertSame(false, $manualRes['success']);
+    $leadAfter = $c->leadRepo->findById($manualLead);
+    $t->assertTrue(($leadAfter['call_status'] ?? '') !== 'Call Failed', 'Manual transient 503 must not mark lead Call Failed');
+
+    // Batch Vozon Campaign upload + launch defaults to concurrency=3 and filters invalid numbers locally
+    $badLead = $c->leadRepo->create(['department_id' => (int) $salesDept['id'], 'source' => 'Client CRM', 'name' => 'Bad Num', 'phone_raw' => '123', 'phone_e164' => '+912919511576', 'department_stage' => 'Sales Customer']);
+    $campCreated = $c->campaignService->createCampaign([
+        'department_id' => (int) $salesDept['id'],
+        'name' => 'Sales Batch Safe',
+        'target_audience' => 'Buyers',
+        'source_channel' => 'Client CRM',
+        'concurrency' => 3,
+    ], [$manualLead, $badLead], $uid, 'pace_admin', '127.0.0.1');
+    $t->assertTrue($campCreated['ok'], $campCreated['error'] ?? 'Batch create failed');
+    $batchPush = $c->campaignService->pushBatchToVozonCampaign((int) $campCreated['campaign_id']);
+    $t->assertTrue($batchPush['ok'], $batchPush['error'] ?? 'pushBatchToVozonCampaign failed');
+    $t->assertSame(1, $batchPush['pushed_leads'], 'Valid lead pushed to Vozon campaign');
+    $t->assertSame(1, $batchPush['rejected_leads'], 'Invalid number rejected locally before Vozon upload');
+    $t->assertSame(3, $vozon->campaignLaunches[0]['concurrency'], 'Vozon campaign launch must use concurrency=3 by default');
+    @unlink($paceFile);
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

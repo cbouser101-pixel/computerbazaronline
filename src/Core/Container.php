@@ -110,10 +110,15 @@ final class Container
         $this->vozon = $vozonOverride ?? new VozonClient(
             (string) $appConfig->get('vozon.base_url', 'https://api.vozon.ai/api/v1'),
             (string) $appConfig->get('vozon.api_key', ''),
-            (int) $appConfig->get('vozon.timeout_seconds', 25),
+            (int) $appConfig->get('vozon.timeout_seconds', 40),
             $this->settingsRepo,
             $logger
         );
+
+        $isTesting = strtolower((string) $appConfig->get('env', 'production')) === 'testing';
+        $maxAgentConc = max(1, (int) $appConfig->get('vozon.max_agent_concurrency', 1));
+        $maxWorkspaceConc = max(1, (int) $appConfig->get('vozon.max_workspace_concurrency', 3));
+        $minDispatchIntervalMs = $isTesting ? 0 : max(0, (int) $appConfig->get('vozon.min_dispatch_interval_ms', 2500));
 
         $this->ingestionService = new LeadIngestionService($db, $this->leadRepo, $this->deptRepo, $this->jobRepo, $this->auditRepo);
         $this->dispatchService = new CallDispatchService(
@@ -126,7 +131,10 @@ final class Container
             $this->auditRepo,
             $logger,
             (string) $appConfig->get('vozon.default_agent_id', ''),
-            (int) $appConfig->get('worker.lease_seconds', 120)
+            (int) $appConfig->get('worker.lease_seconds', 120),
+            $maxAgentConc,
+            $maxWorkspaceConc,
+            $minDispatchIntervalMs
         );
         $openAiKey = trim($this->settingsRepo->get('openai_api_key', (string) $appConfig->get('openai.api_key', '')));
         $openAiModel = trim($this->settingsRepo->get('openai_model', (string) $appConfig->get('openai.model', 'gpt-4.1-mini'))) ?: 'gpt-4.1-mini';

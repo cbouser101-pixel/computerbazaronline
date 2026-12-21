@@ -109,7 +109,7 @@ final class CampaignController
             'target_audience' => $req->postString('target_audience'),
             'source_channel' => $req->postString('data_type'),
             'daily_limit' => (int) $req->postString('daily_limit', '250'),
-            'concurrency' => (int) $req->postString('concurrency', '3'),
+            'concurrency' => max(1, min(10, (int) $req->postString('concurrency', '3'))),
             'retry_attempts' => (int) $req->postString('retry_attempts', '1'),
             'retry_delay_hours' => (int) $req->postString('retry_delay_hours', '24'),
             'first_message_mode' => $req->postString('first_message_mode', 'model-generated'),

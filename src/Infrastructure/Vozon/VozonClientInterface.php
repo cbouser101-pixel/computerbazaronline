@@ -33,4 +33,22 @@ interface VozonClientInterface
      * @return array{success: bool, status: int, content_type: string, content_range?: string, body: string, error: string}
      */
     public function fetchMedia(string $url, ?string $rangeHeader = null, array $allowedHosts = []): array;
+
+    /**
+     * @param array<string, mixed> $options
+     * @return array{success: bool, http_code: int, campaign_id: string, data: array<string, mixed>, error: string}
+     */
+    public function createCampaign(string $name, string $agentId, array $options = []): array;
+
+    /**
+     * @param list<array<string, mixed>> $leads
+     * @return array{success: bool, http_code: int, data: array<string, mixed>, error: string}
+     */
+    public function addCampaignLeads(string $campaignId, array $leads): array;
+
+    /**
+     * @param array<string, mixed> $options
+     * @return array{success: bool, http_code: int, data: array<string, mixed>, error: string}
+     */
+    public function launchCampaign(string $campaignId, int $concurrency = 3, array $options = []): array;
 }

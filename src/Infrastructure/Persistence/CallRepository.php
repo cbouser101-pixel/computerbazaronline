@@ -657,9 +657,63 @@ final class CallRepository
 
     public function hasActiveForLead(int $leadId): bool
     {
-        $stmt = $this->pdo->prepare("SELECT 1 FROM `calls` WHERE `lead_id` = ? AND `deleted_at` IS NULL AND LOWER(`status`) IN ('queued','initiated','ringing','in-progress','in_progress','ongoing') LIMIT 1");
+        $stmt = $this->pdo->prepare("SELECT 1 FROM `calls` WHERE `lead_id` = ? AND `deleted_at` IS NULL AND LOWER(`status`) IN ('queued','initiated','ringing','in-progress','in_progress','ongoing','live','started','connecting','connected','answered','dialing','calling','active','pending') LIMIT 1");
         $stmt->execute([$leadId]);
         return $stmt->fetchColumn() !== false;
+    }
+
+    public function countActiveForAgent(string $agentId, int $staleMinutes = 15): int
+    {
+        $agentId = trim($agentId);
+        if ($agentId === '') {
+            return 0;
+        }
+        $now = Clock::utcNow();
+        $cutoff = Clock::utcAfterSeconds(-max(1, $staleMinutes) * 60);
+        $activeSql = "'queued','ringing','in-progress','in_progress','ongoing','live','started','initiated','connecting','connected','answered','dialing','calling','active','pending'";
+
+        $stmt = $this->pdo->prepare(
+            "SELECT COUNT(*) FROM `calls`
+             WHERE `agent_id` = ? AND `deleted_at` IS NULL
+               AND LOWER(`status`) IN ({$activeSql})
+               AND COALESCE(NULLIF(`updated_at`, ''), `started_at`) >= ?"
+        );
+        $stmt->execute([$agentId, $cutoff]);
+        $activeCalls = (int) $stmt->fetchColumn();
+
+        $jobStmt = $this->pdo->prepare(
+            "SELECT COUNT(*) FROM `outbound_call_jobs` j
+             INNER JOIN `departments` d ON d.id = j.department_id
+             LEFT JOIN `campaigns` c ON c.id = j.campaign_id
+             WHERE j.status = 'sending'
+               AND j.locked_until IS NOT NULL AND j.locked_until >= ?
+               AND COALESCE(NULLIF(c.vozon_agent_id, ''), d.vozon_agent_id) = ?"
+        );
+        $jobStmt->execute([$now, $agentId]);
+        return $activeCalls + (int) $jobStmt->fetchColumn();
+    }
+
+    public function countActiveWorkspace(int $staleMinutes = 15): int
+    {
+        $now = Clock::utcNow();
+        $cutoff = Clock::utcAfterSeconds(-max(1, $staleMinutes) * 60);
+        $activeSql = "'queued','ringing','in-progress','in_progress','ongoing','live','started','initiated','connecting','connected','answered','dialing','calling','active','pending'";
+
+        $stmt = $this->pdo->prepare(
+            "SELECT COUNT(*) FROM `calls`
+             WHERE `deleted_at` IS NULL
+               AND LOWER(`status`) IN ({$activeSql})
+               AND COALESCE(NULLIF(`updated_at`, ''), `started_at`) >= ?"
+        );
+        $stmt->execute([$cutoff]);
+        $activeCalls = (int) $stmt->fetchColumn();
+
+        $jobStmt = $this->pdo->prepare(
+            "SELECT COUNT(*) FROM `outbound_call_jobs`
+             WHERE `status` = 'sending' AND `locked_until` IS NOT NULL AND `locked_until` >= ?"
+        );
+        $jobStmt->execute([$now]);
+        return $activeCalls + (int) $jobStmt->fetchColumn();
     }
 
     /**

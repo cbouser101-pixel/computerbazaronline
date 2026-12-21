@@ -917,7 +917,13 @@ final class VozonSyncService
         }
 
         if ($leadId !== null && $callId !== '') {
-            (new JobRepository($this->db->pdo()))->resolveUncertainByCall($leadId, $callId, $startedUtc);
+            $jobRepo = new JobRepository($this->db->pdo());
+            $jobRepo->resolveUncertainByCall($leadId, $callId, $startedUtc);
+            if (CallClassifier::isTerminalStatus($status)) {
+                $jobRepo->releaseConcurrencyWaitingJobs($deptId);
+            }
+        } elseif (CallClassifier::isTerminalStatus($status)) {
+            (new JobRepository($this->db->pdo()))->releaseConcurrencyWaitingJobs($deptId);
         }
 
         if ($campaignId !== null && $leadId !== null) {

@@ -7,6 +7,7 @@ use LeadOps\Core\Clock;
 use LeadOps\Core\Database;
 use LeadOps\Domain\Call\VozonAgentStatus;
 use LeadOps\Domain\Campaign\CampaignState;
+use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Infrastructure\Persistence\AuditRepository;
 use LeadOps\Infrastructure\Persistence\CampaignRepository;
 use LeadOps\Infrastructure\Persistence\DepartmentRepository;
@@ -77,7 +78,7 @@ final class CampaignService
             'target_audience' => $audience,
             'vozon_agent_id' => (string) $dept['vozon_agent_id'],
             'daily_limit' => (int) ($input['daily_limit'] ?? 250),
-            'concurrency' => (int) ($input['concurrency'] ?? 3),
+            'concurrency' => max(1, min(10, (int) ($input['concurrency'] ?? 3))),
             'window_start' => (string) $dept['calling_start'],
             'window_end' => (string) $dept['calling_end'],
             'retry_attempts' => (int) ($input['retry_attempts'] ?? 1),
@@ -283,5 +284,86 @@ final class CampaignService
         $this->campaigns->updateStatusAndAgent($campaignId, CampaignState::SCHEDULED, $agentId, $utc, $agentName);
         $this->audit->log($actorUserId, $actorName, 'campaign_scheduled', 'campaign', (string) $campaignId, ['scheduled_ist' => $istDate . ' ' . $istTime, 'agent_id' => $agentId, 'agent_name' => $agentName], $ip);
         return ['ok' => true];
+    }
+
+    /**
+     * Pushes a campaign batch to Vozon's native Campaign queue (concurrency: 1 by default) so Vozon handles pacing and retries.
+     *
+     * @return array{ok: bool, error?: string, remote_campaign_id?: string, pushed_leads?: int, rejected_leads?: int}
+     */
+    public function pushBatchToVozonCampaign(int $campaignId, ?int $scopedDeptId = null, int $concurrency = 3): array
+    {
+        $campaign = $this->campaigns->findById($campaignId, $scopedDeptId);
+        if ($campaign === null) {
+            return ['ok' => false, 'error' => 'Campaign not found.'];
+        }
+        $dept = $this->departments->findById((int) $campaign['department_id']);
+        $agentId = trim((string) ($campaign['vozon_agent_id'] ?: ($dept['vozon_agent_id'] ?? '')));
+        if ($agentId === '') {
+            return ['ok' => false, 'error' => 'Select a Vozon agent before pushing batch to Vozon Campaigns.'];
+        }
+
+        $contacts = $this->campaigns->contactsForCampaign($campaignId, 10000);
+        $validLeads = [];
+        $rejected = 0;
+        foreach ($contacts as $contact) {
+            if (!in_array((string) ($contact['status'] ?? ''), ['pending', 'queued', 'retry_wait'], true)) {
+                continue;
+            }
+            $e164 = PhoneNormalizer::toE164((string) ($contact['phone_e164'] ?? ''));
+            if ($e164 === null) {
+                $rejected++;
+                $this->db->pdo()->prepare(
+                    "UPDATE `campaign_contacts` SET `status` = 'failed', `last_error` = 'Invalid E.164 phone number', `updated_at` = ? WHERE `id` = ?"
+                )->execute([Clock::utcNow(), (int) $contact['id']]);
+                continue;
+            }
+            $validLeads[] = [
+                'phoneNumber' => $e164,
+                'name' => (string) ($contact['name'] ?? ''),
+                'metadata' => [
+                    'leadId' => (string) $contact['lead_id'],
+                    'campaignId' => (string) $campaignId,
+                    'department' => (string) ($dept['name'] ?? ''),
+                ],
+            ];
+        }
+        if ($validLeads === []) {
+            return ['ok' => false, 'error' => 'No valid E.164 contacts available for Vozon campaign batch.'];
+        }
+
+        $safeConc = max(1, min(10, $concurrency));
+        $phoneInfo = method_exists($this->vozon, 'resolveOutboundPhoneNumber')
+            ? $this->vozon->resolveOutboundPhoneNumber($agentId)
+            : ['id' => '', 'number' => ''];
+        $createRes = $this->vozon->createCampaign((string) $campaign['name'], $agentId, array_filter([
+            'concurrency' => $safeConc,
+            'dailyLimit' => (int) ($campaign['daily_limit'] ?? 250),
+            'phoneNumberId' => (string) ($phoneInfo['id'] ?? ''),
+        ], static fn ($v): bool => $v !== '' && $v !== null));
+        if (!$createRes['success'] || $createRes['campaign_id'] === '') {
+            return ['ok' => false, 'error' => $createRes['error'] !== '' ? $createRes['error'] : 'Failed to create remote Vozon campaign.'];
+        }
+
+        $remoteId = (string) $createRes['campaign_id'];
+        $leadsRes = $this->vozon->addCampaignLeads($remoteId, $validLeads);
+        if (!$leadsRes['success']) {
+            return ['ok' => false, 'error' => $leadsRes['error'] !== '' ? $leadsRes['error'] : 'Failed to upload leads to Vozon campaign.'];
+        }
+
+        $launchRes = $this->vozon->launchCampaign($remoteId, $safeConc);
+        if (!$launchRes['success']) {
+            return ['ok' => false, 'error' => $launchRes['error'] !== '' ? $launchRes['error'] : 'Failed to launch Vozon campaign.'];
+        }
+
+        $this->campaigns->updateStatusAndAgent($campaignId, CampaignState::ACTIVE, $agentId, null, (string) ($campaign['vozon_agent_name'] ?? ''));
+        $this->campaigns->refreshAggregates($campaignId);
+
+        return [
+            'ok' => true,
+            'remote_campaign_id' => $remoteId,
+            'pushed_leads' => count($validLeads),
+            'rejected_leads' => $rejected,
+        ];
     }
 }

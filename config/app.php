@@ -46,7 +46,10 @@ return [
                 'api.vozon.ai,vozon.ai,cdn.vozon.ai,livekit.cloud,amazonaws.com,storage.googleapis.com,cloudflarestorage.com,r2.dev,digitaloceanspaces.com'
             ))
         ))),
-        'timeout_seconds' => 25,
+        'timeout_seconds' => 40,
+        'max_agent_concurrency' => 1,
+        'max_workspace_concurrency' => 3,
+        'min_dispatch_interval_ms' => 2500,
     ],
     'worker' => [
         'token' => \LeadOps\Core\Env::get('LEADOPS_WORKER_TOKEN', ''),

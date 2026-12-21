@@ -283,7 +283,7 @@ final class JobRepository
                 )->execute([$matchedCallId, $now, $jobId]);
                 if ($job['campaign_id'] !== null) {
                     $this->pdo->prepare(
-                        "UPDATE `campaign_contacts` SET `status` = 'accepted', `last_error` = '', `updated_at` = ? WHERE `campaign_id` = ? AND `lead_id` = ? AND `status` = 'failed'"
+                        "UPDATE `campaign_contacts` SET `status` = 'accepted', `last_error` = '', `updated_at` = ? WHERE `campaign_id` = ? AND `lead_id` = ? AND `status` IN ('failed', 'retry_wait')"
                     )->execute([$now, (int) $job['campaign_id'], $leadId]);
                 }
                 $out['resolved']++;
@@ -302,7 +302,7 @@ final class JobRepository
                 )->execute([$now, $now, $jobId]);
                 if ($job['campaign_id'] !== null) {
                     $this->pdo->prepare(
-                        "UPDATE `campaign_contacts` SET `status` = 'queued', `last_error` = '', `updated_at` = ? WHERE `campaign_id` = ? AND `lead_id` = ? AND `status` = 'failed'"
+                        "UPDATE `campaign_contacts` SET `status` = 'queued', `last_error` = '', `updated_at` = ? WHERE `campaign_id` = ? AND `lead_id` = ? AND `status` IN ('failed', 'retry_wait')"
                     )->execute([$now, (int) $job['campaign_id'], $leadId]);
                 }
                 $out['requeued']++;
@@ -408,6 +408,46 @@ final class JobRepository
             'UPDATE `outbound_call_jobs` SET `status` = ?, `last_error` = ?, `locked_until` = NULL, `updated_at` = ? WHERE `id` = ?'
         );
         $stmt->execute([$status, substr($error, 0, 2000), Clock::utcNow(), $jobId]);
+    }
+
+    public function releaseTransientRetry(int $jobId, string $error, string $nextRunAfterUtc): void
+    {
+        $stmt = $this->pdo->prepare(
+            "UPDATE `outbound_call_jobs`
+             SET `status` = 'queued',
+                 `attempts` = CASE WHEN `attempts` > 0 THEN `attempts` - 1 ELSE 0 END,
+                 `last_error` = ?,
+                 `run_after` = ?,
+                 `locked_until` = NULL,
+                 `updated_at` = ?
+             WHERE `id` = ?"
+        );
+        $stmt->execute([substr($error, 0, 2000), $nextRunAfterUtc, Clock::utcNow(), $jobId]);
+    }
+
+    public function releaseConcurrencyWaitingJobs(?int $departmentId = null): int
+    {
+        $now = Clock::utcNow();
+        $sql = "UPDATE `outbound_call_jobs`
+                SET `run_after` = ?, `updated_at` = ?
+                WHERE `status` = 'queued'
+                  AND `run_after` > ?
+                  AND (
+                      `last_error` LIKE 'Waiting for active call%'
+                      OR `last_error` LIKE 'Waiting for workspace%'
+                      OR `last_error` LIKE 'Waiting for 1 CPS%'
+                      OR `last_error` LIKE '%429%'
+                      OR `last_error` LIKE 'Transient provider%'
+                      OR `last_error` LIKE 'Provider timeout%'
+                  )";
+        $params = [$now, $now, $now];
+        if ($departmentId !== null && $departmentId > 0) {
+            $sql .= ' AND `department_id` = ?';
+            $params[] = $departmentId;
+        }
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        return $stmt->rowCount();
     }
 
     public function reclaimExpiredLeases(): int

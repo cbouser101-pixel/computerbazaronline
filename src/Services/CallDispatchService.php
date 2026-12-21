@@ -29,6 +29,14 @@ final class CallDispatchService
     private Logger $logger;
     private string $defaultAgentId;
     private int $leaseSeconds;
+    private int $maxAgentConcurrency;
+    private int $maxWorkspaceConcurrency;
+    private int $minDispatchIntervalMs;
+    /** @var callable|null */
+    private $sleepFn;
+    private string $paceLockPath;
+    /** @var resource|null */
+    private $paceLockHandle = null;
 
     public function __construct(
         Database $db,
@@ -40,7 +48,12 @@ final class CallDispatchService
         AuditRepository $audit,
         Logger $logger,
         string $defaultAgentId = '',
-        int $leaseSeconds = 120
+        int $leaseSeconds = 120,
+        int $maxAgentConcurrency = 1,
+        int $maxWorkspaceConcurrency = 3,
+        int $minDispatchIntervalMs = 2500,
+        ?callable $sleepFn = null,
+        ?string $paceLockPath = null
     ) {
         $this->db = $db;
         $this->jobs = $jobs;
@@ -52,6 +65,31 @@ final class CallDispatchService
         $this->logger = $logger;
         $this->defaultAgentId = $defaultAgentId;
         $this->leaseSeconds = $leaseSeconds;
+        $this->maxAgentConcurrency = max(1, $maxAgentConcurrency);
+        $this->maxWorkspaceConcurrency = max(1, $maxWorkspaceConcurrency);
+        $this->minDispatchIntervalMs = max(0, $minDispatchIntervalMs);
+        $this->sleepFn = $sleepFn;
+        $this->paceLockPath = $paceLockPath ?? (rtrim(sys_get_temp_dir(), DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'leadops_vozon_outbound_pace.json');
+    }
+
+    public function configurePacing(
+        int $minDispatchIntervalMs,
+        ?callable $sleepFn = null,
+        ?string $paceLockPath = null,
+        ?int $maxAgentConcurrency = null,
+        ?int $maxWorkspaceConcurrency = null
+    ): void {
+        $this->minDispatchIntervalMs = max(0, $minDispatchIntervalMs);
+        $this->sleepFn = $sleepFn;
+        if ($paceLockPath !== null && $paceLockPath !== '') {
+            $this->paceLockPath = $paceLockPath;
+        }
+        if ($maxAgentConcurrency !== null) {
+            $this->maxAgentConcurrency = max(1, $maxAgentConcurrency);
+        }
+        if ($maxWorkspaceConcurrency !== null) {
+            $this->maxWorkspaceConcurrency = max(1, $maxWorkspaceConcurrency);
+        }
     }
 
     /**
@@ -209,11 +247,67 @@ final class CallDispatchService
                 continue;
             }
 
-            if (!$this->jobs->claimJob($jobId, $worker, $this->leaseSeconds)) {
+            $agentName = $liveAgents[$agentId];
+            $phoneNumberId = (string) ($resolvedPhone['id'] ?? '');
+            $agentOwnPhone = trim((string) ($agentPhones[$agentId] ?? '')) !== ''
+                ? trim((string) ($agentPhones[$agentId]))
+                : trim((string) ($resolvedPhone['number'] ?? ''));
+            if (strcasecmp((string) ($job['department_name'] ?? ''), 'HR Interview') === 0 && $agentOwnPhone === '' && $phoneNumberId === '') {
+                $errText = "Calling is disabled on HR Interview: connect an Outbound or Both phone number to '{$agentName}' in Vozon Phone Numbers.";
+                $result['last_error'] = $errText;
+                $this->jobs->markFailedOrRetry($jobId, 'failed', $errText);
+                $this->updateCampaignContact($campaignId, $leadId, 'failed', $errText);
+                $result['failed']++;
                 continue;
             }
 
-            $agentName = $liveAgents[$agentId];
+            if ($this->calls->countActiveWorkspace() >= $this->maxWorkspaceConcurrency) {
+                $reason = "Waiting for workspace call slot (max {$this->maxWorkspaceConcurrency} active)";
+                $this->jobs->markWaiting($jobId, $reason, Clock::utcAfterSeconds(15));
+                $result['waiting']++;
+                continue;
+            }
+            if ($this->calls->countActiveForAgent($agentId) >= $this->maxAgentConcurrency) {
+                $reason = "Waiting for active call slot on agent '{$agentName}' (max {$this->maxAgentConcurrency})";
+                $this->jobs->markWaiting($jobId, $reason, Clock::utcAfterSeconds(15));
+                $result['waiting']++;
+                continue;
+            }
+
+            $claimed = false;
+            $waitReason = '';
+            $waitSeconds = 15;
+            $this->withPaceLock(function () use ($jobId, $worker, $agentId, $agentName, &$claimed, &$waitReason, &$waitSeconds): void {
+                if ($this->isCooldownActive($waitSeconds)) {
+                    $waitReason = "Waiting for 1 CPS / Vozon 429 cooldown ({$waitSeconds}s)";
+                    return;
+                }
+                if ($this->calls->countActiveWorkspace() >= $this->maxWorkspaceConcurrency) {
+                    $waitReason = "Waiting for workspace call slot (max {$this->maxWorkspaceConcurrency} active)";
+                    $waitSeconds = 15;
+                    return;
+                }
+                if ($this->calls->countActiveForAgent($agentId) >= $this->maxAgentConcurrency) {
+                    $waitReason = "Waiting for active call slot on agent '{$agentName}' (max {$this->maxAgentConcurrency})";
+                    $waitSeconds = 15;
+                    return;
+                }
+                $this->enforceGlobalDispatchInterval();
+                if (!$this->jobs->claimJob($jobId, $worker, $this->leaseSeconds)) {
+                    return;
+                }
+                $this->recordGlobalDispatchNow();
+                $claimed = true;
+            });
+
+            if (!$claimed) {
+                if ($waitReason !== '') {
+                    $this->jobs->markWaiting($jobId, $waitReason, Clock::utcAfterSeconds($waitSeconds));
+                    $result['waiting']++;
+                }
+                continue;
+            }
+
             $metadata = [
                 'leadId' => (string) $leadId,
                 'name' => (string) $job['lead_name'],
@@ -236,18 +330,6 @@ final class CallDispatchService
             $metadata['agentId'] = $agentId;
             $metadata['agentName'] = $agentName;
 
-            $phoneNumberId = (string) ($resolvedPhone['id'] ?? '');
-            $agentOwnPhone = trim((string) ($agentPhones[$agentId] ?? '')) !== ''
-                ? trim((string) $agentPhones[$agentId])
-                : trim((string) ($resolvedPhone['number'] ?? ''));
-            if (strcasecmp((string) ($job['dept_name'] ?? ''), 'HR Interview') === 0 && $agentOwnPhone === '' && $phoneNumberId === '') {
-                $errText = "Calling is disabled on HR Interview: connect an Outbound or Both phone number to '{$agentName}' in Vozon Phone Numbers.";
-                $result['last_error'] = $errText;
-                $this->jobs->markFailedOrRetry($jobId, 'failed', $errText);
-                $this->updateCampaignContact($campaignId, $leadId, 'failed', $errText);
-                $result['failed']++;
-                continue;
-            }
             $callRes = $this->vozon->triggerOutboundCall(
                 $agentId,
                 $phone,
@@ -261,10 +343,11 @@ final class CallDispatchService
                     $errText = 'Vozon timed out; verify its call history before retrying this contact.';
                     $result['last_error'] = $errText;
                     $this->jobs->markFailedOrRetry($jobId, 'uncertain', 'Provider timeout; verify Vozon history before retry.');
-                    $this->updateCampaignContact($campaignId, $leadId, 'failed', 'Timeout - uncertain state');
-                    $result['failed']++;
+                    $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', 'Timeout - awaiting Vozon history verification', Clock::utcAfterSeconds(25));
+                    $result['waiting']++;
                     continue;
                 }
+                $httpCode = (int) ($callRes['http_code'] ?? 0);
                 $errText = $this->enrichPhoneNumberError((string) $callRes['error'], $agentName, $agentPhones[$agentId] ?? '', $agentsResp['agents']);
                 $result['last_error'] = $errText;
 
@@ -273,16 +356,33 @@ final class CallDispatchService
                 $retryDelaySeconds = $campaignId !== null
                     ? (max(1, (int) ($job['retry_delay_hours'] ?? 24)) * 3600)
                     : (max(1, (int) ($job['auto_retry_delay_minutes'] ?? 60)) * 60);
-                $isBillingError = $callRes['http_code'] === 402
+                $isBillingError = $httpCode === 402
                     || (bool) preg_match('/balance|credit|recharge|insufficient|payment|fund|quota|wallet|billing|subscription/i', $errText);
-                $isRetryableHttp = $callRes['http_code'] === 0 || $callRes['http_code'] >= 500 || $callRes['http_code'] === 429;
+                $isRateLimited = $httpCode === 429
+                    || (bool) preg_match('/429|too many|rate.?limit|concurrency|busy|cps|channels?/i', (string) $callRes['error']);
+                $isTransientHttp = $httpCode === 0 || $httpCode === 408 || $httpCode >= 500;
 
                 if ($isBillingError) {
                     $nextAt = Clock::utcAfterSeconds(120);
                     $this->jobs->markFailedOrRetry($jobId, 'queued', $errText, $nextAt);
                     $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $errText, $nextAt);
                     $result['waiting']++;
-                } elseif ($attemptNumber < $maxAttempts && $isRetryableHttp) {
+                } elseif ($isRateLimited) {
+                    $this->recordGlobalRateLimitCooldown(20);
+                    $busyMsg = 'Vozon busy / 429 rate limit; retrying in 20s: ' . $errText;
+                    $result['last_error'] = $busyMsg;
+                    $nextAt = Clock::utcAfterSeconds(20);
+                    $this->jobs->releaseTransientRetry($jobId, $busyMsg, $nextAt);
+                    $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $busyMsg, $nextAt);
+                    $result['waiting']++;
+                } elseif ($isTransientHttp) {
+                    $transMsg = 'Transient provider error (HTTP ' . $httpCode . '); retrying in 25s: ' . $errText;
+                    $result['last_error'] = $transMsg;
+                    $nextAt = Clock::utcAfterSeconds(25);
+                    $this->jobs->releaseTransientRetry($jobId, $transMsg, $nextAt);
+                    $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $transMsg, $nextAt);
+                    $result['waiting']++;
+                } elseif ($attemptNumber < $maxAttempts) {
                     $nextAt = Clock::utcAfterSeconds($retryDelaySeconds);
                     $this->jobs->markFailedOrRetry($jobId, 'queued', $errText, $nextAt);
                     $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $errText, $nextAt);
@@ -431,6 +531,37 @@ final class CallDispatchService
             return ['success' => false, 'http_code' => 409, 'error' => 'A call is already queued or active for this candidate.'];
         }
 
+        if ($this->calls->countActiveWorkspace() >= $this->maxWorkspaceConcurrency) {
+            return [
+                'success' => false,
+                'http_code' => 429,
+                'error' => "Workspace already has {$this->maxWorkspaceConcurrency} active calls (Vozon/Vobiz limit). Wait for an active call to finish.",
+            ];
+        }
+        if ($this->calls->countActiveForAgent($agentId) >= $this->maxAgentConcurrency) {
+            return [
+                'success' => false,
+                'http_code' => 429,
+                'error' => "Agent '{$agentName}' already has an active call in progress (max {$this->maxAgentConcurrency}). Wait for it to finish before dialing.",
+            ];
+        }
+
+        $paceBusySec = 0;
+        $this->withPaceLock(function () use (&$paceBusySec): void {
+            if ($this->isCooldownActive($paceBusySec)) {
+                return;
+            }
+            $this->enforceGlobalDispatchInterval();
+            $this->recordGlobalDispatchNow();
+        });
+        if ($paceBusySec > 0) {
+            return [
+                'success' => false,
+                'http_code' => 429,
+                'error' => "Vozon 1 CPS / rate-limit cooldown active; retry in {$paceBusySec}s.",
+            ];
+        }
+
         $idemKey = 'manual:lead:' . $leadId . ':' . gmdate('YmdHi') . ':' . bin2hex(random_bytes(3));
         $manualMetadata = [
             'leadId' => (string) $leadId,
@@ -447,7 +578,38 @@ final class CallDispatchService
         $callRes = $this->vozon->triggerOutboundCall($agentId, $phone, $manualMetadata, $idemKey, $phoneNumberId);
 
         if (!$callRes['success']) {
+            $httpCode = (int) ($callRes['http_code'] ?? 0);
             $errText = $this->enrichPhoneNumberError((string) $callRes['error'], $agentName, $agentPhone, $agentsResp['agents']);
+            $isRateLimited = $httpCode === 429
+                || (bool) preg_match('/429|too many|rate.?limit|concurrency|busy|cps|channels?/i', (string) $callRes['error']);
+            $isTransient = !empty($callRes['uncertain_timeout']) || $isRateLimited || $httpCode === 408 || $httpCode === 0 || $httpCode >= 500;
+
+            if ($isRateLimited) {
+                $this->recordGlobalRateLimitCooldown(20);
+            }
+            if ($isTransient) {
+                $this->db->pdo()->prepare(
+                    'UPDATE `leads` SET `ai_notes` = ?, `updated_at` = ? WHERE `id` = ?'
+                )->execute(['Vozon busy / temporary error (' . $httpCode . '): ' . $errText, Clock::utcNow(), $leadId]);
+
+                $this->audit->log($actorUserId, $actorName, 'manual_call_transient_busy', 'lead', (string) $leadId, ['http_code' => $httpCode, 'error' => $errText], $ip);
+
+                return [
+                    'success' => false,
+                    'http_code' => $isRateLimited ? 429 : ($httpCode ?: 503),
+                    'lead_id' => $leadId,
+                    'name' => $lead['name'],
+                    'phone' => $phone,
+                    'agent_id' => $agentId,
+                    'agent_name' => $agentName,
+                    'agent_phone' => $effectivePhone,
+                    'status' => 'Queued (Retry)',
+                    'telecom_error' => $errText,
+                    'ai_notes' => 'Vozon line busy or temporarily unavailable; lead was not marked Failed.',
+                    'transcript' => '',
+                ];
+            }
+
             $this->db->pdo()->prepare(
                 "UPDATE `leads` SET `call_status` = 'Call Failed', `ai_notes` = ?, `updated_at` = ? WHERE `id` = ?"
             )->execute(['Vozon call failed: ' . $errText, Clock::utcNow(), $leadId]);
@@ -456,7 +618,7 @@ final class CallDispatchService
 
             return [
                 'success' => false,
-                'http_code' => $callRes['http_code'] ?: 502,
+                'http_code' => $httpCode ?: 502,
                 'lead_id' => $leadId,
                 'name' => $lead['name'],
                 'phone' => $phone,
@@ -562,6 +724,122 @@ final class CallDispatchService
             return $rawError . $hint;
         }
         return $rawError . " (Check Vozon Phone Numbers: '{$agentPhone}' on '{$agentName}' must have Outbound or Both direction enabled.)";
+    }
+
+    /**
+     * @param callable(): void $fn
+     */
+    private function withPaceLock(callable $fn): void
+    {
+        $dir = dirname($this->paceLockPath);
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0775, true);
+        }
+        $fh = @fopen($this->paceLockPath, 'c+b');
+        if ($fh === false) {
+            $fn();
+            return;
+        }
+        $this->paceLockHandle = $fh;
+        try {
+            @flock($fh, LOCK_EX);
+            $fn();
+        } finally {
+            @fflush($fh);
+            @flock($fh, LOCK_UN);
+            $this->paceLockHandle = null;
+            @fclose($fh);
+        }
+    }
+
+    /** @return array{last_dispatch_ms: float, cooldown_until_ms: float} */
+    private function readPaceState(): array
+    {
+        $raw = false;
+        if (is_resource($this->paceLockHandle)) {
+            @rewind($this->paceLockHandle);
+            $raw = @stream_get_contents($this->paceLockHandle);
+        } elseif (is_file($this->paceLockPath)) {
+            $raw = @file_get_contents($this->paceLockPath);
+        }
+        $data = is_string($raw) && $raw !== '' ? json_decode($raw, true) : null;
+        if (!is_array($data)) {
+            return ['last_dispatch_ms' => 0.0, 'cooldown_until_ms' => 0.0];
+        }
+        return [
+            'last_dispatch_ms' => (float) ($data['last_dispatch_ms'] ?? 0.0),
+            'cooldown_until_ms' => (float) ($data['cooldown_until_ms'] ?? 0.0),
+        ];
+    }
+
+    /** @param array{last_dispatch_ms: float, cooldown_until_ms: float} $state */
+    private function writePaceState(array $state): void
+    {
+        $json = json_encode($state, JSON_UNESCAPED_SLASHES);
+        if (!is_string($json)) {
+            return;
+        }
+        if (is_resource($this->paceLockHandle)) {
+            @ftruncate($this->paceLockHandle, 0);
+            @rewind($this->paceLockHandle);
+            @fwrite($this->paceLockHandle, $json);
+            @fflush($this->paceLockHandle);
+            return;
+        }
+        @file_put_contents($this->paceLockPath, $json, LOCK_EX);
+    }
+
+    private function isCooldownActive(int &$retryAfterSeconds): bool
+    {
+        $state = $this->readPaceState();
+        $nowMs = microtime(true) * 1000.0;
+        if ($state['cooldown_until_ms'] > $nowMs) {
+            $retryAfterSeconds = max(1, (int) ceil(($state['cooldown_until_ms'] - $nowMs) / 1000.0));
+            return true;
+        }
+        return false;
+    }
+
+    private function enforceGlobalDispatchInterval(): void
+    {
+        if ($this->minDispatchIntervalMs <= 0) {
+            return;
+        }
+        $state = $this->readPaceState();
+        $lastMs = $state['last_dispatch_ms'];
+        if ($lastMs <= 0.0) {
+            return;
+        }
+        $elapsedMs = (microtime(true) * 1000.0) - $lastMs;
+        $remainingMs = $this->minDispatchIntervalMs - $elapsedMs;
+        if ($remainingMs > 1.0) {
+            $waitUs = (int) round($remainingMs * 1000.0);
+            if ($this->sleepFn !== null) {
+                ($this->sleepFn)($waitUs);
+            } else {
+                usleep($waitUs);
+            }
+        }
+    }
+
+    private function recordGlobalDispatchNow(): void
+    {
+        $state = $this->readPaceState();
+        $state['last_dispatch_ms'] = microtime(true) * 1000.0;
+        $this->writePaceState($state);
+    }
+
+    private function recordGlobalRateLimitCooldown(int $seconds): void
+    {
+        $seconds = max(5, $seconds);
+        $this->withPaceLock(function () use ($seconds): void {
+            $state = $this->readPaceState();
+            $target = (microtime(true) * 1000.0) + ($seconds * 1000.0);
+            if ($target > $state['cooldown_until_ms']) {
+                $state['cooldown_until_ms'] = $target;
+            }
+            $this->writePaceState($state);
+        });
     }
 
     private static function agentMatchesDepartment(string $agentName, string $departmentName): bool

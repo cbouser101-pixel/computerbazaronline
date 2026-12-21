@@ -378,6 +378,55 @@ final class VozonClient implements VozonClientInterface
         ];
     }
 
+    public function createCampaign(string $name, string $agentId, array $options = []): array
+    {
+        $payload = array_merge($options, [
+            'name' => $name,
+            'agentId' => $agentId,
+            'concurrency' => max(1, min(10, (int) ($options['concurrency'] ?? 3))),
+        ]);
+        $res = $this->request('POST', 'campaigns', $payload);
+        $campData = isset($res['data']['campaign']) && is_array($res['data']['campaign'])
+            ? $res['data']['campaign']
+            : (isset($res['data']['data']) && is_array($res['data']['data']) ? $res['data']['data'] : ($res['data'] ?? []));
+        $campaignId = (string) ($campData['id'] ?? ($campData['campaignId'] ?? ($campData['_id'] ?? '')));
+
+        return [
+            'success' => $res['success'],
+            'http_code' => $res['http_code'],
+            'campaign_id' => $campaignId,
+            'data' => is_array($campData) ? $campData : [],
+            'error' => $res['error'],
+        ];
+    }
+
+    public function addCampaignLeads(string $campaignId, array $leads): array
+    {
+        $res = $this->request('POST', 'campaigns/' . rawurlencode($campaignId) . '/leads', [
+            'leads' => array_values($leads),
+        ]);
+        return [
+            'success' => $res['success'],
+            'http_code' => $res['http_code'],
+            'data' => is_array($res['data']) ? $res['data'] : [],
+            'error' => $res['error'],
+        ];
+    }
+
+    public function launchCampaign(string $campaignId, int $concurrency = 3, array $options = []): array
+    {
+        $payload = array_merge($options, [
+            'concurrency' => max(1, min(10, $concurrency)),
+        ]);
+        $res = $this->request('POST', 'campaigns/' . rawurlencode($campaignId) . '/launch', $payload);
+        return [
+            'success' => $res['success'],
+            'http_code' => $res['http_code'],
+            'data' => is_array($res['data']) ? $res['data'] : [],
+            'error' => $res['error'],
+        ];
+    }
+
     /**
      * @param list<string> $allowedHosts
      * @return array{success: bool, status: int, content_type: string, content_range?: string, body: string, error: string}
