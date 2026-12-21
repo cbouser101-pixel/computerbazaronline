@@ -4300,5 +4300,86 @@ $t->run('Vozon dispatch enforces per-agent max 1, workspace max 3, global 2.5s p
     @unlink($paceFile);
 });
 
+$t->run('Failed payment accepts phone-only payload and /api/v1/payments/done updates Order Done 24x7 without calling', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents[] = ['id' => 'agent_sales_pay', 'name' => 'Sales +Order Failed', 'status' => 'Live', 'phone' => '+918071583002'];
+    $vozon->phoneNumbers[] = ['id' => 'pn_sales_pay', 'number' => '+918071583002', 'direction' => 'Both', 'agent_id' => 'agent_sales_pay', 'agent_name' => 'Sales +Order Failed', 'status' => 'Ready'];
+    [$c] = makeTestContainer($root, $vozon);
+    $kernel = new AppKernel($c);
+
+    $salesDept = $c->deptRepo->findByName('Sales');
+    $fpDept = $c->deptRepo->findByName('Field Payment');
+    $c->deptRepo->updateSettings((int) $salesDept['id'], '19:00', '09:00', 'agent_sales_pay', true);
+    $c->deptRepo->updateSettings((int) $fpDept['id'], '00:00', '23:59', 'agent_sales_pay', true);
+    $uid = $c->userRepo->create('pay_api_admin', 'payapi@test.local', 'Pay Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $salesKey = $c->apiKeyRepo->create('Sales Payment Key', (int) $salesDept['id'], 'Client CRM', ['leads:ingest'], 200, $uid);
+    $fpKey = $c->apiKeyRepo->create('Field Payment Key', (int) $fpDept['id'], 'Client CRM', ['leads:ingest'], 200, $uid);
+
+    try {
+        // 1. Phone-only Failed Payment lead pushed at 8:15 PM IST (14:45 UTC) queues call
+        Clock::setTestNowUtc('2026-12-21 14:45:00');
+        $failRes = $kernel->handle(new Request('POST', '/api/v1/crm/sales-failed-payment', [], [], [], [
+            'HTTP_AUTHORIZATION' => 'Bearer ' . $salesKey['raw_key'],
+            'HTTP_ACCEPT' => 'application/json',
+        ], json_encode(['phone' => '9876540001'])));
+        $t->assertSame(202, $failRes->status(), 'Phone-only failed payment lead must ingest cleanly');
+        $failBody = json_decode($failRes->body(), true);
+        $salesLeadId = (int) ($failBody['lead_id'] ?? 0);
+        $t->assertTrue($salesLeadId > 0);
+        $t->assertSame('queued', $failBody['automatic_call_status']);
+
+        // 2. Customer pays next morning at 11:30 AM IST (06:00 UTC, daytime) -> /api/v1/payments/done updates Order Done & cancels queue
+        Clock::setTestNowUtc('2026-12-22 06:00:00');
+        $callsBefore = $vozon->outboundCalls;
+        $doneRes = $kernel->handle(new Request('POST', '/api/v1/payments/done', [], [], [], [
+            'HTTP_AUTHORIZATION' => 'Bearer ' . $salesKey['raw_key'],
+            'HTTP_ACCEPT' => 'application/json',
+        ], json_encode(['phone' => '9876540001', 'transaction_id' => 'TXN_9911'])));
+        $t->assertSame(200, $doneRes->status(), 'Daytime payment done update must succeed 24x7');
+        $doneBody = json_decode($doneRes->body(), true);
+        $t->assertTrue($doneBody['success'] === true && $doneBody['matched'] === true);
+        $t->assertSame('Order Done', $doneBody['department_stage']);
+        $t->assertSame(false, $doneBody['call_triggered']);
+        $t->assertSame(1, (int) $doneBody['cancelled_jobs'], 'Queued retry job must be cancelled on Order Done');
+        $t->assertSame($callsBefore, $vozon->outboundCalls, 'Payment done must never trigger any call');
+
+        $updatedLead = $c->leadRepo->findById($salesLeadId);
+        $t->assertSame('Order Done', $updatedLead['department_stage']);
+        $fields = json_decode((string) ($updatedLead['custom_fields_json'] ?? '{}'), true);
+        $t->assertSame('paid', $fields['payment_status'] ?? '');
+        $t->assertSame('TXN_9911', $fields['transaction_id'] ?? '');
+        $jobState = (string) $c->db->pdo()->query("SELECT status FROM outbound_call_jobs WHERE lead_id = {$salesLeadId} ORDER BY id DESC LIMIT 1")->fetchColumn();
+        $t->assertSame('cancelled', $jobState, 'Job must stay cancelled after payment completion');
+
+        // 3. Also sending payment_status=paid to /api/v1/crm/failed-payment matches existing Field Payment lead by phone without calling
+        $fpFail = $kernel->handle(new Request('POST', '/api/v1/crm/failed-payment', [], [], [], [
+            'HTTP_AUTHORIZATION' => 'Bearer ' . $fpKey['raw_key'],
+            'HTTP_ACCEPT' => 'application/json',
+        ], json_encode(['name' => 'Amit Verma', 'phone' => '9876540002'])));
+        $t->assertSame(202, $fpFail->status());
+        $fpLeadId = (int) (json_decode($fpFail->body(), true)['lead_id'] ?? 0);
+
+        $fpPaid = $kernel->handle(new Request('POST', '/api/v1/crm/failed-payment', [], [], [], [
+            'HTTP_AUTHORIZATION' => 'Bearer ' . $fpKey['raw_key'],
+            'HTTP_ACCEPT' => 'application/json',
+        ], json_encode(['phone' => '9876540002', 'payment_status' => 'paid'])));
+        $t->assertSame(200, $fpPaid->status());
+        $fpPaidBody = json_decode($fpPaid->body(), true);
+        $t->assertSame('skipped', $fpPaidBody['automatic_call_status'], 'Paid update via CRM endpoint must skip calling');
+        $fpLeadAfter = $c->leadRepo->findById($fpLeadId);
+        $t->assertSame('Order Done', $fpLeadAfter['department_stage']);
+        $t->assertSame('Amit Verma', $fpLeadAfter['name'], 'Phone-only paid webhook must preserve existing customer name');
+
+        // 4. Unmatched phone on /api/v1/payments/done returns 404 without creating new lead
+        $unmatched = $kernel->handle(new Request('POST', '/api/v1/payments/done', [], [], [], [
+            'HTTP_AUTHORIZATION' => 'Bearer ' . $fpKey['raw_key'],
+            'HTTP_ACCEPT' => 'application/json',
+        ], json_encode(['phone' => '9876549999'])));
+        $t->assertSame(404, $unmatched->status());
+    } finally {
+        Clock::setTestNowUtc(null);
+    }
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

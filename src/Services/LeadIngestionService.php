@@ -45,7 +45,9 @@ final class LeadIngestionService
      */
     public function ingest(array $input, bool $enqueueAutoCall = true, ?int $actorUserId = null, string $actorName = 'api', string $ip = '', ?int $apiKeyId = null, string $origin = 'api', ?int $connectorId = null): array
     {
-        $name = Sanitizer::cleanString((string) ($input['name'] ?? ''), 120);
+        $rawInputName = Sanitizer::cleanString((string) ($input['name'] ?? ''), 120);
+        $hasExplicitName = $rawInputName !== '';
+        $name = $rawInputName;
         $phoneRaw = Sanitizer::cleanString((string) ($input['phone'] ?? ''), 40);
         $email = Sanitizer::cleanString((string) ($input['email'] ?? ''), 150);
         $city = Sanitizer::cleanString((string) ($input['city'] ?? ''), 80);
@@ -92,11 +94,33 @@ final class LeadIngestionService
         }
         $deptId = (int) $dept['id'];
         $resolvedDeptName = (string) $dept['name'];
+
+        $source = SourceCatalog::normalize((string) ($input['source'] ?? SourceCatalog::SOURCE_OTHER));
+        $initialStage = StageCatalog::initialStageFor($resolvedDeptName);
+        $requestedStage = Sanitizer::cleanString((string) ($input['department_stage'] ?? ''), 80);
+        if ($requestedStage !== '') {
+            foreach (StageCatalog::stagesFor($resolvedDeptName) as $allowedStage) {
+                if (strcasecmp($requestedStage, $allowedStage) === 0) {
+                    $initialStage = $allowedStage;
+                    break;
+                }
+            }
+        }
+        $rawPaymentStatus = strtolower(trim((string) ($input['custom_fields']['payment_status'] ?? ($input['payment_status'] ?? ''))));
+        $isPaymentDoneUpdate = strcasecmp($initialStage, 'Order Done') === 0
+            || in_array($rawPaymentStatus, ['paid', 'payment_done', 'payment done', 'order_done', 'order done', 'captured', 'success', 'payment_success', 'completed'], true);
+        if ($isPaymentDoneUpdate && in_array($resolvedDeptName, ['Sales', 'Field Payment', 'Final Customer Sales', 'B2B Order'], true)) {
+            $initialStage = 'Order Done';
+            $requestedStage = 'Order Done';
+            $enqueueAutoCall = false;
+        }
+
         if (strcasecmp($resolvedDeptName, 'Sales') === 0) {
             $salesStart = trim((string) ($dept['calling_start'] ?? '19:00')) ?: '19:00';
             $salesEnd = trim((string) ($dept['calling_end'] ?? '09:00')) ?: '09:00';
             $nowIstHm = Clock::istTimeHm();
-            if (!Clock::isWithinWindowHm($nowIstHm, $salesStart, $salesEnd)) {
+            $hasExistingSalesPhone = $isPaymentDoneUpdate && $this->leads->findByPhoneInDepartments($phoneE164, [$deptId]) !== null;
+            if (!$hasExistingSalesPhone && !Clock::isWithinWindowHm($nowIstHm, $salesStart, $salesEnd)) {
                 return [
                     'ok' => false,
                     'outside_window' => true,
@@ -107,17 +131,6 @@ final class LeadIngestionService
                         Clock::formatHm12h($nowIstHm)
                     ),
                 ];
-            }
-        }
-        $source = SourceCatalog::normalize((string) ($input['source'] ?? SourceCatalog::SOURCE_OTHER));
-        $initialStage = StageCatalog::initialStageFor($resolvedDeptName);
-        $requestedStage = Sanitizer::cleanString((string) ($input['department_stage'] ?? ''), 80);
-        if ($requestedStage !== '') {
-            foreach (StageCatalog::stagesFor($resolvedDeptName) as $allowedStage) {
-                if (strcasecmp($requestedStage, $allowedStage) === 0) {
-                    $initialStage = $allowedStage;
-                    break;
-                }
             }
         }
         $notes = Sanitizer::cleanString((string) ($input['ai_notes'] ?? 'Ingested into LeadOps'), 500);
@@ -211,7 +224,9 @@ final class LeadIngestionService
             $apiKeyId,
             $enqueueAutoCall,
             $requestedStage,
-            $isOrder
+            $isOrder,
+            $hasExplicitName,
+            $isPaymentDoneUpdate
         ): array {
             $existing = $originKey !== '' ? $this->leads->findByOriginKey($originKey) : null;
             if ($existing === null && $isOrder && str_starts_with($originKey, 'dept:' . $deptId . ':')) {
@@ -228,11 +243,15 @@ final class LeadIngestionService
             }
             if ($existing === null) {
                 $phoneMatch = $this->leads->findByPhoneInDepartments($phoneE164, [$deptId]);
-                // A shared phone can belong to different candidates. A new CRM reference
-                // matches by phone only when the existing name identifies the same person.
-                if (!$isOrder && $phoneMatch !== null && ($origin !== 'crm'
-                    || strcasecmp(trim((string) $phoneMatch['name']), $name) === 0
-                    || in_array((string) $phoneMatch['name'], ['', 'Name unavailable'], true))) {
+                if ($phoneMatch !== null && (
+                    $isPaymentDoneUpdate
+                    || (!$isOrder && (
+                        $origin !== 'crm'
+                        || !$hasExplicitName
+                        || strcasecmp(trim((string) $phoneMatch['name']), $name) === 0
+                        || in_array((string) $phoneMatch['name'], ['', 'Name unavailable'], true)
+                    ))
+                )) {
                     $existing = $phoneMatch;
                 }
             }
@@ -241,6 +260,12 @@ final class LeadIngestionService
                 $pdo = $this->db->pdo();
                 $oldFields = json_decode((string) ($existing['custom_fields_json'] ?? '{}'), true) ?: [];
                 $customFields = array_merge($oldFields, $customFields);
+                if ($isPaymentDoneUpdate) {
+                    $customFields['payment_status'] = 'paid';
+                    $customFields['order_status'] = 'paid';
+                    $customFields['paid_at'] = $customFields['paid_at'] ?? Clock::utcNow();
+                    $customFields['automation_enabled'] = false;
+                }
                 if ($isOrder) {
                     $this->prepareOrderFields($customFields, $requestedStage !== '' ? $initialStage : (string) ($oldFields['workflow_stage'] ?? $existing['department_stage']), $oldFields);
                     if ($enqueueAutoCall && ($oldFields['automation_enabled'] ?? true) === false) {
@@ -252,13 +277,16 @@ final class LeadIngestionService
                     }
                 }
                 $customFieldsJson = json_encode($customFields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-                if ($origin === 'crm' || ($apiKeyId !== null && $externalId !== '') || $isOrder) {
+                if ($origin === 'crm' || ($apiKeyId !== null && $externalId !== '') || $isOrder || $isPaymentDoneUpdate) {
                     $email = $email !== '' ? $email : (string) $existing['email'];
                     $city = $city !== '' ? $city : (string) $existing['city'];
+                    $preservedName = $hasExplicitName || in_array(trim((string) $existing['name']), ['', 'Name unavailable'], true)
+                        ? $name
+                        : (string) $existing['name'];
                     $upd = $pdo->prepare(
                         'UPDATE `leads` SET `name` = ?, `phone_raw` = ?, `phone_e164` = ?, `email` = ?, `city` = ?, `custom_fields_json` = ?, `updated_at` = ? WHERE `id` = ?'
                     );
-                    $upd->execute([$name, $phoneRaw, $phoneE164, $email, $city, $customFieldsJson, Clock::utcNow(), $existingId]);
+                    $upd->execute([$preservedName, $phoneRaw, $phoneE164, $email, $city, $customFieldsJson, Clock::utcNow(), $existingId]);
                     if ($requestedStage !== '' && (int) $existing['department_id'] === $deptId) {
                         $this->leads->updateStage($existingId, (int) $existing['department_id'], $resolvedDeptName, $initialStage);
                     }
@@ -273,6 +301,13 @@ final class LeadIngestionService
                     );
                     $upd->execute([$name, $email, $city, Clock::utcNow(), $existingId]);
                 }
+                if ($isPaymentDoneUpdate) {
+                    $pdo->prepare(
+                        "UPDATE `outbound_call_jobs`
+                         SET `status` = 'cancelled', `last_error` = 'Payment completed (Order Done); calling stopped', `locked_until` = NULL, `updated_at` = ?
+                         WHERE `lead_id` = ? AND `status` IN ('queued', 'sending', 'uncertain')"
+                    )->execute([Clock::utcNow(), $existingId]);
+                }
                 if ($doNotCall) {
                     $this->leads->markDoNotCall($existingId);
                 }
@@ -286,7 +321,9 @@ final class LeadIngestionService
                 }
                 $this->leads->recordOrigin($existingId, $origin, $originKey !== '' ? $originKey : $origin . ':lead:' . $existingId, $connectorId, $externalId !== '' ? $externalId : null);
                 $queued = false;
-                if ($isOrder) {
+                if ($isPaymentDoneUpdate) {
+                    $queued = false;
+                } elseif ($isOrder) {
                     $queued = (new OrderAutomationService($pdo, $this->leads, $this->departments, $this->jobs))->synchronize($existingId, $enqueueAutoCall);
                 } elseif ($origin === 'crm' && $enqueueAutoCall && !$effectiveDoNotCall && (int) $dept['auto_call_enabled'] === 1
                     && $this->jobs->latestStatusForLead($existingId) === null
@@ -405,6 +442,133 @@ final class LeadIngestionService
             // When CRM confirms completion without its timestamp, start the delay at first receipt.
             $fields['order_completed_at'] = (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format('Y-m-d\TH:i:s\Z');
         }
+    }
+
+    /**
+     * Match an existing Failed Payment / Sales / Field Payment lead by phone and mark it Order Done without calling.
+     *
+     * @param array<string, mixed> $extra
+     * @return array{ok: bool, matched?: bool, error?: string, lead_id?: int, department?: string, department_stage?: string, cancelled_jobs?: int, phone?: string}
+     */
+    public function markPaymentDoneByPhone(
+        string $rawPhone,
+        string $paymentStatus = 'paid',
+        ?int $scopedDepartmentId = null,
+        array $extra = [],
+        string $actorName = 'api',
+        string $ip = ''
+    ): array {
+        $phoneE164 = PhoneNormalizer::toE164($rawPhone);
+        if ($phoneE164 === null) {
+            return ['ok' => false, 'matched' => false, 'error' => 'Valid Indian (+91) or E.164 phone number is required.'];
+        }
+
+        $targetDeptIds = [];
+        if ($scopedDepartmentId !== null && $scopedDepartmentId > 0) {
+            $targetDeptIds = [$scopedDepartmentId];
+        } else {
+            foreach (['Field Payment', 'Sales', 'Final Customer Sales', 'B2B Order'] as $dName) {
+                $dRow = $this->departments->findByName($dName);
+                if ($dRow !== null) {
+                    $targetDeptIds[] = (int) $dRow['id'];
+                }
+            }
+        }
+        if ($targetDeptIds === []) {
+            return ['ok' => false, 'matched' => false, 'error' => 'No payment department configured.'];
+        }
+
+        $pdo = $this->db->pdo();
+        $last10 = PhoneNormalizer::last10Digits($phoneE164);
+        $likeSuffix = $last10 !== '' ? ('%' . $last10) : $phoneE164;
+        $placeholders = implode(',', array_fill(0, count($targetDeptIds), '?'));
+        $stmt = $pdo->prepare(
+            "SELECT l.*, d.name AS department_name
+             FROM `leads` l
+             INNER JOIN `departments` d ON d.id = l.department_id
+             WHERE l.deleted_at IS NULL
+               AND l.department_id IN ({$placeholders})
+               AND (l.phone_e164 = ? OR l.phone_e164 LIKE ?)
+             ORDER BY CASE WHEN l.department_stage = 'Failed Payment' THEN 0 WHEN d.name = 'Field Payment' THEN 1 ELSE 2 END,
+                      CASE WHEN l.phone_e164 = ? THEN 0 ELSE 1 END,
+                      l.id DESC
+             LIMIT 1"
+        );
+        $stmt->execute(array_merge($targetDeptIds, [$phoneE164, $likeSuffix, $phoneE164]));
+        $lead = $stmt->fetch();
+        if (!$lead) {
+            return ['ok' => false, 'matched' => false, 'phone' => $phoneE164, 'error' => 'No matching failed payment lead found for ' . $phoneE164 . '.'];
+        }
+
+        $leadId = (int) $lead['id'];
+        $deptId = (int) $lead['department_id'];
+        $deptName = (string) ($lead['department_name'] ?? 'Field Payment');
+        $oldFields = json_decode((string) ($lead['custom_fields_json'] ?? '{}'), true) ?: [];
+        $now = Clock::utcNow();
+
+        $oldFields['payment_status'] = 'paid';
+        $oldFields['order_status'] = 'paid';
+        $oldFields['workflow_stage'] = 'Order Done';
+        $oldFields['automation_enabled'] = false;
+        $oldFields['paid_at'] = trim((string) ($extra['paid_at'] ?? '')) ?: $now;
+        foreach (['transaction_id', 'order_id', 'amount', 'payment_amount', 'payment_link'] as $optKey) {
+            if (!empty($extra[$optKey]) && is_scalar($extra[$optKey])) {
+                $oldFields[$optKey] = Sanitizer::cleanString((string) $extra[$optKey], 200);
+            }
+        }
+        $fieldsJson = json_encode($oldFields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) ?: '{}';
+
+        $noteParts = ['Payment confirmed (' . $paymentStatus . ') -> Order Done; outbound calling stopped.'];
+        if (!empty($oldFields['transaction_id'])) {
+            $noteParts[] = 'TXN: ' . $oldFields['transaction_id'];
+        }
+        $existingNotes = trim((string) ($lead['ai_notes'] ?? ''));
+        $newNotes = trim($existingNotes !== '' ? ($existingNotes . "\n" . implode(' ', $noteParts)) : implode(' ', $noteParts));
+
+        $cancelledCount = $this->db->transaction(function () use ($pdo, $leadId, $deptId, $deptName, $fieldsJson, $newNotes, $now): int {
+            $this->leads->updateStage($leadId, $deptId, $deptName, 'Order Done');
+            $pdo->prepare(
+                'UPDATE `leads` SET `custom_fields_json` = ?, `ai_notes` = ?, `updated_at` = ? WHERE `id` = ?'
+            )->execute([$fieldsJson, mb_substr($newNotes, 0, 2000), $now, $leadId]);
+
+            $cancelJobs = $pdo->prepare(
+                "UPDATE `outbound_call_jobs`
+                 SET `status` = 'cancelled',
+                     `last_error` = 'Payment received (Order Done); calling stopped',
+                     `locked_until` = NULL,
+                     `updated_at` = ?
+                 WHERE `lead_id` = ? AND `status` IN ('queued', 'sending', 'uncertain')"
+            );
+            $cancelJobs->execute([$now, $leadId]);
+
+            $pdo->prepare(
+                "UPDATE `campaign_contacts`
+                 SET `status` = 'completed', `last_error` = 'Payment done; stopped calling', `updated_at` = ?
+                 WHERE `lead_id` = ? AND `status` IN ('pending', 'queued', 'retry_wait')"
+            )->execute([$now, $leadId]);
+
+            return $cancelJobs->rowCount();
+        });
+
+        $this->audit->log(
+            null,
+            $actorName,
+            'payment_marked_order_done',
+            'lead',
+            (string) $leadId,
+            ['phone' => $phoneE164, 'department' => $deptName, 'payment_status' => $paymentStatus, 'cancelled_jobs' => $cancelledCount],
+            $ip
+        );
+
+        return [
+            'ok' => true,
+            'matched' => true,
+            'lead_id' => $leadId,
+            'phone' => $phoneE164,
+            'department' => $deptName,
+            'department_stage' => 'Order Done',
+            'cancelled_jobs' => $cancelledCount,
+        ];
     }
 
     /**

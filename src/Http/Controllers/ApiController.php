@@ -290,6 +290,137 @@ final class ApiController
         return Response::json($singleResp, $isDedup ? 200 : 202);
     }
 
+    public function paymentStatus(Request $req): Response
+    {
+        $apiKey = $_REQUEST['_api_key_record'] ?? null;
+        if (!is_array($apiKey)) {
+            return Response::json(['success' => false, 'error' => 'Unauthorized API key.'], 401);
+        }
+
+        $scopedDeptId = null;
+        $keyDeptId = (int) ($apiKey['department_id'] ?? 0);
+        if ($keyDeptId > 0) {
+            $keyDeptName = (string) ($apiKey['department_name'] ?? '');
+            if (!in_array($keyDeptName, ['Sales', 'Field Payment', 'Final Customer Sales', 'B2B Order', 'Accounts'], true)) {
+                return Response::json([
+                    'success' => false,
+                    'error' => sprintf('API key is scoped to %s and cannot update payment status.', $keyDeptName),
+                ], 403);
+            }
+            $scopedDeptId = $keyDeptName === 'Accounts' ? null : $keyDeptId;
+        }
+
+        $payload = $req->json() ?? $req->allPost();
+        if (!is_array($payload)) {
+            return Response::json(['success' => false, 'error' => 'Invalid JSON request payload.'], 400);
+        }
+
+        $actorName = 'api_key:' . (string) ($apiKey['key_prefix'] ?? 'unknown');
+
+        $rows = [];
+        $isBulk = false;
+        foreach (['payments', 'leads', 'data', 'records', 'items'] as $listKey) {
+            if (isset($payload[$listKey]) && is_array($payload[$listKey]) && CrmPullService::isListArray($payload[$listKey])) {
+                $isBulk = true;
+                $rows = $payload[$listKey];
+                break;
+            }
+        }
+        if (!$isBulk && CrmPullService::isListArray($payload) && $payload !== [] && is_array($payload[0])) {
+            $isBulk = true;
+            $rows = $payload;
+        }
+        if (!$isBulk) {
+            $rows = [$payload];
+        }
+        if (count($rows) > 1000) {
+            return Response::json(['success' => false, 'error' => 'Maximum 1000 records allowed per request.'], 400);
+        }
+
+        $updated = 0;
+        $notFound = 0;
+        $results = [];
+        foreach ($rows as $idx => $row) {
+            if (!is_array($row)) {
+                $notFound++;
+                $results[] = ['index' => $idx, 'ok' => false, 'error' => 'Row must be an object.'];
+                continue;
+            }
+            $rawPhone = '';
+            foreach (['phone', 'mobile', 'phone_number', 'mobile_number', 'whatsapp', 'phone_e164'] as $pk) {
+                if (!empty($row[$pk]) && is_scalar($row[$pk])) {
+                    $rawPhone = trim((string) $row[$pk]);
+                    break;
+                }
+            }
+            $rawStatus = strtolower(trim((string) ($row['payment_status'] ?? ($row['status'] ?? ($row['stage'] ?? 'paid')))));
+            if ($rawStatus === '') {
+                $rawStatus = 'paid';
+            }
+            if (!in_array($rawStatus, ['paid', 'done', 'success', 'captured', 'completed', 'order done', 'order_done', 'payment done', 'payment_done', 'payment_success'], true)) {
+                $notFound++;
+                $results[] = ['index' => $idx, 'ok' => false, 'phone' => $rawPhone, 'error' => 'Unsupported payment_status for completion: ' . $rawStatus];
+                continue;
+            }
+            $res = $this->c->ingestionService->markPaymentDoneByPhone($rawPhone, $rawStatus, $scopedDeptId, $row, $actorName, $req->ip());
+            if (!$res['ok']) {
+                $notFound++;
+                $results[] = ['index' => $idx, 'ok' => false, 'phone' => $res['phone'] ?? $rawPhone, 'error' => $res['error'] ?? 'Lead not found.'];
+                continue;
+            }
+            $updated++;
+            $results[] = [
+                'index' => $idx,
+                'ok' => true,
+                'matched' => true,
+                'lead_id' => $res['lead_id'],
+                'phone' => $res['phone'],
+                'department' => $res['department'],
+                'department_stage' => $res['department_stage'],
+                'cancelled_jobs' => $res['cancelled_jobs'],
+                'call_triggered' => false,
+            ];
+        }
+
+        $this->c->crmConnectorRepo->logSync(
+            null,
+            $scopedDeptId,
+            'push',
+            'api',
+            $updated > 0 ? 'ok' : 'error',
+            count($rows),
+            0,
+            $updated,
+            $notFound,
+            sprintf('Payment done update (%s): %d updated to Order Done, %d unmatched', $actorName, $updated, $notFound)
+        );
+
+        if (!$isBulk) {
+            $first = $results[0] ?? ['ok' => false, 'error' => 'Empty payload.'];
+            $statusCode = !empty($first['ok']) ? 200 : (str_contains((string) ($first['error'] ?? ''), 'required') || str_contains((string) ($first['error'] ?? ''), 'Unsupported') ? 400 : 404);
+            return Response::json([
+                'success' => !empty($first['ok']),
+                'matched' => !empty($first['matched']),
+                'lead_id' => $first['lead_id'] ?? null,
+                'phone' => $first['phone'] ?? '',
+                'department' => $first['department'] ?? '',
+                'department_stage' => $first['department_stage'] ?? '',
+                'cancelled_jobs' => $first['cancelled_jobs'] ?? 0,
+                'call_triggered' => false,
+                'error' => $first['error'] ?? '',
+            ], $statusCode);
+        }
+
+        return Response::json([
+            'success' => $updated > 0,
+            'total' => count($rows),
+            'updated' => $updated,
+            'unmatched' => $notFound,
+            'call_triggered' => false,
+            'results' => $results,
+        ], $updated > 0 ? 200 : 404);
+    }
+
     /**
      * Pin a normalized payload to a dedicated workspace stage (e.g. parcel-on-the-way, parcel-hold).
      *

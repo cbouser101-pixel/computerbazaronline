@@ -193,6 +193,8 @@ final class AppKernel
         // Secured external Ingestion & Webhook endpoints (API Key / HMAC, no session/FetchMetadata block)
         $r->post('/api/v1/leads', [$apiCtrl, 'ingestLead'], [MiddlewareStack::requireApiKey($c, 'leads:ingest')]);
         $r->post('/api/v1/crm/{department_code}', [$apiCtrl, 'ingestDepartmentCrm'], [MiddlewareStack::requireApiKey($c, 'leads:ingest')]);
+        $r->post('/api/v1/payments/done', [$apiCtrl, 'paymentStatus'], [MiddlewareStack::requireApiKey($c, 'leads:ingest')]);
+        $r->post('/api/v1/payments/status', [$apiCtrl, 'paymentStatus'], [MiddlewareStack::requireApiKey($c, 'leads:ingest')]);
         $r->post('/api/leads.php', [$apiCtrl, 'ingestLead'], [MiddlewareStack::requireApiKey($c, 'leads:ingest')]);
         $r->post('/api/v1/webhooks/vozon', [$apiCtrl, 'vozonWebhook']);
         $r->post('/api/webhooks/vozon', [$apiCtrl, 'vozonWebhook']);
