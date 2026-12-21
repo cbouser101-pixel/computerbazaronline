@@ -850,6 +850,19 @@ final class VozonSyncService
                         ->execute([$contactName, $now, $leadId]);
                 }
             } elseif ($deptId !== null) {
+                if (strcasecmp($deptName, 'Sales') === 0) {
+                    $resetStmt = $this->db->pdo()->query("SELECT `setting_value` FROM `system_settings` WHERE `setting_key` = 'sales_reset_after_utc' LIMIT 1");
+                    $salesResetAfter = $resetStmt ? trim((string) ($resetStmt->fetchColumn() ?: '')) : '';
+                    if ($salesResetAfter !== '' && $startedUtc < $salesResetAfter) {
+                        return ['created' => false, 'updated' => false];
+                    }
+                    $salesDept = is_array($dept) ? $dept : ($this->departments->findById($deptId) ?? []);
+                    $salesStart = trim((string) ($salesDept['calling_start'] ?? '19:00')) ?: '19:00';
+                    $salesEnd = trim((string) ($salesDept['calling_end'] ?? '09:00')) ?: '09:00';
+                    if (!Clock::isWithinWindowHm(Clock::formatUtcToIst($startedUtc, 'H:i'), $salesStart, $salesEnd)) {
+                        return ['created' => false, 'updated' => false];
+                    }
+                }
                 $displayName = $contactName !== '' ? $contactName : 'Name unavailable';
                 $rawMetaSource = trim((string) ($metadata['source'] ?? ''));
                 $leadSource = ($rawMetaSource === '' || strcasecmp($rawMetaSource, 'ai_voice_platform') === 0)

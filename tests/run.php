@@ -4088,5 +4088,48 @@ $t->run('Sales enforces 7:00 PM to 9:00 AM IST intake, dashboard visibility, and
     }
 });
 
+$t->run('Migration 015 clears all historical Sales data while preserving other departments and blocking pre-reset Vozon re-import', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents[] = ['id' => 'agent_sales_reset', 'name' => 'Sales +Order Failed', 'status' => 'Live', 'phone' => '+918071583002'];
+    $vozon->phoneNumbers[] = ['id' => 'pn_sales_reset', 'number' => '+918071583002', 'direction' => 'Both', 'agent_id' => 'agent_sales_reset', 'agent_name' => 'Sales +Order Failed', 'status' => 'Ready'];
+    [$c] = makeTestContainer($root, $vozon);
+    $pdo = $c->db->pdo();
+
+    $salesDept = $c->deptRepo->findByName('Sales');
+    $salesId = (int) $salesDept['id'];
+    $c->deptRepo->updateSettings($salesId, '19:00', '09:00', 'agent_sales_reset', true);
+    $hrId = (int) $c->deptRepo->findByName('HR Calling')['id'];
+
+    // Create historical Sales lead + call + queued job + campaign + sync log AND an HR Calling lead + call
+    $oldSalesId = $c->leadRepo->create(['department_id' => $salesId, 'source' => 'Client CRM', 'name' => 'Old Sales Lead', 'phone_raw' => '9876511101', 'phone_e164' => '+919876511101', 'department_stage' => 'Sales Customer']);
+    $c->callRepo->upsertByProviderCallId(['provider_call_id' => 'old_sales_call_1', 'lead_id' => $oldSalesId, 'department_id' => $salesId, 'agent_id' => 'agent_sales_reset', 'status' => 'completed', 'started_at' => Clock::utcAfterSeconds(-3600)]);
+    $c->jobRepo->enqueue($oldSalesId, $salesId, null, 'old_sales_job_1', 'auto_new_lead', 2);
+    $hrKeepId = (int) $c->ingestionService->ingest(['name' => 'Keep HR Lead', 'phone' => '9876511102', 'source' => 'Job FB Data', 'department' => 'HR Calling'], true)['lead_id'];
+
+    // Simulate pending migration 015 by deleting its version stamp and re-running migrate()
+    $pdo->exec("DELETE FROM schema_migrations WHERE version = '015_clear_old_sales_data'");
+    $c->db->migrate($root . '/database/migrations');
+
+    $t->assertSame(0, (int) $pdo->query("SELECT COUNT(*) FROM leads WHERE department_id = {$salesId}")->fetchColumn(), 'All historical Sales leads must be removed');
+    $t->assertSame(0, (int) $pdo->query("SELECT COUNT(*) FROM calls WHERE department_id = {$salesId}")->fetchColumn(), 'All historical Sales calls must be removed');
+    $t->assertSame(0, (int) $pdo->query("SELECT COUNT(*) FROM outbound_call_jobs WHERE department_id = {$salesId}")->fetchColumn(), 'All historical Sales jobs must be removed');
+    $t->assertSame(1, (int) $pdo->query("SELECT COUNT(*) FROM leads WHERE id = {$hrKeepId}")->fetchColumn(), 'Non-Sales leads must remain untouched');
+    $resetStamp = (string) $pdo->query("SELECT setting_value FROM system_settings WHERE setting_key = 'sales_reset_after_utc'")->fetchColumn();
+    $t->assertTrue($resetStamp !== '', 'Migration 015 must record sales_reset_after_utc when Sales data is cleared');
+
+    // Subsequent Vozon sync with an older historical Sales call must NOT re-import it
+    $vozon->listedCallsByAgent['agent_sales_reset'] = [[
+        'id' => 'old_vozon_resurrect_1',
+        'agentId' => 'agent_sales_reset',
+        'status' => 'completed',
+        'durationSeconds' => 25,
+        'callerNumber' => '+918071583002',
+        'calledNumber' => '+919876511109',
+        'startedAt' => gmdate('c', time() - 7200),
+    ]];
+    $c->syncService->syncIncremental(true);
+    $t->assertSame(0, (int) $pdo->query("SELECT COUNT(*) FROM leads WHERE department_id = {$salesId}")->fetchColumn(), 'Pre-reset Vozon Sales history must never be re-imported');
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);
