@@ -63,7 +63,7 @@ final class JobRepository
     {
         $now = Clock::utcNow();
         $campaignFilter = $campaignId !== null ? ' AND j.campaign_id = ?' : '';
-        $sql = "SELECT j.*, l.name AS lead_name, l.phone_e164, l.source, l.do_not_call, l.external_id, l.custom_fields_json, l.department_stage,
+        $sql = "SELECT j.*, l.name AS lead_name, l.phone_e164, l.source, l.do_not_call, l.external_id, l.custom_fields_json, l.department_stage, l.created_at AS lead_created_at,
                        d.name AS department_name, d.vozon_agent_id AS dept_agent_id, d.calling_start, d.calling_end, d.auto_call_enabled,
                        d.auto_retry_attempts, d.auto_retry_delay_minutes, d.enabled AS dept_enabled,
                        c.status AS campaign_status, c.name AS camp_name, c.vozon_agent_id AS camp_agent_id, c.daily_limit AS camp_daily_limit, c.concurrency AS camp_concurrency,
@@ -119,16 +119,35 @@ final class JobRepository
     /** @return array{queued: int, sending: int, failed: int, uncertain: int, waiting_reason: string, uncertain_reason: string} */
     public function departmentQueueSummary(int $departmentId): array
     {
+        $deptStmt = $this->pdo->prepare('SELECT `name`, `calling_start`, `calling_end` FROM `departments` WHERE `id` = ? LIMIT 1');
+        $deptStmt->execute([$departmentId]);
+        $deptRow = $deptStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+        $winJoin = ' INNER JOIN `leads` l ON l.`id` = j.`lead_id` AND l.`deleted_at` IS NULL';
+        $winWhere = '';
+        $winParams = [];
+        if (strcasecmp((string) ($deptRow['name'] ?? ''), 'Sales') === 0) {
+            $ws = trim((string) ($deptRow['calling_start'] ?? '19:00')) ?: '19:00';
+            $we = trim((string) ($deptRow['calling_end'] ?? '09:00')) ?: '09:00';
+            if ($ws !== '00:00' || $we !== '23:59') {
+                $driver = (string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+                $hmExpr = $driver === 'sqlite'
+                    ? "strftime('%H:%M', datetime(l.`created_at`, '+330 minutes'))"
+                    : "DATE_FORMAT(DATE_ADD(l.`created_at`, INTERVAL 330 MINUTE), '%H:%i')";
+                $winWhere = $ws > $we ? " AND ($hmExpr >= ? OR $hmExpr <= ?)" : " AND ($hmExpr >= ? AND $hmExpr <= ?)";
+                $winParams = [$ws, $we];
+            }
+        }
+
         $stmt = $this->pdo->prepare(
             "SELECT
-                SUM(CASE WHEN `status` = 'queued' THEN 1 ELSE 0 END) AS queued_cnt,
-                SUM(CASE WHEN `status` = 'sending' THEN 1 ELSE 0 END) AS sending_cnt,
-                SUM(CASE WHEN `status` = 'failed' THEN 1 ELSE 0 END) AS failed_cnt,
-                SUM(CASE WHEN `status` = 'uncertain' THEN 1 ELSE 0 END) AS uncertain_cnt
-             FROM `outbound_call_jobs`
-             WHERE `department_id` = ?"
+                SUM(CASE WHEN j.`status` = 'queued' THEN 1 ELSE 0 END) AS queued_cnt,
+                SUM(CASE WHEN j.`status` = 'sending' THEN 1 ELSE 0 END) AS sending_cnt,
+                SUM(CASE WHEN j.`status` = 'failed' THEN 1 ELSE 0 END) AS failed_cnt,
+                SUM(CASE WHEN j.`status` = 'uncertain' THEN 1 ELSE 0 END) AS uncertain_cnt
+             FROM `outbound_call_jobs` j{$winJoin}
+             WHERE j.`department_id` = ?{$winWhere}"
         );
-        $stmt->execute([$departmentId]);
+        $stmt->execute(array_merge([$departmentId], $winParams));
         $row = $stmt->fetch() ?: [];
 
         $queuedCnt = (int) ($row['queued_cnt'] ?? 0);
@@ -137,34 +156,34 @@ final class JobRepository
         $uncertainCnt = (int) ($row['uncertain_cnt'] ?? 0);
 
         $queuedReasonStmt = $this->pdo->prepare(
-            "SELECT `last_error` FROM `outbound_call_jobs`
-             WHERE `department_id` = ? AND `status` = 'queued'
-               AND `last_error` IS NOT NULL AND TRIM(`last_error`) <> ''
-             ORDER BY `updated_at` DESC, `id` DESC LIMIT 1"
+            "SELECT j.`last_error` FROM `outbound_call_jobs` j{$winJoin}
+             WHERE j.`department_id` = ? AND j.`status` = 'queued'
+               AND j.`last_error` IS NOT NULL AND TRIM(j.`last_error`) <> ''{$winWhere}
+             ORDER BY j.`updated_at` DESC, j.`id` DESC LIMIT 1"
         );
-        $queuedReasonStmt->execute([$departmentId]);
+        $queuedReasonStmt->execute(array_merge([$departmentId], $winParams));
         $reason = trim((string) ($queuedReasonStmt->fetchColumn() ?: ''));
 
         if ($reason === '' && $failedCnt > 0) {
             $failedReasonStmt = $this->pdo->prepare(
-                "SELECT `last_error` FROM `outbound_call_jobs`
-                 WHERE `department_id` = ? AND `status` = 'failed'
-                   AND `last_error` IS NOT NULL AND TRIM(`last_error`) <> ''
-                 ORDER BY `updated_at` DESC, `id` DESC LIMIT 1"
+                "SELECT j.`last_error` FROM `outbound_call_jobs` j{$winJoin}
+                 WHERE j.`department_id` = ? AND j.`status` = 'failed'
+                   AND j.`last_error` IS NOT NULL AND TRIM(j.`last_error`) <> ''{$winWhere}
+                 ORDER BY j.`updated_at` DESC, j.`id` DESC LIMIT 1"
             );
-            $failedReasonStmt->execute([$departmentId]);
+            $failedReasonStmt->execute(array_merge([$departmentId], $winParams));
             $reason = trim((string) ($failedReasonStmt->fetchColumn() ?: ''));
         }
 
         $uncertainReason = '';
         if ($uncertainCnt > 0) {
             $uncertainStmt = $this->pdo->prepare(
-                "SELECT `last_error` FROM `outbound_call_jobs`
-                 WHERE `department_id` = ? AND `status` = 'uncertain'
-                   AND `last_error` IS NOT NULL AND TRIM(`last_error`) <> ''
-                 ORDER BY `updated_at` DESC, `id` DESC LIMIT 1"
+                "SELECT j.`last_error` FROM `outbound_call_jobs` j{$winJoin}
+                 WHERE j.`department_id` = ? AND j.`status` = 'uncertain'
+                   AND j.`last_error` IS NOT NULL AND TRIM(j.`last_error`) <> ''{$winWhere}
+                 ORDER BY j.`updated_at` DESC, j.`id` DESC LIMIT 1"
             );
-            $uncertainStmt->execute([$departmentId]);
+            $uncertainStmt->execute(array_merge([$departmentId], $winParams));
             $uncertainReason = trim((string) ($uncertainStmt->fetchColumn() ?: ''));
         }
 

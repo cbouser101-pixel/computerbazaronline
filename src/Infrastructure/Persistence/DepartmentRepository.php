@@ -168,6 +168,8 @@ final class DepartmentRepository
                     continue;
                 }
                 $agent = $deptName === 'HR Calling' ? $defaultHrAgentId : '';
+                $winStart = $deptName === 'Sales' ? '19:00' : '09:00';
+                $winEnd = $deptName === 'Sales' ? '09:00' : '18:00';
                 $stmt = $this->pdo->prepare(
                     'INSERT INTO `departments` (`slug`, `name`, `group_key`, `calling_start`, `calling_end`, `vozon_agent_id`, `auto_call_enabled`, `enabled`, `created_at`, `updated_at`) VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?)'
                 );
@@ -175,8 +177,8 @@ final class DepartmentRepository
                     StageCatalog::slugFor($deptName),
                     $deptName,
                     $groupKey,
-                    '09:00',
-                    '18:00',
+                    $winStart,
+                    $winEnd,
                     $agent,
                     $now,
                     $now,

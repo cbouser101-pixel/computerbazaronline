@@ -10,22 +10,41 @@ final class Clock
 {
     private const UTC = 'UTC';
     private const IST = 'Asia/Kolkata';
+    private static ?int $testNowUnix = null;
+
+    public static function setTestNowUtc(?string $utcDateTime): void
+    {
+        if ($utcDateTime === null || trim($utcDateTime) === '') {
+            self::$testNowUnix = null;
+            return;
+        }
+        $ts = strtotime($utcDateTime . ' UTC');
+        self::$testNowUnix = $ts !== false ? $ts : null;
+    }
+
+    private static function nowIn(string $tz): DateTimeImmutable
+    {
+        if (self::$testNowUnix !== null) {
+            return (new DateTimeImmutable('@' . self::$testNowUnix))->setTimezone(new DateTimeZone($tz));
+        }
+        return new DateTimeImmutable('now', new DateTimeZone($tz));
+    }
 
     public static function utcNow(): string
     {
-        return (new DateTimeImmutable('now', new DateTimeZone(self::UTC)))->format('Y-m-d H:i:s');
+        return self::nowIn(self::UTC)->format('Y-m-d H:i:s');
     }
 
     public static function utcAfterSeconds(int $seconds): string
     {
-        return (new DateTimeImmutable('now', new DateTimeZone(self::UTC)))
+        return self::nowIn(self::UTC)
             ->modify(($seconds >= 0 ? '+' : '') . $seconds . ' seconds')
             ->format('Y-m-d H:i:s');
     }
 
     public static function istNow(): DateTimeImmutable
     {
-        return new DateTimeImmutable('now', new DateTimeZone(self::IST));
+        return self::nowIn(self::IST);
     }
 
     public static function istTimeHm(): string
@@ -36,6 +55,20 @@ final class Clock
     public static function istTodayDate(): string
     {
         return self::istNow()->format('Y-m-d');
+    }
+
+    public static function isWithinWindowHm(string $hm, string $startHm, string $endHm): bool
+    {
+        $hm = trim($hm);
+        $startHm = trim($startHm);
+        $endHm = trim($endHm);
+        if ($startHm === '' || $endHm === '') {
+            return true;
+        }
+        if ($startHm <= $endHm) {
+            return $hm >= $startHm && $hm <= $endHm;
+        }
+        return $hm >= $startHm || $hm <= $endHm;
     }
 
     /**

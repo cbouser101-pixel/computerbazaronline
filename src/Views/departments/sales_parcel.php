@@ -384,6 +384,7 @@ $boundStatus = (string) ($boundAgentObj['status'] ?? '');
 
 <div class="hr-scope-bar" role="status">
     <span><strong><?= $e($displayTitle) ?><?= $subType !== '' ? (' · ' . $e($subType)) : '' ?></strong> · <?= (int) $totalMatching ?> matching record(s) · <?= $e($periodLabel) ?> (IST)</span>
+    <?php if ($isSales): ?><span>Intake &amp; Calling Window: <strong><?= $e($winStart12) ?> – <?= $e($winEnd12) ?> IST</strong> (daytime data excluded)</span><?php endif; ?>
     <?php if ($stageFilter !== ''): ?><a href="<?= $e($buildUrl([], ['stage'])) ?>">Clear filter: <?= $e($stageFilter) ?> ✕</a><?php endif; ?>
 </div>
 

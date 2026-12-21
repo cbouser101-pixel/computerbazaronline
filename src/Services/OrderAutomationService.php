@@ -45,6 +45,19 @@ final class OrderAutomationService
         $this->jobs->cancelSupersededAutomatic($leadId, $event, (bool) $plan['eligible'] && $enqueue && (int) $lead['do_not_call'] === 0);
         $queued = false;
         $dept = $this->departments->findByName($department);
+        $withinSalesWindow = true;
+        if (strcasecmp($department, 'Sales') === 0 && $dept !== null) {
+            $leadIstHm = Clock::formatUtcToIst((string) ($lead['created_at'] ?? Clock::utcNow()), 'H:i');
+            $withinSalesWindow = Clock::isWithinWindowHm(
+                $leadIstHm,
+                (string) ($dept['calling_start'] ?? '19:00'),
+                (string) ($dept['calling_end'] ?? '09:00')
+            );
+        }
+        if (!$withinSalesWindow) {
+            $this->jobs->cancelSupersededAutomatic($leadId, $event, false);
+            return false;
+        }
         if ($enqueue && $plan['eligible'] && (int) $lead['do_not_call'] === 0 && $dept !== null && (int) $dept['auto_call_enabled'] === 1) {
             $maxAttempts = 1 + max(0, (int) ($dept['auto_retry_attempts'] ?? 1));
             $queued = $this->jobs->enqueue($leadId, (int) $lead['department_id'], null, $event, $department === 'Feedback' ? 'feedback_after_completion' : 'order_status_changed', $maxAttempts, $plan['run_after']);

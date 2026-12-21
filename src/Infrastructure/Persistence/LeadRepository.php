@@ -21,11 +21,11 @@ final class LeadRepository
     /** @return list<string> */
     public function sourcesForDepartment(int $departmentId): array
     {
-        $stmt = $this->pdo->prepare(
-            "SELECT DISTINCT `source` FROM `leads` WHERE `department_id` = ? AND `deleted_at` IS NULL
-             AND `source` <> '' ORDER BY `source`"
-        );
-        $stmt->execute([$departmentId]);
+        $win = $this->salesWindowSqlForDepartmentId($departmentId);
+        $sql = "SELECT DISTINCT l.`source` FROM `leads` l WHERE l.`department_id` = ? AND l.`deleted_at` IS NULL
+             AND l.`source` <> ''" . $win['sql'] . " ORDER BY l.`source`";
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute(array_merge([$departmentId], $win['params']));
         return array_map('strval', $stmt->fetchAll(PDO::FETCH_COLUMN));
     }
 
@@ -416,6 +416,17 @@ final class LeadRepository
             if ($deptId > 0) {
                 $clauses[] = 'l.department_id = ?';
                 $params[] = $deptId;
+                $salesWin = $this->salesWindowSqlForDepartmentId($deptId, (string) ($filters['department_name'] ?? ''));
+                if ($salesWin['sql'] !== '') {
+                    $clauses[] = (string) preg_replace('/^\s*AND\s+/i', '', $salesWin['sql']);
+                    array_push($params, ...$salesWin['params']);
+                }
+            } elseif (strcasecmp((string) ($filters['department_name'] ?? ''), 'Sales') === 0) {
+                $salesWin = $this->salesWindowSqlForDepartmentId(0, 'Sales');
+                if ($salesWin['sql'] !== '') {
+                    $clauses[] = (string) preg_replace('/^\s*AND\s+/i', '', $salesWin['sql']);
+                    array_push($params, ...$salesWin['params']);
+                }
             }
         }
         $source = trim((string) ($filters['source'] ?? ''));
@@ -991,16 +1002,52 @@ final class LeadRepository
 
     public function countCrmLeads(int $departmentId, bool $excludeCompletedInterviews = false): int
     {
+        $win = $this->salesWindowSqlForDepartmentId($departmentId);
         $sql = "SELECT COUNT(*) FROM `leads` l
                 WHERE l.department_id = ?
                   AND l.deleted_at IS NULL
                   AND (l.api_key_id IS NOT NULL OR (l.external_id IS NOT NULL AND l.external_id <> ''))"
+            . $win['sql']
             . ($excludeCompletedInterviews
                 ? " AND NOT EXISTS (SELECT 1 FROM `interviews` icomp WHERE icomp.lead_id = l.id AND icomp.stage = 'Completed')"
                 : '');
         $stmt = $this->pdo->prepare($sql);
-        $stmt->execute([$departmentId]);
+        $stmt->execute(array_merge([$departmentId], $win['params']));
         return (int) $stmt->fetchColumn();
+    }
+
+    /**
+     * Restricts Sales leads shown in dashboard/API counts to the configured Sales IST intake window (default 7:00 PM - 9:00 AM).
+     *
+     * @return array{sql: string, params: list<string>}
+     */
+    private function salesWindowSqlForDepartmentId(int $departmentId, string $departmentName = ''): array
+    {
+        if ($departmentId > 0) {
+            $stmt = $this->pdo->prepare('SELECT `name`, `calling_start`, `calling_end` FROM `departments` WHERE `id` = ? LIMIT 1');
+            $stmt->execute([$departmentId]);
+            $row = $stmt->fetch(PDO::FETCH_ASSOC) ?: null;
+        } elseif (strcasecmp($departmentName, 'Sales') === 0) {
+            $row = $this->pdo->query("SELECT `name`, `calling_start`, `calling_end` FROM `departments` WHERE `name` = 'Sales' AND `enabled` = 1 LIMIT 1")->fetch(PDO::FETCH_ASSOC) ?: null;
+        } else {
+            return ['sql' => '', 'params' => []];
+        }
+        if (!$row || strcasecmp((string) ($row['name'] ?? ''), 'Sales') !== 0) {
+            return ['sql' => '', 'params' => []];
+        }
+        $ws = trim((string) ($row['calling_start'] ?? '19:00')) ?: '19:00';
+        $we = trim((string) ($row['calling_end'] ?? '09:00')) ?: '09:00';
+        if ($ws === '00:00' && $we === '23:59') {
+            return ['sql' => '', 'params' => []];
+        }
+        $driver = (string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+        $hmExpr = $driver === 'sqlite'
+            ? "strftime('%H:%M', datetime(l.created_at, '+330 minutes'))"
+            : "DATE_FORMAT(DATE_ADD(l.created_at, INTERVAL 330 MINUTE), '%H:%i')";
+        if ($ws > $we) {
+            return ['sql' => " AND ($hmExpr >= ? OR $hmExpr <= ?)", 'params' => [$ws, $we]];
+        }
+        return ['sql' => " AND ($hmExpr >= ? AND $hmExpr <= ?)", 'params' => [$ws, $we]];
     }
 
     /**

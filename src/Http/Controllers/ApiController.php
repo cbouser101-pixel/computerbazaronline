@@ -58,7 +58,11 @@ final class ApiController
         );
 
         if (!$res['ok']) {
-            return Response::json(['success' => false, 'error' => $res['error'] ?? 'Validation failed.'], 400);
+            return Response::json([
+                'success' => false,
+                'outside_window' => !empty($res['outside_window']),
+                'error' => $res['error'] ?? 'Validation failed.',
+            ], !empty($res['outside_window']) ? 422 : 400);
         }
 
         return Response::json([
@@ -246,7 +250,11 @@ final class ApiController
                 1,
                 'Push rejected on /api/v1/crm/' . $logCode . ': ' . (string) ($res['error'] ?? 'Validation failed.')
             );
-            return Response::json(['success' => false, 'error' => $res['error'] ?? 'Validation failed.'], 400);
+            return Response::json([
+                'success' => false,
+                'outside_window' => !empty($res['outside_window']),
+                'error' => $res['error'] ?? 'Validation failed.',
+            ], !empty($res['outside_window']) ? 422 : 400);
         }
 
         $isDedup = !empty($res['deduplicated']);

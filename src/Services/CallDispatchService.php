@@ -167,6 +167,14 @@ final class CallDispatchService
                 $result['waiting']++;
                 continue;
             }
+            if (strcasecmp((string) ($job['department_name'] ?? ''), 'Sales') === 0 && !empty($job['lead_created_at'])) {
+                $leadIstHm = Clock::formatUtcToIst((string) $job['lead_created_at'], 'H:i');
+                if (!Clock::isWithinWindowHm($leadIstHm, (string) ($job['calling_start'] ?? '19:00'), (string) ($job['calling_end'] ?? '09:00'))) {
+                    $this->jobs->markFailedOrRetry($jobId, 'cancelled', 'Lead arrived outside Sales intake window; excluded from dialing');
+                    $this->updateCampaignContact($campaignId, $leadId, 'failed', 'Outside Sales intake window');
+                    continue;
+                }
+            }
 
             $agentId = ($campaignId !== null && !empty($job['camp_agent_id']))
                 ? (string) $job['camp_agent_id']
@@ -528,10 +536,7 @@ final class CallDispatchService
 
     private function isWithinWindow(string $nowHm, string $startHm, string $endHm): bool
     {
-        if ($startHm <= $endHm) {
-            return $nowHm >= $startHm && $nowHm <= $endHm;
-        }
-        return $nowHm >= $startHm || $nowHm <= $endHm;
+        return Clock::isWithinWindowHm($nowHm, $startHm, $endHm);
     }
 
     /**

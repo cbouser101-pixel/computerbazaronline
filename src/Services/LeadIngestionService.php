@@ -92,6 +92,23 @@ final class LeadIngestionService
         }
         $deptId = (int) $dept['id'];
         $resolvedDeptName = (string) $dept['name'];
+        if (strcasecmp($resolvedDeptName, 'Sales') === 0) {
+            $salesStart = trim((string) ($dept['calling_start'] ?? '19:00')) ?: '19:00';
+            $salesEnd = trim((string) ($dept['calling_end'] ?? '09:00')) ?: '09:00';
+            $nowIstHm = Clock::istTimeHm();
+            if (!Clock::isWithinWindowHm($nowIstHm, $salesStart, $salesEnd)) {
+                return [
+                    'ok' => false,
+                    'outside_window' => true,
+                    'error' => sprintf(
+                        'Sales accepts leads only between %s and %s IST (current IST time: %s). Daytime data is not accepted into the Sales dashboard.',
+                        Clock::formatHm12h($salesStart),
+                        Clock::formatHm12h($salesEnd),
+                        Clock::formatHm12h($nowIstHm)
+                    ),
+                ];
+            }
+        }
         $source = SourceCatalog::normalize((string) ($input['source'] ?? SourceCatalog::SOURCE_OTHER));
         $initialStage = StageCatalog::initialStageFor($resolvedDeptName);
         $requestedStage = Sanitizer::cleanString((string) ($input['department_stage'] ?? ''), 80);

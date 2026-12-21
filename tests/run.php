@@ -1878,6 +1878,7 @@ $t->run('Executive Performance Matrices, HR Calling Lead Analysis, CSV auto-call
     $parcelDept = $c->deptRepo->findBySlug('parcel');
     $salesDept = $c->deptRepo->findBySlug('sales');
     $t->assertTrue($parcelDept !== null && $salesDept !== null, 'Parcel and Sales departments must exist by slug');
+    $c->deptRepo->updateSettings((int) $salesDept['id'], '00:00', '23:59', '', true);
 
     $parcelKey = $c->apiKeyRepo->create('Parcel CRM Integration', (int) $parcelDept['id'], 'Client CRM', ['leads:ingest'], 120, $uid);
     $salesKey = $c->apiKeyRepo->create('Sales CRM Integration', (int) $salesDept['id'], 'Sales CRM', ['leads:ingest'], 120, $uid);
@@ -2569,6 +2570,7 @@ $t->run('Department setup AM/PM timing, per-number call count digits, and all-de
     $hrCallingId = (int) $c->deptRepo->findByName('HR Calling')['id'];
     $parcelId = (int) $c->deptRepo->findByName('Parcel')['id'];
     $salesId = (int) $c->deptRepo->findByName('Sales')['id'];
+    $c->deptRepo->updateSettings($salesId, '00:00', '23:59', '', true);
 
     $leadMulti = (int) $c->ingestionService->ingest([
         'name' => 'Repeat Caller',
@@ -2840,6 +2842,8 @@ $t->run('Sales (Sales Customer + Failed Payment) and Parcel (On the Way + Hold) 
     $uid = $c->userRepo->create('sales_parcel_admin', 'sales_parcel@test.local', 'Sales Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_SUPER_ADMIN, null);
     $c->auth->attemptLogin('sales_parcel_admin', 'VeryStrongPass123!', '127.0.0.1');
     $kernel = new AppKernel($c);
+    $salesDeptOpen = $c->deptRepo->findByName('Sales');
+    $c->deptRepo->updateSettings((int) $salesDeptOpen['id'], '00:00', '23:59', '', true);
 
     // 1. Ingest Sales Customer + Failed Payment via CRM normalizer
     $salesCust = \LeadOps\Services\CrmPullService::normalizeLeadRow([
@@ -3038,6 +3042,8 @@ $t->run('Order API and workspaces preserve department scope, order identity and 
     $c->auth->attemptLogin('workflow_admin', 'VeryStrongPass123!', '127.0.0.1');
     $kernel = new AppKernel($c);
     $key = $c->apiKeyRepo->create('Order workflows', null, 'Client CRM', ['leads:ingest'], 120, $uid);
+    $salesWfDept = $c->deptRepo->findByName('Sales');
+    $c->deptRepo->updateSettings((int) $salesWfDept['id'], '00:00', '23:59', '', true);
     $push = static function (string $dept, array $payload) use ($kernel, $key): \LeadOps\Core\Response {
         return $kernel->handle(new Request('POST', '/api/v1/crm/' . $dept, [], [], [], ['HTTP_X_API_KEY' => $key['raw_key'], 'REMOTE_ADDR' => '127.0.0.1'], json_encode($payload)));
     };
@@ -3154,6 +3160,7 @@ $t->run('Dedicated Parcel and Sales CRM endpoints force target workspace stage, 
 
     $parcelDept = $c->deptRepo->findBySlug('parcel');
     $salesDept = $c->deptRepo->findBySlug('sales');
+    $c->deptRepo->updateSettings((int) $salesDept['id'], '00:00', '23:59', '', true);
     $parcelKey = $c->apiKeyRepo->create('Parcel Key', (int) $parcelDept['id'], 'Client CRM', ['leads:ingest'], 300, null);
     $salesKey = $c->apiKeyRepo->create('Sales Key', (int) $salesDept['id'], 'Client CRM', ['leads:ingest'], 300, null);
 
@@ -3299,6 +3306,7 @@ $t->run('Every operational department keeps stage counts, cards and CSV in the s
     $c->userRepo->create('all_dept_audit', 'all_dept_audit@test.local', 'Department Audit', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
     $c->auth->attemptLogin('all_dept_audit', 'VeryStrongPass123!', '127.0.0.1');
     $kernel = new AppKernel($c);
+    $c->deptRepo->updateSettings((int) $c->deptRepo->findByName('Sales')['id'], '00:00', '23:59', '', true);
     $cases = [
         'Accounts' => 'Payment Received',
         'Sales' => 'Order Done',
@@ -3379,6 +3387,7 @@ $t->run('All department Call Received cards include answered outcomes, Not Recei
     //    and CALL NOT RECEIVED on Field Payment / RTO / Parcel captures yesterday missed calls too
     $yesterdayUtc = Clock::istDateTimeToUtc((new DateTimeImmutable('-1 day', new DateTimeZone('Asia/Kolkata')))->format('Y-m-d') . ' 15:00:00');
     $salesId = (int) $c->deptRepo->findByName('Sales')['id'];
+    $c->deptRepo->updateSettings($salesId, '00:00', '23:59', '', true);
     $salesLead = (int) $c->ingestionService->ingest(['name' => 'Sales Order', 'phone' => '9899002101', 'source' => 'Other Data', 'department' => 'Sales'], false)['lead_id'];
     $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Order Done', call_status = 'Call Received' WHERE id = ?")->execute([$salesLead]);
     $salesBoard = $c->leadRepo->salesParcelBoardCounts(['department_id' => $salesId, 'department_name' => 'Sales']);
@@ -3979,6 +3988,104 @@ $t->run('Long 9-minute HR calls enrich delayed transcripts via syncQuickRecent a
     $t->assertSame('Agree to Order Receive', $c->leadRepo->findById($rtoLead)['department_stage'], 'RTO AI must not get fooled by agent script word cancel');
     $t->assertSame('Other Problem', $c->leadRepo->findById($parcelLead)['department_stage'], 'Parcel AI must classify reported delivery/damage issues');
     $t->assertSame('Product Related Problem', $c->leadRepo->findById($fbLead)['department_stage'], 'Feedback AI must classify Product Related Problem stage');
+});
+
+$t->run('Sales enforces 7:00 PM to 9:00 AM IST intake, dashboard visibility, and calling window while excluding daytime data', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents[] = ['id' => 'agent_sales_night', 'name' => 'Sales +Order Failed', 'status' => 'Live', 'phone' => '+918071583002'];
+    $vozon->phoneNumbers[] = ['id' => 'pn_sales_night', 'number' => '+918071583002', 'direction' => 'Both', 'agent_id' => 'agent_sales_night', 'agent_name' => 'Sales +Order Failed', 'status' => 'Ready'];
+    [$c] = makeTestContainer($root, $vozon);
+    $_SESSION = [];
+    $uid = $c->userRepo->create('sales_win_admin', 'saleswin@test.local', 'Sales Win Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('sales_win_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+
+    try {
+        // 1. Default seeded/migrated Sales window must be 19:00 - 09:00 IST (7:00 PM - 9:00 AM IST)
+        $salesDept = $c->deptRepo->findByName('Sales');
+        $salesId = (int) $salesDept['id'];
+        $t->assertSame('19:00', (string) $salesDept['calling_start'], 'Default Sales calling_start must be 19:00 IST');
+        $t->assertSame('09:00', (string) $salesDept['calling_end'], 'Default Sales calling_end must be 09:00 IST');
+        $c->deptRepo->updateSettings($salesId, '19:00', '09:00', 'agent_sales_night', true);
+
+        $salesKey = $c->apiKeyRepo->create('Sales Night API', $salesId, 'Client CRM', ['leads:ingest'], 200, $uid);
+        $parcelKey = $c->apiKeyRepo->create('Parcel Anytime API', (int) $c->deptRepo->findByName('Parcel')['id'], 'Client CRM', ['leads:ingest'], 200, $uid);
+
+        // Insert a legacy daytime Sales lead (created at 14:30 IST = 09:00 UTC) directly to verify dashboard/queue filtering
+        Clock::setTestNowUtc('2026-12-21 09:00:00');
+        $legacyDayId = $c->leadRepo->create([
+            'department_id' => $salesId,
+            'source' => 'Client CRM',
+            'name' => 'Daytime Legacy Sales',
+            'phone_raw' => '9876509001',
+            'phone_e164' => '+919876509001',
+            'department_stage' => 'Sales Customer',
+            'api_key_id' => (int) $salesKey['id'],
+            'external_id' => 'DAY-OLD-1',
+        ]);
+        $c->db->pdo()->prepare("INSERT INTO outbound_call_jobs (lead_id, department_id, campaign_id, idempotency_key, trigger_type, status, attempts, max_attempts, run_after, created_at, updated_at) VALUES (?, ?, NULL, 'legacy_day_sales_1', 'auto_new_lead', 'queued', 0, 2, ?, ?, ?)")
+            ->execute([$legacyDayId, $salesId, Clock::utcNow(), Clock::utcNow(), Clock::utcNow()]);
+
+        // 2. At 14:30 IST (daytime), Sales API pushes MUST be rejected (422) and NOT saved, while Parcel still accepts (202)
+        $dayPush = $kernel->handle(new Request('POST', '/api/v1/crm/sales', [], [], [], [
+            'HTTP_AUTHORIZATION' => 'Bearer ' . $salesKey['raw_key'],
+            'HTTP_ACCEPT' => 'application/json',
+        ], json_encode(['external_id' => 'DAY-API-1', 'name' => 'Daytime Rejected', 'phone' => '9876509002'])));
+        $t->assertSame(422, $dayPush->status(), 'Daytime Sales API lead must be rejected outside 7 PM - 9 AM IST');
+        $dayJson = json_decode($dayPush->body(), true);
+        $t->assertTrue(!empty($dayJson['outside_window']), 'Rejection payload must indicate outside_window');
+
+        $parcelDayPush = $kernel->handle(new Request('POST', '/api/v1/crm/parcel-on-the-way', [], [], [], [
+            'HTTP_AUTHORIZATION' => 'Bearer ' . $parcelKey['raw_key'],
+            'HTTP_ACCEPT' => 'application/json',
+        ], json_encode(['external_id' => 'PARCEL-DAY-1', 'name' => 'Parcel Daytime Ok', 'phone' => '9876509003', 'order_id' => 'P-DAY-1', 'tracking_number' => 'AWB-DAY-1'])));
+        $t->assertSame(202, $parcelDayPush->status(), 'Other departments must continue accepting daytime API leads');
+
+        // Dashboard at 14:30 IST must NOT show legacy daytime Sales lead and OrderAutomation/CallDispatch must cancel/skip it
+        $c->orderAutomationService->reconcile(50);
+        $dispDay = $c->dispatchService->dispatchDueJobs(10);
+        $t->assertSame(0, $dispDay['sent'], 'Daytime legacy Sales lead must never be dialed');
+        $dayPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales'], [], [], []));
+        $t->assertTrue(!str_contains($dayPage->body(), 'Daytime Legacy Sales'), 'Daytime Sales lead must not appear in Sales dashboard');
+        $t->assertTrue(!str_contains($dayPage->body(), 'Daytime Rejected'), 'Rejected daytime API lead must not exist in Sales dashboard');
+        $t->assertTrue(str_contains($dayPage->body(), '07:00 PM') && str_contains($dayPage->body(), '09:00 AM'), 'Sales scope bar must show 07:00 PM - 09:00 AM IST window');
+
+        // 3. At 20:15 IST (8:15 PM IST = 14:45 UTC) and 08:15 AM IST (02:45 UTC), Sales API accepts, shows in dashboard, and calls
+        Clock::setTestNowUtc('2026-12-21 14:45:00');
+        $evePush = $kernel->handle(new Request('POST', '/api/v1/crm/sales-customer', [], [], [], [
+            'HTTP_AUTHORIZATION' => 'Bearer ' . $salesKey['raw_key'],
+            'HTTP_ACCEPT' => 'application/json',
+        ], json_encode(['external_id' => 'EVE-API-1', 'name' => 'Evening Sales Buyer', 'phone' => '9876509004'])));
+        $t->assertSame(202, $evePush->status(), 'Evening 8:15 PM IST Sales API lead must be accepted');
+
+        Clock::setTestNowUtc('2026-12-22 02:45:00');
+        $mornPush = $kernel->handle(new Request('POST', '/api/v1/crm/sales-failed-payment', [], [], [], [
+            'HTTP_AUTHORIZATION' => 'Bearer ' . $salesKey['raw_key'],
+            'HTTP_ACCEPT' => 'application/json',
+        ], json_encode(['external_id' => 'MORN-API-1', 'name' => 'Morning Sales Payment', 'phone' => '9876509005'])));
+        $t->assertSame(202, $mornPush->status(), 'Early morning 8:15 AM IST Sales API lead must be accepted');
+
+        // Dashboard shows BOTH night/morning leads, hides legacy daytime lead
+        $nightPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales'], [], [], []));
+        $t->assertTrue(str_contains($nightPage->body(), 'Evening Sales Buyer'), 'Evening 8:15 PM lead must appear in Sales dashboard');
+        $t->assertTrue(str_contains($nightPage->body(), 'Morning Sales Payment'), 'Morning 8:15 AM lead must appear in Sales dashboard');
+        $t->assertTrue(!str_contains($nightPage->body(), 'Daytime Legacy Sales'), 'Daytime lead must still be excluded from Sales dashboard');
+
+        // Dispatch at 08:15 AM IST calls the evening/morning leads cleanly
+        $dispNight = $c->dispatchService->dispatchDueJobs(10);
+        $t->assertSame(2, $dispNight['sent'], 'Both 7 PM - 9 AM Sales leads must dispatch inside the night calling window');
+
+        // 4. At 11:00 AM IST (05:30 UTC), any queued night lead stays waiting for 19:00 - 09:00 window instead of dialing during daytime
+        Clock::setTestNowUtc('2026-12-21 15:00:00'); // 8:30 PM IST
+        $queuedEveLead = (int) $c->ingestionService->ingest(['name' => 'Queued Night Lead', 'phone' => '9876509006', 'source' => 'Client CRM', 'department' => 'Sales'], true, null, 'crm', '127.0.0.1', (int) $salesKey['id'], 'crm')['lead_id'];
+        Clock::setTestNowUtc('2026-12-22 05:30:00'); // 11:00 AM IST
+        $dispLate = $c->dispatchService->dispatchDueJobs(10);
+        $t->assertSame(0, $dispLate['sent'], 'Queued night Sales lead must wait outside 7 PM - 9 AM IST');
+        $waitingErr = (string) $c->db->pdo()->query("SELECT last_error FROM outbound_call_jobs WHERE lead_id = {$queuedEveLead} LIMIT 1")->fetchColumn();
+        $t->assertSame('Waiting for calling window 19:00 - 09:00 IST', $waitingErr);
+    } finally {
+        Clock::setTestNowUtc(null);
+    }
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
