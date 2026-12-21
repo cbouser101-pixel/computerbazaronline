@@ -158,22 +158,18 @@ final class JobRepository
         $queuedReasonStmt = $this->pdo->prepare(
             "SELECT j.`last_error` FROM `outbound_call_jobs` j{$winJoin}
              WHERE j.`department_id` = ? AND j.`status` = 'queued'
-               AND j.`last_error` IS NOT NULL AND TRIM(j.`last_error`) <> ''{$winWhere}
+               AND j.`last_error` IS NOT NULL AND TRIM(j.`last_error`) <> ''
+               AND j.`last_error` NOT LIKE 'Queued — waiting for active call%'
+               AND j.`last_error` NOT LIKE 'Waiting for active call%'
+               AND j.`last_error` NOT LIKE 'Waiting for workspace%'
+               AND j.`last_error` NOT LIKE 'Waiting for 1 CPS%'
+               AND j.`last_error` NOT LIKE 'Carrier busy%'
+               AND j.`last_error` NOT LIKE 'Vozon call failed (HTTP 500)%'
+               AND j.`last_error` NOT LIKE '[r=%'{$winWhere}
              ORDER BY j.`updated_at` DESC, j.`id` DESC LIMIT 1"
         );
         $queuedReasonStmt->execute(array_merge([$departmentId], $winParams));
         $reason = trim((string) ($queuedReasonStmt->fetchColumn() ?: ''));
-
-        if ($reason === '' && $failedCnt > 0) {
-            $failedReasonStmt = $this->pdo->prepare(
-                "SELECT j.`last_error` FROM `outbound_call_jobs` j{$winJoin}
-                 WHERE j.`department_id` = ? AND j.`status` = 'failed'
-                   AND j.`last_error` IS NOT NULL AND TRIM(j.`last_error`) <> ''{$winWhere}
-                 ORDER BY j.`updated_at` DESC, j.`id` DESC LIMIT 1"
-            );
-            $failedReasonStmt->execute(array_merge([$departmentId], $winParams));
-            $reason = trim((string) ($failedReasonStmt->fetchColumn() ?: ''));
-        }
 
         $uncertainReason = '';
         if ($uncertainCnt > 0) {
@@ -433,13 +429,12 @@ final class JobRepository
                 WHERE `status` = 'queued'
                   AND `run_after` > ?
                   AND (
-                      ((`last_error` IS NULL OR `last_error` = '') AND `trigger_type` <> 'feedback_after_completion')
+                      `last_error` LIKE 'Queued — waiting for active call%'
                       OR `last_error` LIKE 'Waiting for active call%'
                       OR `last_error` LIKE 'Waiting for workspace%'
                       OR `last_error` LIKE 'Waiting for 1 CPS%'
                       OR `last_error` LIKE '%429%'
                       OR `last_error` LIKE 'Transient provider%'
-                      OR `last_error` LIKE 'Provider timeout%'
                   )";
         $params = [$now, $now, $now];
         if ($departmentId !== null && $departmentId > 0) {

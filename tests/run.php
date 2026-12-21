@@ -82,7 +82,7 @@ final class FakeVozonClient implements VozonClientInterface
     public function triggerOutboundCall(string $agentId, string $phoneE164, array $metadata = [], string $idempotencyKey = '', string $phoneNumberId = ''): array
     {
         $this->outboundCalls++;
-        $this->outboundRequests[] = ['agent_id' => $agentId, 'phone' => $phoneE164, 'metadata' => $metadata, 'phone_number_id' => $phoneNumberId];
+        $this->outboundRequests[] = ['agent_id' => $agentId, 'phone' => $phoneE164, 'metadata' => $metadata, 'phone_number_id' => $phoneNumberId, 'idempotency_key' => $idempotencyKey];
         if ($this->failNextOutbound) {
             return [
                 'success' => false,
@@ -4596,6 +4596,67 @@ $t->run('Sales KPI equations (Total = Received + Not Received, Received = Intere
         $filtered = $kernel->handle(new Request('GET', '/department', $qParams, [], [], []));
         $t->assertTrue(str_contains($filtered->body(), $expected . ' matching record(s)'), 'Sales card ' . trim($card[2]) . " ({$expected}) must match opened list");
     }
+});
+
+$t->run('Vozon nested call envelope unwrap, retry idempotency keys, and clean Sales queue banner prevent HTTP 500 cascades', function () use ($root, $t): void {
+    // 1. VozonClient::unwrapCallPayload & extractCallId handle all nested Vozon response envelopes
+    $env1 = ['success' => true, 'data' => ['_id' => '6b293ef25ebce33035a00001', 'status' => 'in-progress']];
+    $u1 = \LeadOps\Infrastructure\Vozon\VozonClient::unwrapCallPayload($env1);
+    $t->assertSame('6b293ef25ebce33035a00001', \LeadOps\Infrastructure\Vozon\VozonClient::extractCallId($env1, $u1));
+    $t->assertSame('in-progress', $u1['status']);
+
+    $env2 = ['success' => true, 'data' => ['call' => ['_id' => '6b293ef25ebce33035a00002', 'status' => 'completed']]];
+    $u2 = \LeadOps\Infrastructure\Vozon\VozonClient::unwrapCallPayload($env2);
+    $t->assertSame('6b293ef25ebce33035a00002', \LeadOps\Infrastructure\Vozon\VozonClient::extractCallId($env2, $u2));
+    $t->assertSame('completed', $u2['status']);
+
+    // 2. Retries after HTTP 500 use attempt-scoped Idempotency-Key, respect Retry After delay (not prematurely woken), and never show raw HTTP 500 on Sales Queue banner
+    $vozon = new FakeVozonClient();
+    $vozon->agents = [['id' => 'agent_sales_env', 'name' => 'Sales', 'status' => 'Live', 'phone' => '+918071583002']];
+    $vozon->phoneNumbers = [['id' => 'pn_senv', 'number' => '+918071583002', 'direction' => 'Both', 'agent_id' => 'agent_sales_env', 'agent_name' => 'Sales', 'status' => 'Ready']];
+    [$c] = makeTestContainer($root, $vozon);
+    $c->dispatchService->configurePacing(0, static function (): void {}, sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'pace_500_' . bin2hex(random_bytes(4)) . '.json', 1, 3);
+    $_SESSION = [];
+    $c->userRepo->create('env500_admin', 'env500@test.local', 'Env500 Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('env500_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+
+    $salesId = (int) $c->deptRepo->findByName('Sales')['id'];
+    $c->deptRepo->updateSettings($salesId, '00:00', '23:59', 'agent_sales_env', true, 2, 10);
+
+    $l1 = (int) $c->ingestionService->ingest(['name' => 'Retry Lead 1', 'phone' => '9876600001', 'source' => 'Client CRM', 'department' => 'Sales'], true)['lead_id'];
+    $l2 = (int) $c->ingestionService->ingest(['name' => 'Ready Lead 2', 'phone' => '9876600002', 'source' => 'Client CRM', 'department' => 'Sales'], true)['lead_id'];
+
+    // Attempt 1 on l1 fails with HTTP 500 -> scheduled retry in 10 min, l2 stays ready
+    $vozon->failNextOutbound = true;
+    $vozon->nextHttpCode = 500;
+    $vozon->nextError = 'The server could not complete this request.';
+    $c->dispatchService->dispatchDueJobs(1);
+    $t->assertSame(1, $vozon->outboundCalls);
+    $firstKey = (string) ($vozon->outboundRequests[0]['idempotency_key'] ?? '');
+    $t->assertTrue($firstKey !== '', 'First attempt must send base idempotency key');
+
+    // Concurrency slot unlock must NOT prematurely wake l1's scheduled retry
+    $c->jobRepo->releaseConcurrencyWaitingJobs($salesId);
+    $j1Row = $c->db->pdo()->query("SELECT status, attempts, run_after, last_error FROM outbound_call_jobs WHERE lead_id = {$l1} LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+    $t->assertSame('queued', $j1Row['status']);
+    $t->assertSame(1, (int) $j1Row['attempts']);
+    $t->assertTrue($j1Row['run_after'] > Clock::utcAfterSeconds(60), 'Scheduled carrier retry must not be prematurely woken by concurrency release');
+
+    // Queue summary & Sales banner must NOT display raw HTTP 500 panic error while queue runs
+    $qSum = $c->jobRepo->departmentQueueSummary($salesId);
+    $t->assertSame('', $qSum['waiting_reason'], 'Scheduled carrier retry must not pollute waiting_reason with HTTP 500 error');
+    $pageHtml = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales'], [], [], []))->body();
+    $t->assertTrue(!str_contains($pageHtml, 'HTTP 500') && !str_contains($pageHtml, 'The server could not complete this request'), 'Sales page must never show raw HTTP 500 banner text');
+
+    // Clear cooldown & advance l1 run_after to simulate Retry After elapsed -> attempt 2 uses distinct attempt-scoped Idempotency-Key and succeeds
+    $c->dispatchService->configurePacing(0, static function (): void {}, sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'pace_500_b_' . bin2hex(random_bytes(4)) . '.json', 1, 3);
+    $vozon->failNextOutbound = false;
+    $c->db->pdo()->prepare('UPDATE outbound_call_jobs SET run_after = ? WHERE lead_id = ?')->execute([Clock::utcAfterSeconds(-5), $l1]);
+    $d2 = $c->dispatchService->dispatchDueJobs(1);
+    $t->assertSame(1, $d2['sent']);
+    $secondKey = (string) ($vozon->outboundRequests[1]['idempotency_key'] ?? '');
+    $t->assertTrue($secondKey !== $firstKey && str_starts_with($secondKey, $firstKey . ':a2'), 'Retry attempt must send distinct attempt-scoped Idempotency-Key');
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

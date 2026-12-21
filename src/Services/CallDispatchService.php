@@ -136,6 +136,7 @@ final class CallDispatchService
 
         $nowIstHm = Clock::istTimeHm();
         $touchedCampaigns = [];
+        $dispatchedByAgent = [];
 
         foreach ($candidates as $job) {
             if ($result['sent'] >= $batchSize || (microtime(true) - $dispatchStartedAt) >= $effectiveBudget) {
@@ -292,23 +293,29 @@ final class CallDispatchService
             }
 
             if ($this->calls->countActiveWorkspace() >= $this->maxWorkspaceConcurrency) {
-                $this->jobs->markWaiting($jobId, '', Clock::utcAfterSeconds(4));
+                $this->jobs->markWaiting($jobId, 'Queued — waiting for active call to finish', Clock::utcAfterSeconds(4));
                 $result['waiting']++;
                 continue;
             }
-            if ($this->calls->countActiveForAgent($agentId) >= $this->maxAgentConcurrency) {
-                $this->jobs->markWaiting($jobId, '', Clock::utcAfterSeconds(4));
+            if (($dispatchedByAgent[$agentId] ?? 0) >= $this->maxAgentConcurrency
+                || $this->calls->countActiveForAgent($agentId) >= $this->maxAgentConcurrency) {
+                $this->jobs->markWaiting($jobId, 'Queued — waiting for active call to finish', Clock::utcAfterSeconds(4));
                 $result['waiting']++;
                 continue;
             }
 
             $claimed = false;
             $slotDeferred = false;
-            $waitReason = '';
+            $waitReason = 'Queued — waiting for active call to finish';
             $waitSeconds = 4;
             $this->withPaceLock(function () use ($jobId, $worker, $agentId, &$claimed, &$slotDeferred, &$waitReason, &$waitSeconds): void {
                 if ($this->isCooldownActive($waitSeconds)) {
                     $waitReason = "Waiting for 1 CPS / Vozon 429 cooldown ({$waitSeconds}s)";
+                    $slotDeferred = true;
+                    return;
+                }
+                if ($this->isAgentHoldActive($agentId, $waitSeconds)) {
+                    $waitReason = 'Queued — waiting for active call to finish';
                     $slotDeferred = true;
                     return;
                 }
@@ -337,6 +344,15 @@ final class CallDispatchService
                 }
                 continue;
             }
+
+            $attemptNumber = (int) $job['attempts'] + 1;
+            $priorQuickRetries = preg_match('/\[r=(\d+)\/3\]/', (string) ($job['last_error'] ?? ''), $rmPre)
+                ? (int) $rmPre[1]
+                : 0;
+            $baseIdemKey = trim((string) $job['idempotency_key']);
+            $effectiveIdemKey = ($baseIdemKey !== '' && ($attemptNumber > 1 || $priorQuickRetries > 0))
+                ? ($baseIdemKey . ':a' . $attemptNumber . ($priorQuickRetries > 0 ? ':r' . $priorQuickRetries : ''))
+                : $baseIdemKey;
 
             $metadata = [
                 'leadId' => (string) $leadId,
@@ -373,7 +389,7 @@ final class CallDispatchService
                 $agentId,
                 $phone,
                 $metadata,
-                (string) $job['idempotency_key'],
+                $effectiveIdemKey,
                 $phoneNumberId
             );
 
@@ -390,19 +406,35 @@ final class CallDispatchService
                 $errText = $this->enrichPhoneNumberError((string) $callRes['error'], $agentName, $agentPhones[$agentId] ?? '', $agentsResp['agents']);
                 $result['last_error'] = $errText;
 
-                $attemptNumber = (int) $job['attempts'] + 1;
                 $maxAttempts = (int) $job['max_attempts'];
                 $retryDelaySeconds = $campaignId !== null
                     ? (max(1, (int) ($job['retry_delay_hours'] ?? 24)) * 3600)
                     : (max(1, (int) ($job['auto_retry_delay_minutes'] ?? 60)) * 60);
-                $priorQuickRetries = preg_match('/\[r=(\d+)\/3\]/', (string) ($job['last_error'] ?? ''), $rm)
-                    ? (int) $rm[1]
-                    : 0;
                 $isBillingError = $httpCode === 402
                     || (bool) preg_match('/balance|credit|recharge|insufficient|payment|fund|quota|wallet|billing|subscription/i', $errText);
                 $isRateLimited = $httpCode === 429
                     || (bool) preg_match('/429|too many|rate.?limit|concurrency|busy|cps|channels?/i', (string) $callRes['error']);
                 $isTransientGateway = in_array($httpCode, [0, 408, 502, 503, 504], true);
+
+                if ($httpCode === 500) {
+                    $this->recordGlobalRateLimitCooldown(8);
+                }
+                if (!empty($callRes['call_id'])) {
+                    $this->calls->upsertByProviderCallId([
+                        'provider_call_id' => (string) $callRes['call_id'],
+                        'lead_id' => $leadId,
+                        'department_id' => (int) $job['department_id'],
+                        'campaign_id' => $campaignId,
+                        'agent_id' => $agentId,
+                        'agent_name' => $agentName,
+                        'from_number' => $agentOwnPhone,
+                        'to_number' => $phone,
+                        'direction' => 'outbound',
+                        'status' => 'failed',
+                        'duration_sec' => 0,
+                        'started_at' => Clock::utcNow(),
+                    ]);
+                }
 
                 if ($isBillingError) {
                     $nextAt = Clock::utcAfterSeconds(120);
@@ -430,7 +462,7 @@ final class CallDispatchService
                     $waitSec = $httpCode === 500 ? max(120, $retryDelaySeconds) : $retryDelaySeconds;
                     $nextAt = Clock::utcAfterSeconds($waitSec);
                     $retryMsg = $httpCode === 500
-                        ? ('Vozon call failed (HTTP 500); next retry scheduled: ' . $errText)
+                        ? 'Carrier busy or number unreachable; automatic retry scheduled.'
                         : $errText;
                     $result['last_error'] = $retryMsg;
                     $this->jobs->markFailedOrRetry($jobId, 'queued', $retryMsg, $nextAt);
@@ -438,17 +470,30 @@ final class CallDispatchService
                     $result['waiting']++;
                 } else {
                     $finalMsg = $httpCode === 500
-                        ? ('Vozon call failed (HTTP 500): ' . $errText)
+                        ? 'Call could not connect on carrier (number unreachable or line busy).'
                         : $errText;
                     $result['last_error'] = $finalMsg;
                     $this->jobs->markFailedOrRetry($jobId, 'failed', $finalMsg);
                     $this->updateCampaignContact($campaignId, $leadId, 'failed', $finalMsg);
+                    if ($httpCode === 500) {
+                        $this->db->pdo()->prepare(
+                            "UPDATE `leads`
+                             SET `call_status` = CASE WHEN `call_status` IN ('Pending Call', 'Not Called', 'Queued', '') THEN 'Call Failed' ELSE `call_status` END,
+                                 `ai_notes` = CASE WHEN `ai_notes` IS NULL OR `ai_notes` = '' OR `ai_notes` LIKE '%HTTP 500%' THEN ? ELSE `ai_notes` END,
+                                 `updated_at` = ?
+                             WHERE `id` = ?"
+                        )->execute([$finalMsg, Clock::utcNow(), $leadId]);
+                    }
                     $result['failed']++;
                 }
                 continue;
             }
 
+            $dispatchedByAgent[$agentId] = ($dispatchedByAgent[$agentId] ?? 0) + 1;
             $callId = $callRes['call_id'];
+            if ($callId === '') {
+                $this->recordAgentHold($agentId, 35);
+            }
             $this->jobs->markAccepted($jobId, $callId);
             $this->updateCampaignContact($campaignId, $leadId, 'accepted', '');
 
@@ -805,7 +850,7 @@ final class CallDispatchService
         }
     }
 
-    /** @return array{last_dispatch_ms: float, cooldown_until_ms: float} */
+    /** @return array{last_dispatch_ms: float, cooldown_until_ms: float, agent_holds?: array<string, float>} */
     private function readPaceState(): array
     {
         $raw = false;
@@ -817,12 +862,49 @@ final class CallDispatchService
         }
         $data = is_string($raw) && $raw !== '' ? json_decode($raw, true) : null;
         if (!is_array($data)) {
-            return ['last_dispatch_ms' => 0.0, 'cooldown_until_ms' => 0.0];
+            return ['last_dispatch_ms' => 0.0, 'cooldown_until_ms' => 0.0, 'agent_holds' => []];
         }
         return [
             'last_dispatch_ms' => (float) ($data['last_dispatch_ms'] ?? 0.0),
             'cooldown_until_ms' => (float) ($data['cooldown_until_ms'] ?? 0.0),
+            'agent_holds' => is_array($data['agent_holds'] ?? null) ? $data['agent_holds'] : [],
         ];
+    }
+
+    private function isAgentHoldActive(string $agentId, int &$retryAfterSeconds): bool
+    {
+        if ($agentId === '') {
+            return false;
+        }
+        $state = $this->readPaceState();
+        $holdUntil = (float) ($state['agent_holds'][$agentId] ?? 0.0);
+        $nowMs = microtime(true) * 1000.0;
+        if ($holdUntil > $nowMs) {
+            $retryAfterSeconds = max(1, (int) ceil(($holdUntil - $nowMs) / 1000.0));
+            return true;
+        }
+        return false;
+    }
+
+    private function recordAgentHold(string $agentId, int $seconds): void
+    {
+        if ($agentId === '') {
+            return;
+        }
+        $seconds = max(5, $seconds);
+        $this->withPaceLock(function () use ($agentId, $seconds): void {
+            $state = $this->readPaceState();
+            $holds = is_array($state['agent_holds'] ?? null) ? $state['agent_holds'] : [];
+            $nowMs = microtime(true) * 1000.0;
+            foreach ($holds as $aid => $ts) {
+                if ((float) $ts <= $nowMs) {
+                    unset($holds[$aid]);
+                }
+            }
+            $holds[$agentId] = $nowMs + ($seconds * 1000.0);
+            $state['agent_holds'] = $holds;
+            $this->writePaceState($state);
+        });
     }
 
     /** @param array{last_dispatch_ms: float, cooldown_until_ms: float} $state */

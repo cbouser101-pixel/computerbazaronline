@@ -308,6 +308,57 @@ final class VozonClient implements VozonClientInterface
         }
     }
 
+    /**
+     * Unwraps Vozon API call response envelopes ({data: {call: ...}}, {data: {...}}, {call: ...}).
+     *
+     * @param array<string, mixed> $raw
+     * @return array<string, mixed>
+     */
+    public static function unwrapCallPayload(array $raw): array
+    {
+        if (isset($raw['call']) && is_array($raw['call'])) {
+            return $raw['call'];
+        }
+        if (isset($raw['data']) && is_array($raw['data'])) {
+            if (isset($raw['data']['call']) && is_array($raw['data']['call'])) {
+                return $raw['data']['call'];
+            }
+            if (isset($raw['data']['data']) && is_array($raw['data']['data'])) {
+                return $raw['data']['data'];
+            }
+            return $raw['data'];
+        }
+        if (isset($raw['payload']) && is_array($raw['payload'])) {
+            if (isset($raw['payload']['call']) && is_array($raw['payload']['call'])) {
+                return $raw['payload']['call'];
+            }
+            return $raw['payload'];
+        }
+        return $raw;
+    }
+
+    /**
+     * @param array<string, mixed> $raw
+     * @param array<string, mixed> $callData
+     */
+    public static function extractCallId(array $raw, array $callData): string
+    {
+        foreach ([$callData, $raw['data'] ?? [], $raw] as $candidate) {
+            if (!is_array($candidate)) {
+                continue;
+            }
+            foreach (['id', 'callId', 'call_id', '_id'] as $key) {
+                if (isset($candidate[$key]) && is_scalar($candidate[$key])) {
+                    $val = trim((string) $candidate[$key]);
+                    if ($val !== '') {
+                        return $val;
+                    }
+                }
+            }
+        }
+        return '';
+    }
+
     public function triggerOutboundCall(string $agentId, string $phoneE164, array $metadata = [], string $idempotencyKey = '', string $phoneNumberId = ''): array
     {
         $payload = [
@@ -323,10 +374,9 @@ final class VozonClient implements VozonClientInterface
             $headers[] = 'Idempotency-Key: ' . $idempotencyKey;
         }
         $res = $this->request('POST', 'calls/outbound', $payload, $headers);
-        $callData = isset($res['data']['call']) && is_array($res['data']['call'])
-            ? $res['data']['call']
-            : ($res['data'] ?? []);
-        $callId = (string) ($callData['id'] ?? ($callData['callId'] ?? ($callData['_id'] ?? '')));
+        $rawBody = is_array($res['data'] ?? null) ? $res['data'] : [];
+        $callData = self::unwrapCallPayload($rawBody);
+        $callId = self::extractCallId($rawBody, $callData);
 
         return [
             'success' => $res['success'],
@@ -341,9 +391,8 @@ final class VozonClient implements VozonClientInterface
     public function getCall(string $callId): array
     {
         $res = $this->request('GET', 'calls/' . rawurlencode($callId));
-        $call = isset($res['data']['call']) && is_array($res['data']['call'])
-            ? $res['data']['call']
-            : (isset($res['data']['data']) && is_array($res['data']['data']) ? $res['data']['data'] : ($res['data'] ?? []));
+        $rawBody = is_array($res['data'] ?? null) ? $res['data'] : [];
+        $call = self::unwrapCallPayload($rawBody);
         return [
             'success' => $res['success'],
             'http_code' => $res['http_code'],
