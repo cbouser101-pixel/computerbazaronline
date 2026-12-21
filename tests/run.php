@@ -4381,5 +4381,96 @@ $t->run('Failed payment accepts phone-only payload and /api/v1/payments/done upd
     }
 });
 
+$t->run('HTTP 500 stops bounded by max_attempts without looping and Sales renders Interested & Not Interested cards', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents[] = ['id' => 'agent_sales_500', 'name' => 'Sales', 'status' => 'Live', 'phone' => '+918071583002'];
+    $vozon->phoneNumbers[] = ['id' => 'pn_s500', 'number' => '+918071583002', 'direction' => 'Both', 'agent_id' => 'agent_sales_500', 'agent_name' => 'Sales', 'status' => 'Ready'];
+    [$c] = makeTestContainer($root, $vozon);
+    $_SESSION = [];
+    $uid = $c->userRepo->create('s500_admin', 's500@test.local', 'S500 Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('s500_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+
+    $salesDept = $c->deptRepo->findByName('Sales');
+    $salesId = (int) $salesDept['id'];
+    $c->deptRepo->updateSettings($salesId, '00:00', '23:59', 'agent_sales_500', true);
+
+    $leadId = (int) $c->ingestionService->ingest(['name' => 'Sales 500 Lead', 'phone' => '9876550001', 'source' => 'Client CRM', 'department' => 'Sales'], true)['lead_id'];
+
+    // First HTTP 500 counts attempt 1 and reschedules with >= 120s backoff (not infinite attempts=0 loop)
+    $vozon->failNextOutbound = true;
+    $vozon->nextHttpCode = 500;
+    $vozon->nextError = 'The server could not complete this request.';
+    $c->db->pdo()->prepare('UPDATE outbound_call_jobs SET max_attempts = 1 WHERE lead_id = ?')->execute([$leadId]);
+    $d1 = $c->dispatchService->dispatchDueJobs(10);
+    $t->assertSame(1, $d1['failed'], 'HTTP 500 on max_attempts=1 must stop as failed instead of looping forever');
+    $t->assertSame(1, $vozon->outboundCalls);
+    $jobRow = $c->db->pdo()->query("SELECT status, attempts FROM outbound_call_jobs WHERE lead_id = {$leadId} LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+    $t->assertSame('failed', $jobRow['status']);
+    $t->assertSame(1, (int) $jobRow['attempts'], 'HTTP 500 must increment attempts');
+
+    // Excess recent-call circuit breaker prevents dialing any lead that already had >= 3 outbound calls in the last hour
+    $loopLead = (int) $c->ingestionService->ingest(['name' => 'Loop Breaker', 'phone' => '9876550002', 'source' => 'Client CRM', 'department' => 'Sales'], true)['lead_id'];
+    for ($i = 1; $i <= 4; $i++) {
+        $c->callRepo->upsertByProviderCallId(['provider_call_id' => 'loop_c_' . $i, 'lead_id' => $loopLead, 'department_id' => $salesId, 'direction' => 'outbound', 'status' => 'failed', 'started_at' => Clock::utcNow()]);
+    }
+    $beforeBreak = $vozon->outboundCalls;
+    $c->dispatchService->dispatchDueJobs(10);
+    $t->assertSame($beforeBreak, $vozon->outboundCalls, 'Circuit breaker must stop already-looping lead immediately');
+
+    // Sales page shows both INTERESTED and NOT INTERESTED KPI cards AND quick card buttons
+    $salesPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales'], [], [], []));
+    $t->assertSame(200, $salesPage->status());
+    $t->assertTrue(str_contains($salesPage->body(), 'INTERESTED') && str_contains($salesPage->body(), 'NOT INTERESTED'), 'Sales KPI strip must show both INTERESTED and NOT INTERESTED');
+    $t->assertTrue(str_contains($salesPage->body(), 'value="Interested"') && str_contains($salesPage->body(), 'value="Not Interested"'), 'Each Sales card must render Interested & Not Interested buttons');
+});
+
+$t->run('Sales and Field Payment AI distinguish Interested buyers from Order Done both via OpenAI and Vozon transcript sync', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents = [['id' => 'agent_sales_ai', 'name' => 'Sales', 'status' => 'Live', 'phone' => '+918071583002']];
+    $vozon->phoneNumbers = [['id' => 'pn_sai', 'number' => '+918071583002', 'direction' => 'Both', 'agent_id' => 'agent_sales_ai', 'agent_name' => 'Sales', 'status' => 'Ready']];
+    [$c] = makeTestContainer($root, $vozon);
+    $salesId = (int) $c->deptRepo->findByName('Sales')['id'];
+    $fpId = (int) $c->deptRepo->findByName('Field Payment')['id'];
+    $c->deptRepo->updateSettings($salesId, '00:00', '23:59', 'agent_sales_ai', true);
+
+    // 1. Even if GPT returns recommended_stage="Order Done" or "Call Received" when interest="interested" without payment confirmation, Sales & Field Payment must land in Interested
+    $sLead = (int) $c->ingestionService->ingest(['name' => 'Interested Sales Buyer', 'phone' => '9876560001', 'source' => 'Client CRM', 'department' => 'Sales'], false)['lead_id'];
+    $fpLead = (int) $c->ingestionService->ingest(['name' => 'Interested FailedPay Link', 'phone' => '9876560002', 'source' => 'Client CRM', 'department' => 'Field Payment'], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET vozon_call_id = 'sai_1' WHERE id = ?")->execute([$sLead]);
+    $c->db->pdo()->prepare("UPDATE leads SET vozon_call_id = 'fpai_1' WHERE id = ?")->execute([$fpLead]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'sai_1', 'lead_id' => $sLead, 'department_id' => $salesId, 'status' => 'completed', 'duration_seconds' => 60,
+        'transcription' => "Agent: Laptop lena hai?\nCustomer: Haan Dell i5 ka price aur details WhatsApp pe bhej do.", 'started_at' => Clock::utcNow(),
+    ]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'fpai_1', 'lead_id' => $fpLead, 'department_id' => $fpId, 'status' => 'completed', 'duration_seconds' => 55,
+        'transcription' => "Agent: Payment link bheju?\nCustomer: Haan WhatsApp pe link bhej do shaam ko dekhunga.", 'started_at' => Clock::utcNow(),
+    ]);
+    $aiSvc = new \LeadOps\Services\OpenAiCallAnalysisService($c->db->pdo(), $c->logger, 'test-key', 'gpt-4.1-mini', static function (): array {
+        return ['status' => 'completed', 'output' => [['content' => [['type' => 'output_text', 'text' => json_encode([
+            'summary' => 'Customer wants pricing/link on WhatsApp.', 'interest' => 'interested', 'interview_ready' => 'unclear',
+            'reason' => 'Asked for details on WhatsApp', 'candidate_name' => '', 'city' => '', 'branch' => '',
+            'interview_notes' => '', 'slot_agreed' => false, 'interview_date' => '', 'interview_time' => '',
+            'feedback_status' => '', 'recommended_stage' => 'Order Done', 'interested_product' => 'Dell i5', 'budget' => '30000', 'customer_requirement' => 'Send WhatsApp details',
+        ])]]]]];
+    });
+    $t->assertSame(2, $aiSvc->processPending(10));
+    $t->assertSame('Interested', $c->leadRepo->findById($sLead)['department_stage'], 'Non-paid interested Sales buyer must classify as Interested, not Order Done');
+    $t->assertSame('Interested', $c->leadRepo->findById($fpLead)['department_stage'], 'Failed Payment link request must classify as Interested until paid');
+
+    // 2. Direct Vozon sync without OpenAI also detects Hindi Sales interest as Interested
+    $sSyncLead = (int) $c->ingestionService->ingest(['name' => 'Sync Sales Buyer', 'phone' => '9876560003', 'source' => 'Client CRM', 'department' => 'Sales'], false)['lead_id'];
+    $vozon->listedCallsByAgent['agent_sales_ai'] = [[
+        'id' => 'vz_sales_int_1', 'agentId' => 'agent_sales_ai', 'status' => 'completed', 'durationSeconds' => 50,
+        'callerNumber' => '+918071583002', 'calledNumber' => '+919876560003', 'startedAt' => gmdate('c'),
+        'transcription' => "Agent: Aapko laptop chahiye?\nCustomer: Haan laptop lena hai price batao aur WhatsApp pe bhej do.",
+        'metadata' => ['leadId' => (string) $sSyncLead, 'department' => 'Sales'],
+    ]];
+    $vozon->detailCalls['vz_sales_int_1'] = $vozon->listedCallsByAgent['agent_sales_ai'][0];
+    $c->syncService->syncIncremental(true);
+    $t->assertSame('Interested', $c->leadRepo->findById($sSyncLead)['department_stage'], 'Vozon sync must classify Hindi Sales buyer interest into Interested');
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

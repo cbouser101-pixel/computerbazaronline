@@ -120,10 +120,10 @@ final class CallClassifier
             ) {
                 return 'Not Interested';
             }
-            if (preg_match('/\b(i am interested|i\'m interested|interested in (?:the|this|your) (?:job|role|position)|schedule (?:an )?interview|available for interview|please send (?:the )?details)\b/iu', $candidateText)
-                || preg_match('/\b(?:han|haan|hanji|ji|yes|ok|okay|theek)\b.{0,40}\b(?:interested|aa\s*jaunga|aa\s*jaaunga|aaunga|aunga|aa\s*sakta|kar\s*lunga|karunga|dunga|de\s*dunga|interview|join)\b/iu', $candidateText)
-                || preg_match('/\b(?:interview\s+(?:de(?:na|ne|ga|nga)|ke\s+liye|kab|kahan|kaha|aana|aa\s*jaunga|aaunga)|kal\s+(?:aa\s*jaunga|aaunga|aa\s*sakta|milte)|aaj\s+(?:aa\s*jaunga|aaunga)|location\s+bhej|address\s+bhej|job\s+(?:chahiye|karna|karni)|interested\s+(?:hu|hoon|hun))\b/iu', $candidateText)
-                || preg_match('/(हाँ.*इंटरेस्टेड|इंटरव्यू.*(?:आ|दूँ|आऊँ|देना|दूँगा|दूंगा|कब|कहाँ|लोकेशन)|मैं तैयार|इंटरेस्टेड हूँ|इंटरेस्टेड हूं|मेरे को जॉब|मुझे जॉब|जॉब के लिए अप्लाई|जॉब चाहिए|नौकरी\s*(?:चाहिए|करनी|करना)|अभी आ रहा|ऑफिस\s*(?:आ|कब|कहाँ)|आ जाऊंगा|आ जाऊँगा|आ सकता हूँ|कल.*आऊंगा)/u', $candidateText)
+            if (preg_match('/\b(i am interested|i\'m interested|interested in (?:the|this|your) (?:job|role|position|laptop|product|order)|schedule (?:an )?interview|available for interview|please send (?:the )?(?:details|link|price|catalogue|location))\b/iu', $candidateText)
+                || preg_match('/\b(?:han|haan|hanji|ji|yes|ok|okay|theek)\b.{0,40}\b(?:interested|aa\s*jaunga|aa\s*jaaunga|aaunga|aunga|aa\s*sakta|kar\s*lunga|karunga|dunga|de\s*dunga|interview|join|lena\s*hai|chahiye|bhej\s*do|kar\s*do|dekhna\s*hai|visit)\b/iu', $candidateText)
+                || preg_match('/\b(?:interview\s+(?:de(?:na|ne|ga|nga)|ke\s+liye|kab|kahan|kaha|aana|aa\s*jaunga|aaunga)|kal\s+(?:aa\s*jaunga|aaunga|aa\s*sakta|milte)|aaj\s+(?:aa\s*jaunga|aaunga)|location\s+bhej|address\s+bhej|link\s+bhej|details\s+bhej|price\s+batao|laptop\s+(?:chahiye|lena|kharid)|payment\s+link|whatsapp\s+(?:pe|par)\s+bhej|job\s+(?:chahiye|karna|karni)|interested\s+(?:hu|hoon|hun))\b/iu', $candidateText)
+                || preg_match('/(हाँ.*इंटरेस्टेड|इंटरव्यू.*(?:आ|दूँ|आऊँ|देना|दूँगा|दूंगा|कब|कहाँ|लोकेशन)|मैं तैयार|इंटरेस्टेड हूँ|इंटरेस्टेड हूं|मेरे को जॉब|मुझे जॉब|जॉब के लिए अप्लाई|जॉब चाहिए|नौकरी\s*(?:चाहिए|करनी|करना)|अभी आ रहा|ऑफिस\s*(?:आ|कब|कहाँ)|आ जाऊंगा|आ जाऊँगा|आ सकता हूँ|कल.*आऊंगा|लैपटॉप\s*(?:चाहिए|लेना|खरीद|देखना)|लिंक\s*भेज|व्हाट्सएप\s*(?:पे|पर)\s*भेज|प्राइस\s*बताओ|रेट\s*बताओ|डिटेल्स\s*भेज)/u', $candidateText)
             ) {
                 return 'Interview Interested';
             }

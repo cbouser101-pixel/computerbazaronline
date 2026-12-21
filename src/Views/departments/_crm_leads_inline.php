@@ -168,6 +168,24 @@ $phoneCallCounts = $phoneCallCounts ?? [];
                 </div>
                 <div class="call-log-actions hr-activity-actions" aria-label="Actions for <?= $e((string) $lead['name']) ?>">
                     <?php if ($canEditLead): ?>
+                        <?php
+                        $rowDeptName = (string) ($lead['department_name'] ?? $deptName);
+                        if ($rowDeptName === 'HR Calling'): ?>
+                            <form method="POST" action="/department/stage" class="inline-form">
+                                <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                                <input type="hidden" name="department" value="<?= $e($rowDeptName) ?>">
+                                <input type="hidden" name="lead_id" value="<?= $lid ?>">
+                                <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+                                <button type="submit" name="department_stage" value="Interview Interested" class="btn btn-sm <?= $st === 'Interview Interested' ? 'btn-success' : 'btn-secondary' ?>">Interested</button>
+                            </form>
+                            <form method="POST" action="/department/stage" class="inline-form">
+                                <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                                <input type="hidden" name="department" value="<?= $e($rowDeptName) ?>">
+                                <input type="hidden" name="lead_id" value="<?= $lid ?>">
+                                <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+                                <button type="submit" name="department_stage" value="Not Interested" class="btn btn-sm <?= $st === 'Not Interested' ? 'btn-danger' : 'btn-secondary' ?>">Not Interested</button>
+                            </form>
+                        <?php endif; ?>
                         <div class="status-menu-wrap">
                             <button
                                 type="button"

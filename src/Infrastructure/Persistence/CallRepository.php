@@ -716,6 +716,19 @@ final class CallRepository
         return $activeCalls + (int) $jobStmt->fetchColumn();
     }
 
+    public function countRecentOutboundForLead(int $leadId, int $withinSeconds = 3600): int
+    {
+        $cutoff = Clock::utcAfterSeconds(-max(60, $withinSeconds));
+        $stmt = $this->pdo->prepare(
+            "SELECT COUNT(*) FROM `calls`
+             WHERE `lead_id` = ? AND `deleted_at` IS NULL
+               AND `direction` = 'outbound'
+               AND COALESCE(NULLIF(`started_at`, ''), `created_at`) >= ?"
+        );
+        $stmt->execute([$leadId, $cutoff]);
+        return (int) $stmt->fetchColumn();
+    }
+
     /**
      * Normalize a phone number to a lookup key (last 10 digits when >= 10 digits, else all digits).
      */

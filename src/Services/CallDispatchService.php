@@ -247,6 +247,18 @@ final class CallDispatchService
                 continue;
             }
 
+            if ($campaignId === null) {
+                $jobMaxAttempts = max(1, (int) ($job['max_attempts'] ?? 1));
+                $recentAttempts = $this->calls->countRecentOutboundForLead($leadId, 3600);
+                if ($recentAttempts >= max(3, $jobMaxAttempts + 1)) {
+                    $stopMsg = "Stopped automatic retry after {$recentAttempts} recent outbound call attempts on this number.";
+                    $this->jobs->markFailedOrRetry($jobId, 'failed', $stopMsg);
+                    $result['failed']++;
+                    $result['last_error'] = $stopMsg;
+                    continue;
+                }
+            }
+
             $agentName = $liveAgents[$agentId];
             $phoneNumberId = (string) ($resolvedPhone['id'] ?? '');
             $agentOwnPhone = trim((string) ($agentPhones[$agentId] ?? '')) !== ''
@@ -320,8 +332,17 @@ final class CallDispatchService
             }
             $customFields = OrderWorkflow::voiceVariables((string) $job['department_name'], $orderFields);
             if (is_array($customFields) && $customFields !== []) {
-                $metadata['customFields'] = $customFields;
-                $metadata['variables'] = $customFields;
+                $cleanVars = [];
+                foreach ($customFields as $ck => $cv) {
+                    if ($cv === null || (!is_scalar($cv) && !is_bool($cv))) {
+                        continue;
+                    }
+                    $cleanVars[$ck] = is_string($cv) ? mb_substr($cv, 0, 500) : $cv;
+                }
+                if ($cleanVars !== []) {
+                    $metadata['customFields'] = $cleanVars;
+                    $metadata['variables'] = $cleanVars;
+                }
             }
             if ($campaignId !== null) {
                 $metadata['campaignId'] = (string) $campaignId;
@@ -356,40 +377,54 @@ final class CallDispatchService
                 $retryDelaySeconds = $campaignId !== null
                     ? (max(1, (int) ($job['retry_delay_hours'] ?? 24)) * 3600)
                     : (max(1, (int) ($job['auto_retry_delay_minutes'] ?? 60)) * 60);
+                $priorQuickRetries = preg_match('/\[r=(\d+)\/3\]/', (string) ($job['last_error'] ?? ''), $rm)
+                    ? (int) $rm[1]
+                    : 0;
                 $isBillingError = $httpCode === 402
                     || (bool) preg_match('/balance|credit|recharge|insufficient|payment|fund|quota|wallet|billing|subscription/i', $errText);
                 $isRateLimited = $httpCode === 429
                     || (bool) preg_match('/429|too many|rate.?limit|concurrency|busy|cps|channels?/i', (string) $callRes['error']);
-                $isTransientHttp = $httpCode === 0 || $httpCode === 408 || $httpCode >= 500;
+                $isTransientGateway = in_array($httpCode, [0, 408, 502, 503, 504], true);
 
                 if ($isBillingError) {
                     $nextAt = Clock::utcAfterSeconds(120);
                     $this->jobs->markFailedOrRetry($jobId, 'queued', $errText, $nextAt);
                     $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $errText, $nextAt);
                     $result['waiting']++;
-                } elseif ($isRateLimited) {
+                } elseif ($isRateLimited && $priorQuickRetries < 3) {
                     $this->recordGlobalRateLimitCooldown(20);
-                    $busyMsg = 'Vozon busy / 429 rate limit; retrying in 20s: ' . $errText;
+                    $nextRetryTag = '[r=' . ($priorQuickRetries + 1) . '/3]';
+                    $busyMsg = $nextRetryTag . ' Vozon busy / 429 rate limit; retrying in 20s: ' . $errText;
                     $result['last_error'] = $busyMsg;
                     $nextAt = Clock::utcAfterSeconds(20);
                     $this->jobs->releaseTransientRetry($jobId, $busyMsg, $nextAt);
                     $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $busyMsg, $nextAt);
                     $result['waiting']++;
-                } elseif ($isTransientHttp) {
-                    $transMsg = 'Transient provider error (HTTP ' . $httpCode . '); retrying in 25s: ' . $errText;
+                } elseif ($isTransientGateway && $priorQuickRetries < 3) {
+                    $nextRetryTag = '[r=' . ($priorQuickRetries + 1) . '/3]';
+                    $transMsg = $nextRetryTag . ' Transient provider error (HTTP ' . $httpCode . '); retrying in 25s: ' . $errText;
                     $result['last_error'] = $transMsg;
                     $nextAt = Clock::utcAfterSeconds(25);
                     $this->jobs->releaseTransientRetry($jobId, $transMsg, $nextAt);
                     $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $transMsg, $nextAt);
                     $result['waiting']++;
                 } elseif ($attemptNumber < $maxAttempts) {
-                    $nextAt = Clock::utcAfterSeconds($retryDelaySeconds);
-                    $this->jobs->markFailedOrRetry($jobId, 'queued', $errText, $nextAt);
-                    $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $errText, $nextAt);
+                    $waitSec = $httpCode === 500 ? max(120, $retryDelaySeconds) : $retryDelaySeconds;
+                    $nextAt = Clock::utcAfterSeconds($waitSec);
+                    $retryMsg = $httpCode === 500
+                        ? ('Vozon call failed (HTTP 500); next retry scheduled: ' . $errText)
+                        : $errText;
+                    $result['last_error'] = $retryMsg;
+                    $this->jobs->markFailedOrRetry($jobId, 'queued', $retryMsg, $nextAt);
+                    $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $retryMsg, $nextAt);
                     $result['waiting']++;
                 } else {
-                    $this->jobs->markFailedOrRetry($jobId, 'failed', $errText);
-                    $this->updateCampaignContact($campaignId, $leadId, 'failed', $errText);
+                    $finalMsg = $httpCode === 500
+                        ? ('Vozon call failed (HTTP 500): ' . $errText)
+                        : $errText;
+                    $result['last_error'] = $finalMsg;
+                    $this->jobs->markFailedOrRetry($jobId, 'failed', $finalMsg);
+                    $this->updateCampaignContact($campaignId, $leadId, 'failed', $finalMsg);
                     $result['failed']++;
                 }
                 continue;

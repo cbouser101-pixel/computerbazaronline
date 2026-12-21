@@ -172,7 +172,7 @@ final class OrderAutomationService
         }
         if ($lead['department_name'] !== 'Feedback') {
             $fields = json_decode((string) ($lead['custom_fields_json'] ?? '{}'), true) ?: [];
-            if (in_array($stage, ['On the Way', 'Hold', 'Delivered', 'Order Cancelled', 'RTO', 'Sales Customer', 'Failed Payment', 'Order Done'], true)) {
+            if (in_array($stage, ['On the Way', 'Hold', 'Delivered', 'Order Cancelled', 'RTO', 'Sales Customer', 'Failed Payment', 'Interested', 'Not Interested', 'Final Customer Order', 'Final Customer Next Day', 'Wrong Number', 'Order Done'], true)) {
                 $fields['workflow_revision'] = (int) ($fields['workflow_revision'] ?? 1) + ((string) ($fields['workflow_stage'] ?? '') !== $stage ? 1 : 0);
                 $fields['workflow_stage'] = $stage;
                 if (in_array($stage, ['On the Way', 'Hold', 'Sales Customer', 'Failed Payment'], true)) {

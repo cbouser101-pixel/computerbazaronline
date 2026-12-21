@@ -707,6 +707,7 @@ final class VozonSyncService
             // Defer HR Interview routing until OpenAI analyzes the full conversation.
             $mappedOutcome = 'Call Received';
         }
+        $detectedInterested = ($mappedOutcome === 'Interview Interested');
         if ($deptName !== '' && !in_array($deptName, ['HR Calling', 'HR Interview'], true) && $mappedOutcome === 'Interview Interested') {
             $mappedOutcome = 'Call Received';
         }
@@ -815,7 +816,19 @@ final class VozonSyncService
                 if ($shouldUpdateLeadCall) {
                     // IMPORTANT: Preserve original lead source attribution! Never overwrite source with 'Other Data'.
                     $shouldSyncStage = $existingDeptName === 'HR Calling';
-                    $newStage = $shouldSyncStage ? $mappedOutcome : (string) $existingLead['department_stage'];
+                    $existingStage = (string) $existingLead['department_stage'];
+                    $newStage = $shouldSyncStage ? $mappedOutcome : $existingStage;
+                    if (in_array($existingDeptName, ['Sales', 'Final Customer Sales', 'Field Payment', 'B2B Order'], true)
+                        && !$awaitingOpenAi
+                        && in_array($existingStage, ['', 'Sales Customer', 'Failed Payment', 'Pending Call', 'On the Way', 'Old', 'Not Received', 'Call Failed', 'Call Received'], true)) {
+                        if ($mappedOutcome === 'Not Interested') {
+                            $newStage = 'Not Interested';
+                        } elseif ($mappedOutcome === 'Wrong Number') {
+                            $newStage = 'Wrong Number';
+                        } elseif ($detectedInterested) {
+                            $newStage = 'Interested';
+                        }
+                    }
                     if ($existingDeptName === 'Feedback' && $deptId === $existingDeptId) {
                         $newStage = \LeadOps\Domain\Department\OrderWorkflow::feedbackStage($structured) ?? $newStage;
                     }
