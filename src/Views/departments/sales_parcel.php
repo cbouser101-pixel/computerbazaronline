@@ -82,6 +82,7 @@ $baseParams = array_filter([
     'crm' => $crmOnly ? '1' : '',
 ], static fn (string $v): bool => $v !== '');
 
+$currentParams = $baseParams;
 $currentUrl = '/department?' . http_build_query($baseParams);
 $buildUrl = static function (array $override = [], array $remove = []) use ($baseParams): string {
     $p = $baseParams;
@@ -157,7 +158,7 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
     $gridCls = 'hr-report-grid hr-report-grid-6';
 } elseif ($isSales) {
     $cards = [
-        ['TOTAL DATA (B2C)', $totalData, 'Sales customer (B2C) leads', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
+        [$subType === 'Sales Customer' ? 'TOTAL DATA (B2C)' : 'TOTAL SALES DATA', $totalData, $subType === 'Sales Customer' ? 'Sales customer (B2C) leads' : 'All Sales & Failed Payment leads', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
         ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
         ['TODAY CALL NOT RECEIVED', $todayNotReceived, 'Today · not answered', 'yellow', $buildUrl(['stage' => 'Today Not Received']), $stageFilter === 'Today Not Received'],
         ['NOT INTERESTED', $notInterested, 'Saved not interested', 'amber', $buildUrl(['stage' => 'Not Interested']), $stageFilter === 'Not Interested'],
@@ -247,9 +248,7 @@ $stageOptions = StageCatalog::stagesFor($deptName);
             <?php foreach ($typeTabs as $tVal => $tMeta): ?>
                 <a href="<?= $e($buildUrl(['sub_type' => $tVal], ['stage'])) ?>" class="la-pill <?= $subType === $tVal ? 'active' : '' ?>">
                     <span><?= $e($tMeta['label']) ?></span>
-                    <?php if ($tVal === '' || $subType === ''): ?>
-                        <span class="la-pill-cnt"><?= (int) $tMeta['cnt'] ?></span>
-                    <?php endif; ?>
+                    <span class="la-pill-cnt"><?= (int) $tMeta['cnt'] ?></span>
                 </a>
             <?php endforeach; ?>
         </div>
@@ -342,7 +341,13 @@ $stageOptions = StageCatalog::stagesFor($deptName);
 
 <?php require __DIR__ . '/_campaign_banner.php'; ?>
 <?php
-$qs = $queueSummary ?? ['queued' => 0, 'sending' => 0, 'failed' => 0, 'waiting_reason' => ''];
+$qs = $queueSummary ?? ['queued' => 0, 'sending' => 0, 'failed' => 0, 'uncertain' => 0, 'waiting_reason' => '', 'uncertain_reason' => ''];
+$qCnt = (int) ($qs['queued'] ?? 0);
+$sCnt = (int) ($qs['sending'] ?? 0);
+$fCnt = (int) ($qs['failed'] ?? 0);
+$uCnt = (int) ($qs['uncertain'] ?? 0);
+$waitReason = trim((string) ($qs['waiting_reason'] ?? ''));
+$uncertainReason = trim((string) ($qs['uncertain_reason'] ?? ''));
 $autoCallOn = (int) ($dept['auto_call_enabled'] ?? 0) === 1;
 $winStart12 = Clock::formatHm12h((string) ($dept['calling_start'] ?? '09:00'));
 $winEnd12 = Clock::formatHm12h((string) ($dept['calling_end'] ?? '18:00'));
@@ -364,8 +369,16 @@ $boundStatus = (string) ($boundAgentObj['status'] ?? '');
 <?php elseif (!$autoCallOn): ?>
     <div class="hr-sync-warning" role="status">Automatic calling is disabled for <strong><?= $e($displayTitle) ?></strong>. Enable Auto-Call in <a href="/department-settings">Department Calling &amp; Agent Setup</a> (Window: <?= $e($winStart12) ?>–<?= $e($winEnd12) ?> IST).</div>
 <?php endif; ?>
-<?php if (!empty($qs['waiting_reason']) && ((int) ($qs['queued'] ?? 0) > 0 || (int) ($qs['failed'] ?? 0) > 0)): ?>
-    <div class="hr-sync-warning" role="status">Queue status (<?= (int) ($qs['queued'] ?? 0) ?> queued · <?= (int) ($qs['failed'] ?? 0) ?> failed): <strong><?= $e((string) $qs['waiting_reason']) ?></strong></div>
+<?php if ($qCnt > 0 || $sCnt > 0 || $fCnt > 0): ?>
+    <div class="hr-sync-warning" role="status">
+        Queue status (<?= $qCnt ?> queued<?= $sCnt > 0 ? ' · ' . $sCnt . ' sending' : '' ?> · <?= $fCnt ?> failed):
+        <strong><?= $e($waitReason !== '' ? $waitReason : 'Ready — dialing automatically in background batches within IST calling hours (click Sync & Dispatch to dial now).') ?></strong>
+    </div>
+<?php endif; ?>
+<?php if ($uCnt > 0): ?>
+    <div class="hr-sync-warning" role="status">
+        Timeout verification (<?= $uCnt ?> unverified): <strong><?= $e($uncertainReason !== '' ? $uncertainReason : 'Provider timeout; verify Vozon history before retry.') ?></strong> — Click <strong>Sync &amp; Dispatch</strong> to verify Vozon history and auto-resolve.
+    </div>
 <?php endif; ?>
 <?php if (empty($workerHealthy)): ?><div class="hr-sync-warning" role="status">Automatic calling worker has not checked in within 3 minutes. Calls stay queued until it resumes or you click <strong>Sync &amp; Dispatch</strong>.</div><?php endif; ?>
 
@@ -386,192 +399,298 @@ $boundStatus = (string) ($boundAgentObj['status'] ?? '');
 
 <section class="la-card">
     <div class="la-card-header">
-        <div>
+        <div class="inline-form">
             <strong><?= $e($displayTitle) ?> · Records</strong>
-            <span class="text-muted"> · <?= (int) $totalMatching ?> record(s)</span>
+            <label class="inline-form text-muted"><input type="checkbox" id="selectVisibleContacts" aria-label="Select all callable records"> Select all callable</label>
+            <span class="text-muted"><?= (int) $totalMatching ?> record(s)</span>
         </div>
         <span class="text-muted" id="liveSyncStatusBadge">Live Vozon sync active</span>
     </div>
 
-    <div tabindex="0" role="region" aria-labelledby="spTableCaption" class="table-wrapper responsive-stack">
-        <table class="la-table">
-            <caption id="spTableCaption" class="visually-hidden"><?= $e($displayTitle) ?> records</caption>
-            <thead>
-                <tr>
-                    <th class="la-check-col"><input type="checkbox" id="selectVisibleContacts" aria-label="Select all visible records"></th>
-                    <th>Lead / Phone</th>
-                    <th>Stage</th>
-                    <th>Duration</th>
-                    <th>Summary &amp; Audio</th>
-                    <th>Last Activity (IST)</th>
-                    <th>Actions</th>
-                </tr>
-            </thead>
-            <tbody>
-                <?php if ($leads === []): ?>
-                    <tr><td colspan="7">No records match the current filter in <?= $e($displayTitle) ?>.</td></tr>
-                <?php else: ?>
-                    <?php foreach ($leads as $lead):
-                        $lid = (int) $lead['id'];
-                        $phone = (string) ($lead['phone_e164'] ?? '');
-                        $dnc = (int) ($lead['do_not_call'] ?? 0) === 1;
-                        $stage = (string) ($lead['department_stage'] ?? '');
-                        $callStatus = (string) ($lead['call_status'] ?? 'Pending Call');
-                        $durSec = (int) ($lead['call_duration'] ?? 0);
-                        $durPct = min(100, (int) round(($durSec / 180) * 100));
-                        $durDash = number_format(($durPct / 100) * 69.1, 1, '.', '') . ' 69.1';
-                        $origins = array_filter(explode(',', (string) ($lead['origin_labels'] ?? '')));
-                        $isCrm = in_array('crm', $origins, true) || !empty($lead['api_key_id']) || !empty($lead['external_id']);
-                        $cf = json_decode((string) ($lead['custom_fields_json'] ?? ''), true);
-                        $cf = is_array($cf) ? $cf : [];
-                        $orderPlan = OrderWorkflow::callPlan($deptName, $cf, $stage);
-                        $callReady = $orderPlan['eligible'] && ($deptName !== 'Feedback' || $orderPlan['run_after'] <= Clock::utcNow());
-                        $leadTypeLabel = (string) ($cf['lead_type'] ?? ($stage === 'Failed Payment' || $stage === 'Hold' ? $stage : ''));
-                        $phoneKey = CallRepository::phoneLookupKey($phone);
-                        $callCount = $phoneKey !== '' ? (int) ($phoneCallCounts[$phoneKey] ?? 0) : 0;
-                        $latestCallAt = (string) ($lead['latest_call_at'] ?? ($lead['updated_at'] ?? $lead['created_at']));
-                        $audioUrl = trim((string) ($lead['call_recording_url'] ?? ($lead['recording_url'] ?? '')));
-                        $leadHistory = $callHistory[$lid] ?? [];
-                        $waDigits = PhoneNormalizer::whatsappDigits($phone);
-                        $detailsPayload = Sanitizer::jsonForScript([
-                            'id' => $lid,
-                            'name' => (string) $lead['name'],
-                            'phone' => $phone,
-                            'phone_e164' => $phone,
-                            'email' => (string) ($lead['email'] ?? ''),
-                            'city' => (string) ($lead['city'] ?? ''),
-                            'source' => (string) ($lead['source'] ?? ''),
-                            'department' => $deptName,
-                            'stage' => $stage,
-                            'call_status' => $callStatus,
-                            'ai_notes' => (string) ($lead['ai_notes'] ?? ''),
-                            'interest_summary' => (string) ($lead['interest_summary'] ?? ''),
-                            'call_started' => $latestCallAt !== '' ? Clock::formatUtcToIst($latestCallAt, 'M d, g:i A') : '',
-                            'call_duration' => $durSec,
-                            'interested_product' => (string) ($cf['interested_product'] ?? ($cf['product_name'] ?? '')),
-                            'budget' => (string) ($cf['budget'] ?? ($cf['order_amount'] ?? '')),
-                            'customer_requirement' => (string) ($cf['customer_requirement'] ?? ($lead['ai_notes'] ?? '')),
-                            'order_id' => (string) ($cf['order_id'] ?? ''),
-                            'transcript' => (string) ($lead['call_transcription'] ?? ($lead['transcript'] ?? '')),
-                            'transcription' => (string) ($lead['call_transcription'] ?? ($lead['transcript'] ?? '')),
-                            'recording_url' => $audioUrl,
-                            'has_recording' => $audioUrl !== '',
-                            'call_id' => !empty($lead['call_id']) ? (int) $lead['call_id'] : null,
-                            'custom_fields' => $cf,
-                            'call_history' => array_map(static function (array $hc): array {
-                                return [
-                                    'call_id' => (int) ($hc['id'] ?? 0),
-                                    'call_status' => (string) ($hc['status_assigned'] ?? ($hc['status'] ?? '')),
-                                    'duration_sec' => (int) ($hc['duration_sec'] ?? 0),
-                                    'call_started' => Clock::formatUtcToIst((string) ($hc['started_at'] ?? ''), 'M d, g:i A'),
-                                    'recording_url' => (string) ($hc['recording_url'] ?? ''),
-                                    'transcription' => (string) ($hc['transcription'] ?? ''),
-                                ];
-                            }, $leadHistory),
-                        ]);
-                        ?>
-                        <tr>
-                            <td data-label="Select">
-                                <input
-                                    type="checkbox"
-                                    class="contact-select-check"
-                                    value="<?= $lid ?>"
-                                    data-phone="<?= $e($phone) ?>"
-                                    data-name="<?= $e((string) $lead['name']) ?>"
-                                    data-dnc="<?= $dnc ? '1' : '0' ?>"
-                                    <?= $dnc || !$callReady ? 'disabled' : '' ?>
-                                    aria-label="Select <?= $e((string) $lead['name']) ?>"
+    <div class="call-card-grid hr-candidate-grid" role="list" aria-label="<?= $e($displayTitle) ?> records">
+        <?php if ($leads === []): ?>
+            <div class="call-log-empty">
+                No records match the current filter in <?= $e($displayTitle) ?>.
+            </div>
+        <?php else: ?>
+            <?php foreach ($leads as $lead):
+                $lid = (int) $lead['id'];
+                $phone = (string) ($lead['phone_e164'] ?? '');
+                $dnc = (int) ($lead['do_not_call'] ?? 0) === 1;
+                $stage = (string) ($lead['department_stage'] ?? '');
+                $callStatus = (string) ($lead['call_status'] ?? 'Pending Call');
+                $autoJobStatus = (string) ($lead['auto_call_status'] ?? '');
+                $leadHistory = $callHistory[$lid] ?? [];
+                $latestCall = $leadHistory[0] ?? null;
+                $durSec = (int) ($lead['call_duration'] ?? ($latestCall['duration_sec'] ?? 0));
+                $durShown = $durSec > 0 ? sprintf('%d:%02d', intdiv($durSec, 60), $durSec % 60) : '—';
+                $origins = array_values(array_filter(explode(',', (string) ($lead['origin_labels'] ?? ''))));
+                $isCrm = in_array('crm', $origins, true) || !empty($lead['api_key_id']) || !empty($lead['external_id']);
+                $cf = json_decode((string) ($lead['custom_fields_json'] ?? ''), true);
+                $cf = is_array($cf) ? $cf : [];
+                $orderPlan = OrderWorkflow::callPlan($deptName, $cf, $stage);
+                $callReady = $orderPlan['eligible'] && ($deptName !== 'Feedback' || $orderPlan['run_after'] <= Clock::utcNow());
+                $leadTypeLabel = (string) ($cf['lead_type'] ?? ($stage === 'Failed Payment' || $stage === 'Hold' ? $stage : ''));
+                $phoneKey = CallRepository::phoneLookupKey($phone);
+                $callCount = $phoneKey !== '' ? (int) ($phoneCallCounts[$phoneKey] ?? count($leadHistory)) : count($leadHistory);
+                $latestCallAt = (string) ($lead['latest_call_at'] ?? ($latestCall['started_at'] ?? ''));
+                $activityTs = $latestCallAt !== '' ? $latestCallAt : (string) ($lead['updated_at'] ?? $lead['created_at']);
+                $startedIst = $activityTs !== '' ? Clock::formatUtcToIst($activityTs, 'd M, h:i A') : '—';
+                $audioUrl = trim((string) ($lead['call_recording_url'] ?? ($lead['recording_url'] ?? ($latestCall['recording_url'] ?? ''))));
+                $localCallId = !empty($lead['call_id']) ? (int) $lead['call_id'] : (!empty($latestCall['id']) ? (int) $latestCall['id'] : 0);
+                $latestProviderCallId = trim((string) ($lead['vozon_call_id'] ?? ($latestCall['provider_call_id'] ?? '')));
+                $hasRecording = $audioUrl !== '' && ($localCallId > 0 || $lid > 0);
+                $audioSrc = $localCallId > 0 ? ('/calls/' . $localCallId . '/audio') : ('/audio?lead_id=' . $lid);
+                $waDigits = PhoneNormalizer::whatsappDigits($phone);
+
+                $isNeutralStage = in_array($stage, ['', 'Sales Customer', 'Failed Payment', 'Pending Call', 'On the Way', 'Hold', 'Pending Feedback'], true);
+                if (!$isNeutralStage) {
+                    $displayStatus = $stage;
+                } elseif ($leadHistory === [] && $callStatus === 'Pending Call') {
+                    if (in_array($autoJobStatus, ['queued', 'sending'], true)) {
+                        $displayStatus = 'Queued';
+                    } elseif ($autoJobStatus === 'failed') {
+                        $displayStatus = 'Dispatch Failed';
+                    } else {
+                        $displayStatus = 'Not Called';
+                    }
+                } else {
+                    $displayStatus = $callStatus !== '' ? $callStatus : ($stage !== '' ? $stage : 'Not Called');
+                }
+
+                $statusClass = match ($displayStatus) {
+                    'Call Received', 'Order Done', 'Final Customer Order', 'Interested', 'Today Final Order', 'Today Final', 'All Done', 'Delivered', 'Satisfied', 'Resolved', 'Agree to Order Receive' => 'pill-dot-success',
+                    'Call Failed', 'Wrong Number', 'Not Interested', 'Dispatch Failed', 'Order Cancelled', 'Final Order Cancelled', 'Complaint Registered', 'Executive Related Problem', 'Parcel Related Problem', 'Product Related Problem', 'Escalated' => 'pill-dot-danger',
+                    'Not Received', 'Pending Call', 'Pending Feedback', 'Queued', 'Next Follow-up', 'Other Problem', 'Waiting for Customer' => 'pill-dot-warning',
+                    default => 'pill-dot-info',
+                };
+                $cardAccent = $statusClass === 'pill-dot-success' ? 'is-success' : ($statusClass === 'pill-dot-danger' ? 'is-failed' : ($statusClass === 'pill-dot-warning' ? 'is-warning' : ''));
+
+                $summaryParts = [];
+                if (!empty($lead['interest_summary'])) {
+                    $summaryParts[] = (string) $lead['interest_summary'];
+                } elseif (!empty($lead['ai_notes'])) {
+                    $summaryParts[] = (string) $lead['ai_notes'];
+                } else {
+                    $summaryParts[] = (string) $orderPlan['reason'];
+                }
+                if ($isFeedback && $autoJobStatus === 'accepted' && $stage === 'Pending Feedback') {
+                    $summaryParts[] = 'Call sent; awaiting recorded feedback result';
+                }
+                if ($isFeedback && !empty($orderPlan['run_after'])) {
+                    $summaryParts[] = 'Due: ' . Clock::formatUtcToIst($orderPlan['run_after'], 'd M Y, h:i A') . ' IST';
+                }
+                if (!empty($lead['latest_job_error'])) {
+                    $summaryParts[] = (string) $lead['latest_job_error'];
+                }
+                $summaryText = implode("\n", array_unique(array_filter(array_map('trim', $summaryParts))));
+
+                $detailsPayload = Sanitizer::jsonForScript([
+                    'id' => $lid,
+                    'name' => (string) $lead['name'],
+                    'phone' => $phone,
+                    'phone_e164' => $phone,
+                    'email' => (string) ($lead['email'] ?? ''),
+                    'city' => (string) ($lead['city'] ?? ''),
+                    'source' => (string) ($lead['source'] ?? ''),
+                    'department' => $deptName,
+                    'stage' => $stage,
+                    'call_status' => $callStatus,
+                    'ai_notes' => (string) ($lead['ai_notes'] ?? ''),
+                    'interest_summary' => (string) ($lead['interest_summary'] ?? ''),
+                    'call_started' => $activityTs !== '' ? Clock::formatUtcToIst($activityTs, 'd M, h:i A') . ' IST' : '',
+                    'call_duration' => $durSec,
+                    'interested_product' => (string) ($cf['interested_product'] ?? ($cf['product_name'] ?? '')),
+                    'budget' => (string) ($cf['budget'] ?? ($cf['order_amount'] ?? '')),
+                    'customer_requirement' => (string) ($cf['customer_requirement'] ?? ($lead['ai_notes'] ?? '')),
+                    'order_id' => (string) ($cf['order_id'] ?? ''),
+                    'transcript' => (string) ($lead['call_transcription'] ?? ($lead['transcript'] ?? ($latestCall['transcription'] ?? ''))),
+                    'transcription' => (string) ($lead['call_transcription'] ?? ($lead['transcript'] ?? ($latestCall['transcription'] ?? ''))),
+                    'recording_url' => $audioUrl,
+                    'has_recording' => $hasRecording,
+                    'call_id' => $localCallId > 0 ? $localCallId : null,
+                    'custom_fields' => $cf,
+                    'call_history' => array_map(static function (array $hc): array {
+                        return [
+                            'call_id' => (int) ($hc['id'] ?? 0),
+                            'call_status' => (string) ($hc['status_assigned'] ?? ($hc['status'] ?? '')),
+                            'duration_sec' => (int) ($hc['duration_sec'] ?? 0),
+                            'call_started' => Clock::formatUtcToIst((string) ($hc['started_at'] ?? ''), 'd M, h:i A'),
+                            'recording_url' => (string) ($hc['recording_url'] ?? ''),
+                            'transcription' => (string) ($hc['transcription'] ?? ''),
+                        ];
+                    }, $leadHistory),
+                ]);
+                ?>
+                <article class="call-log-card hr-activity-card hr-candidate-card <?= $cardAccent ?>" role="listitem">
+                    <div class="call-log-cell call-log-call-id">
+                        <label class="call-log-select">
+                            <input
+                                type="checkbox"
+                                class="contact-select-check"
+                                value="<?= $lid ?>"
+                                data-phone="<?= $e($phone) ?>"
+                                data-name="<?= $e((string) $lead['name']) ?>"
+                                data-dnc="<?= $dnc ? '1' : '0' ?>"
+                                <?= $dnc || !$callReady ? 'disabled' : '' ?>
+                                aria-label="Select <?= $e((string) $lead['name']) ?>"
+                            >
+                        </label>
+                        <div class="call-log-cell-copy">
+                            <span class="call-log-label">Record</span>
+                            <strong class="call-log-value">#<?= $lid ?></strong>
+                            <?php if ($isCrm): ?>
+                                <span class="badge badge-success">From CRM</span>
+                            <?php endif; ?>
+                            <?php foreach ($origins as $origin):
+                                if ($origin === 'crm') { continue; } ?>
+                                <span class="badge badge-info"><?= $e(ucfirst($origin)) ?></span>
+                            <?php endforeach; ?>
+                        </div>
+                    </div>
+
+                    <div class="call-log-cell">
+                        <span class="call-log-label">Lead</span>
+                        <strong class="call-log-value"><?= $e((string) $lead['name']) ?></strong>
+                        <div class="phone-line-with-count">
+                            <span class="call-log-subvalue mono"><?= $e($phone) ?></span>
+                            <span class="badge <?= $callCount > 0 ? 'badge-info' : 'badge-neutral' ?> call-count-badge" title="Total calls to this number"><?= $callCount ?> <?= $callCount === 1 ? 'call' : 'calls' ?></span>
+                        </div>
+                        <span class="call-log-subvalue">
+                            <?= $e((string) ($lead['source'] ?? 'Other Data')) ?><?= !empty($lead['city']) ? ' · ' . $e((string) $lead['city']) : '' ?>
+                        </span>
+                        <?php if ($cf !== []): ?>
+                            <div class="call-log-status-pills mt-4">
+                                <?php foreach (array_intersect_key($cf, array_flip(['order_id', 'interested_product', 'budget', 'customer_requirement', 'tracking_number', 'courier_name', 'current_location', 'expected_delivery_date', 'hold_reason', 'order_status', 'product_name', 'order_amount', 'amount_due', 'payment_status'])) as $ck => $cv):
+                                    if ($ck === 'lead_type' || $cv === '' || $cv === null) { continue; } ?>
+                                    <span class="badge badge-neutral"><?= $e(ucwords(str_replace('_', ' ', (string) $ck))) ?>: <?= $e((string) $cv) ?></span>
+                                <?php endforeach; ?>
+                            </div>
+                        <?php endif; ?>
+                        <?php if ($latestProviderCallId !== ''): ?>
+                            <span class="call-log-subvalue mono hr-activity-call-id" title="<?= $e($latestProviderCallId) ?>">Latest call: <?= $e($latestProviderCallId) ?></span>
+                        <?php endif; ?>
+                    </div>
+
+                    <div class="call-log-cell call-log-status">
+                        <span class="call-log-label">Status</span>
+                        <div class="call-log-status-pills">
+                            <span class="stage-pill <?= $statusClass ?>"><i class="dot"></i> <?= $e($displayStatus) ?></span>
+                            <?php if ($leadTypeLabel !== '' && $leadTypeLabel !== $displayStatus): ?>
+                                <span class="badge badge-neutral"><?= $e($leadTypeLabel) ?></span>
+                            <?php endif; ?>
+                            <?php if ($callStatus !== '' && $callStatus !== 'Pending Call' && $callStatus !== $displayStatus): ?>
+                                <span class="badge badge-info"><?= $e($callStatus) ?></span>
+                            <?php endif; ?>
+                            <?php if ($dnc): ?>
+                                <span class="badge badge-danger">Do Not Call</span>
+                            <?php endif; ?>
+                            <?php if ((int) ($dept['auto_call_enabled'] ?? 0) !== 1): ?>
+                                <span class="badge badge-warning">Auto-call off</span>
+                            <?php elseif ($boundAgentId === ''): ?>
+                                <span class="badge badge-warning">No agent</span>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+
+                    <div class="call-log-cell">
+                        <span class="call-log-label">Duration</span>
+                        <strong class="call-log-value"><?= $e($durShown) ?></strong>
+                    </div>
+
+                    <div class="call-log-cell">
+                        <span class="call-log-label"><?= $latestCallAt !== '' ? 'Last Call' : 'Added' ?></span>
+                        <strong class="call-log-value"><?= $e($startedIst) ?> IST</strong>
+                    </div>
+
+                    <div class="call-log-recording">
+                        <span class="call-log-label">Notes / नोट्स</span>
+                        <p class="hr-candidate-notes"><?= nl2br($e($summaryText !== '' ? $summaryText : 'Pending call')) ?></p>
+                        <span class="call-log-label">Call Audio</span>
+                        <?php if ($hasRecording): ?>
+                            <audio controls preload="none" class="mini-audio" src="<?= $e($audioSrc) ?>" data-audio-player aria-label="Call recording for <?= $e((string) $lead['name']) ?>"></audio>
+                        <?php else: ?>
+                            <span class="call-log-no-audio">No recording</span>
+                        <?php endif; ?>
+                    </div>
+
+                    <div class="call-log-actions hr-activity-actions" aria-label="Actions for <?= $e((string) $lead['name']) ?>">
+                        <?php if ($canEditLeads): ?>
+                            <div class="status-menu-wrap">
+                                <button
+                                    type="button"
+                                    id="sp-status-trigger-<?= $lid ?>"
+                                    class="btn btn-secondary btn-sm status-menu-trigger"
+                                    popovertarget="sp-status-menu-<?= $lid ?>"
+                                    aria-haspopup="menu"
+                                    aria-expanded="false"
                                 >
-                            </td>
-                            <td data-label="Lead / Phone">
-                                <div class="phone-line-with-count">
-                                    <strong class="mono"><?= $e($phone) ?></strong>
-                                    <span class="badge <?= $callCount > 0 ? 'badge-info' : 'badge-neutral' ?> call-count-badge"><?= $callCount ?> <?= $callCount === 1 ? 'call' : 'calls' ?></span>
-                                </div>
-                                <div class="text-muted">
-                                    #<?= $lid ?> · <?= $e((string) $lead['name']) ?>
-                                    <?= !empty($lead['city']) ? ' · ' . $e((string) $lead['city']) : '' ?>
-                                    · <span class="badge badge-info"><?= $e((string) ($lead['source'] ?? 'Other Data')) ?></span>
-                                    <?php if ($isCrm): ?><span class="badge badge-success">From CRM</span><?php endif; ?>
-                                    <?php if ($leadTypeLabel !== ''): ?><span class="badge badge-neutral"><?= $e($leadTypeLabel) ?></span><?php endif; ?>
-                                </div>
-                                <?php if ($cf !== []): ?>
-                                    <div class="text-muted mt-4">
-                                        <?php foreach (array_intersect_key($cf, array_flip(['order_id', 'interested_product', 'budget', 'customer_requirement', 'tracking_number', 'courier_name', 'current_location', 'tracking_updated_at', 'expected_delivery_date', 'hold_reason', 'order_status', 'delivered_at', 'order_completed_at', 'product_name', 'order_amount', 'amount_due', 'payment_status'])) as $ck => $cv):
-                                            if ($ck === 'lead_type' || $cv === '' || $cv === null) continue; ?>
-                                            <span class="badge badge-neutral"><?= $e(ucwords(str_replace('_', ' ', (string) $ck))) ?>: <?= $e((string) $cv) ?></span>
-                                        <?php endforeach; ?>
-                                    </div>
-                                <?php endif; ?>
-                                <?php if ($dnc): ?><span class="badge badge-danger">Do Not Call</span><?php endif; ?>
-                            </td>
-                            <td data-label="Stage">
-                                <div class="mb-12">
-                                    <span class="stage-pill pill-dot-info"><i class="dot"></i> <?= $e($stage !== '' ? $stage : $callStatus) ?></span>
-                                </div>
-                                <?php if ($canEditLeads): ?>
-                                    <form method="POST" action="/department/stage" class="inline-form" data-save-on-change>
+                                    Update Status <span class="status-caret" aria-hidden="true">&#9662;</span>
+                                </button>
+                                <div id="sp-status-menu-<?= $lid ?>" popover="auto" class="status-menu-popover">
+                                    <form method="POST" action="/department/stage" class="status-menu-form">
                                         <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
                                         <input type="hidden" name="department" value="<?= $e($deptName) ?>">
                                         <input type="hidden" name="lead_id" value="<?= $lid ?>">
                                         <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
-                                        <select name="department_stage" class="form-control la-stage-select" data-save-control aria-label="Stage for <?= $e((string) $lead['name']) ?>">
-                                            <?php foreach ($stageOptions as $stOpt): ?>
-                                                <option value="<?= $e($stOpt) ?>" <?= $stage === $stOpt ? 'selected' : '' ?>><?= $e($stOpt) ?></option>
+                                        <div class="status-menu-list" focusgroup="menu nomemory" aria-labelledby="sp-status-trigger-<?= $lid ?>">
+                                            <?php foreach ($stageOptions as $stOpt):
+                                                $isCurrent = $stage === $stOpt;
+                                                $optDot = match ($stOpt) {
+                                                    'Call Received', 'Order Done', 'Final Customer Order', 'Interested', 'Today Final Order', 'Today Final', 'All Done', 'Delivered', 'Satisfied', 'Resolved', 'Agree to Order Receive' => 'dot-success',
+                                                    'Call Failed', 'Wrong Number', 'Not Interested', 'Order Cancelled', 'Final Order Cancelled', 'Complaint Registered', 'Executive Related Problem', 'Parcel Related Problem', 'Product Related Problem', 'Escalated' => 'dot-danger',
+                                                    'Pending Call', 'Not Received', 'Pending Feedback', 'Next Follow-up', 'Other Problem', 'Waiting for Customer' => 'dot-warning',
+                                                    default => 'dot-info',
+                                                };
+                                                ?>
+                                                <button
+                                                    type="submit"
+                                                    name="department_stage"
+                                                    value="<?= $e($stOpt) ?>"
+                                                    class="status-menu-item<?= $isCurrent ? ' is-current' : '' ?>"
+                                                    <?= $isCurrent ? 'aria-current="true"' : '' ?>
+                                                >
+                                                    <span class="dot <?= $optDot ?>" aria-hidden="true"></span>
+                                                    <span class="status-menu-label"><?= $e($stOpt) ?></span>
+                                                </button>
                                             <?php endforeach; ?>
-                                        </select>
-                                        <button type="submit" class="btn btn-primary btn-sm" data-save-button hidden>Save status</button>
+                                        </div>
                                     </form>
-                                <?php endif; ?>
-                            </td>
-                            <td data-label="Duration">
-                                <div class="la-ring-wrap">
-                                    <svg viewBox="0 0 28 28" class="la-ring-svg" aria-hidden="true">
-                                        <circle cx="14" cy="14" r="11" class="la-ring-track" />
-                                        <circle cx="14" cy="14" r="11" class="la-ring-val" stroke-dasharray="<?= $durDash ?>" />
-                                    </svg>
-                                    <span class="mono"><strong><?= $durSec ?>s</strong></span>
                                 </div>
-                            </td>
-                            <td data-label="Summary &amp; Audio">
-                                <div class="text-muted"><?= $e((string) $orderPlan['reason']) ?></div>
-                                <?php if ($isFeedback && ($lead['auto_call_status'] ?? '') === 'accepted' && $stage === 'Pending Feedback'): ?><div class="text-muted">Call sent; awaiting recorded feedback result</div><?php endif; ?>
-                                <?php if ($isFeedback && !empty($orderPlan['run_after'])): ?><div class="text-muted">Due: <?= $e(Clock::formatUtcToIst($orderPlan['run_after'], 'd M Y, h:i A')) ?> IST</div><?php endif; ?>
-                                <?php if ((int) ($dept['auto_call_enabled'] ?? 0) !== 1): ?><div class="badge badge-warning">Automatic calling disabled</div><?php elseif ($boundAgentId === ''): ?><div class="badge badge-warning">Waiting for department agent setup</div><?php endif; ?>
-                                <?php if (!empty($lead['latest_job_error'])): ?><div class="text-muted"><?= $e((string) $lead['latest_job_error']) ?></div><?php endif; ?>
-                                <div class="la-summary-clamp"><?= $e((string) ($lead['interest_summary'] ?: ($lead['ai_notes'] ?: 'Pending call'))) ?></div>
-                                <?php if ($audioUrl !== ''): ?>
-                                    <audio controls preload="none" src="/audio?lead_id=<?= $lid ?>" class="mt-12" data-audio-player></audio>
-                                <?php endif; ?>
-                            </td>
-                            <td data-label="Last Activity (IST)" class="text-muted">
-                                <?= $latestCallAt !== '' ? $e(Clock::formatUtcToIst($latestCallAt, 'M d, g:i A')) : '-' ?>
-                            </td>
-                            <td data-label="Actions">
-                                <div class="inline-form">
-                                    <?php if ($canLaunch && $hasOutboundRoute && !$dnc && $callReady): ?>
-                                        <button type="button" class="btn btn-primary btn-sm" data-trigger-call data-lead-id="<?= $lid ?>" data-call-department="<?= $e($deptName) ?>" data-lead-name="<?= $e((string) $lead['name']) ?>" data-lead-phone="<?= $e($phone) ?>">Call</button>
-                                    <?php endif; ?>
-                                    <button type="button" class="btn btn-secondary btn-sm" data-view-transcript data-lead-json="<?= $e($detailsPayload) ?>">Details</button>
-                                    <?php if ($waDigits !== ''): ?>
-                                        <a href="https://wa.me/<?= $e($waDigits) ?>" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">WA</a>
-                                    <?php endif; ?>
-                                    <?php if ($canEditLeads && !$dnc): ?>
-                                        <form method="POST" action="/contacts/dnc" class="inline-form">
-                                            <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
-                                            <input type="hidden" name="lead_id" value="<?= $lid ?>">
-                                            <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
-                                            <button type="submit" class="btn btn-secondary btn-sm">DNC</button>
-                                        </form>
-                                    <?php endif; ?>
-                                </div>
-                            </td>
-                        </tr>
-                    <?php endforeach; ?>
-                <?php endif; ?>
-            </tbody>
-        </table>
+                            </div>
+                        <?php endif; ?>
+                        <?php if ($canLaunch && $hasOutboundRoute && !$dnc && $callReady): ?>
+                            <button type="button" class="btn btn-primary btn-sm" data-trigger-call data-lead-id="<?= $lid ?>" data-call-department="<?= $e($deptName) ?>" data-lead-name="<?= $e((string) $lead['name']) ?>" data-lead-phone="<?= $e($phone) ?>">Call</button>
+                        <?php endif; ?>
+                        <button type="button" class="btn btn-secondary btn-sm" data-view-transcript data-lead-json="<?= $e($detailsPayload) ?>">Details</button>
+                        <?php if ($waDigits !== ''): ?>
+                            <a href="https://wa.me/<?= $e($waDigits) ?>" target="_blank" rel="noopener noreferrer" class="btn btn-secondary btn-sm">WA</a>
+                        <?php endif; ?>
+                        <?php if ($canEditLeads): ?>
+                            <form method="POST" action="/contacts/dnc" class="inline-form">
+                                <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                                <input type="hidden" name="lead_id" value="<?= $lid ?>">
+                                <input type="hidden" name="department" value="<?= $e($deptName) ?>">
+                                <input type="hidden" name="redirect_to" value="<?= $e($currentUrl) ?>">
+                                <button type="submit" class="btn btn-secondary btn-sm"><?= $dnc ? 'Allow' : 'DNC' ?></button>
+                            </form>
+                        <?php endif; ?>
+                    </div>
+                </article>
+            <?php endforeach; ?>
+        <?php endif; ?>
     </div>
+    <?php if ((int) ($activityPageCount ?? 1) > 1): ?>
+        <nav class="pagination" aria-label="<?= $e($displayTitle) ?> pages">
+            <span class="text-muted">Page <?= (int) $activityPage ?> of <?= (int) $activityPageCount ?></span>
+            <?php if ((int) $activityPage > 1): ?>
+                <a class="btn btn-secondary btn-sm" href="<?= $e($buildUrl(['activity_page' => (int) $activityPage - 1])) ?>">Previous</a>
+            <?php endif; ?>
+            <?php if ((int) $activityPage < (int) $activityPageCount): ?>
+                <a class="btn btn-secondary btn-sm" href="<?= $e($buildUrl(['activity_page' => (int) $activityPage + 1])) ?>">Next</a>
+            <?php endif; ?>
+        </nav>
+    <?php endif; ?>
 </section>
 
 <dialog id="deptCallBatchDialog" class="app-dialog" closedby="any" aria-labelledby="deptCallBatchTitle">

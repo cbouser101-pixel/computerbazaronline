@@ -3737,5 +3737,249 @@ $t->run('Agent Setup saves per-department Retry Attempts and Retry After gap and
     $t->assertTrue($diffSec >= 1700 && $diffSec <= 1900, 'Retry After 30 minutes must schedule run_after ~1800s ahead');
 });
 
+$t->run('Sales queue summary separates ready queued jobs from uncertain timeouts and Vozon sync auto-resolves uncertain jobs', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents[] = ['id' => 'agent_sales_live', 'name' => 'Sales +Order Failed', 'status' => 'Live', 'phone' => '+918071583002'];
+    $vozon->phoneNumbers[] = ['id' => 'pn_sales_1', 'number' => '+918071583002', 'direction' => 'Both', 'agent_id' => 'agent_sales_live', 'agent_name' => 'Sales +Order Failed', 'status' => 'Ready'];
+    [$c] = makeTestContainer($root, $vozon);
+    $_SESSION = [];
+    $c->userRepo->create('sales_q_admin', 'salesq@test.local', 'Sales Q Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('sales_q_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+
+    $salesDept = $c->deptRepo->findByName('Sales');
+    $salesId = (int) $salesDept['id'];
+    $c->deptRepo->updateSettings($salesId, '00:00', '23:59', 'agent_sales_live', true);
+
+    // 1. Create 2 queued jobs (ready, empty last_error) and 2 uncertain jobs (provider timeout)
+    $lQueued1 = (int) $c->ingestionService->ingest(['name' => 'Ready Sales 1', 'phone' => '9876501101', 'source' => 'Client CRM', 'department' => 'Sales'], true)['lead_id'];
+    $lQueued2 = (int) $c->ingestionService->ingest(['name' => 'Ready Sales 2', 'phone' => '9876501102', 'source' => 'Client CRM', 'department' => 'Sales'], true)['lead_id'];
+    $lPlaced = (int) $c->ingestionService->ingest(['name' => 'Uncertain Placed', 'phone' => '9876501103', 'source' => 'Client CRM', 'department' => 'Sales'], true)['lead_id'];
+    $lMissing = (int) $c->ingestionService->ingest(['name' => 'Uncertain Missing', 'phone' => '9876501104', 'source' => 'Client CRM', 'department' => 'Sales'], true)['lead_id'];
+
+    $past2m = Clock::utcAfterSeconds(-120);
+    $c->db->pdo()->prepare("UPDATE outbound_call_jobs SET status = 'uncertain', attempts = 1, last_error = 'Provider timeout; verify Vozon history before retry.', updated_at = ? WHERE lead_id IN (?, ?)")
+        ->execute([$past2m, $lPlaced, $lMissing]);
+
+    $summary = $c->jobRepo->departmentQueueSummary($salesId);
+    $t->assertSame(2, $summary['queued']);
+    $t->assertSame(2, $summary['uncertain']);
+    $t->assertSame('', $summary['waiting_reason'], 'Ready queued jobs must not inherit old uncertain timeout error as waiting_reason');
+    $t->assertSame('Provider timeout; verify Vozon history before retry.', $summary['uncertain_reason']);
+
+    $salesPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales'], [], [], []));
+    $t->assertSame(200, $salesPage->status());
+    $t->assertTrue(str_contains($salesPage->body(), 'Queue status (2 queued · 0 failed):'), 'Sales banner must show 2 queued without blaming timeout');
+    $t->assertTrue(str_contains($salesPage->body(), 'Timeout verification (2 unverified):'), 'Sales banner must surface unverified timeout count separately');
+
+    // 2. Vozon history contains the answered call for lPlaced, and does NOT contain any call for lMissing
+    $vozon->listedCallsByAgent['agent_sales_live'] = [[
+        'id' => 'vz_uncertain_placed_1',
+        'agentId' => 'agent_sales_live',
+        'status' => 'completed',
+        'durationSeconds' => 35,
+        'recordingUrl' => 'https://cdn.vozon.ai/recordings/vz_uncertain_placed_1.mp3',
+        'transcript' => [['role' => 'user', 'text' => 'Yes tell me about the laptop offer']],
+        'callerNumber' => '+918071583002',
+        'calledNumber' => '+919876501103',
+        'startedAt' => gmdate('c'),
+        'metadata' => ['leadId' => (string) $lPlaced, 'department' => 'Sales'],
+    ]];
+    $vozon->detailCalls['vz_uncertain_placed_1'] = $vozon->listedCallsByAgent['agent_sales_live'][0];
+
+    $syncRes = $c->syncService->syncIncremental(true);
+    $t->assertTrue($syncRes['success']);
+
+    $placedJob = $c->db->pdo()->query("SELECT status, provider_call_id, last_error FROM outbound_call_jobs WHERE lead_id = {$lPlaced} LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+    $t->assertSame('accepted', $placedJob['status'], 'Uncertain job found in Vozon history must resolve to accepted');
+    $t->assertSame('vz_uncertain_placed_1', $placedJob['provider_call_id']);
+
+    $missingJob = $c->db->pdo()->query("SELECT status, last_error FROM outbound_call_jobs WHERE lead_id = {$lMissing} LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+    $t->assertSame('queued', $missingJob['status'], 'Uncertain job absent from Vozon history after sync must requeue cleanly');
+
+    $summaryAfter = $c->jobRepo->departmentQueueSummary($salesId);
+    $t->assertSame(0, $summaryAfter['uncertain'], 'All uncertain jobs must be resolved after full Vozon sync');
+    $t->assertSame(3, $summaryAfter['queued'], '2 ready + 1 requeued job must now be queued');
+});
+
+$t->run('Sales workspace renders HR-style activity cards and filters accurately by sub_type, stage, origin, and custom order search', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents[] = ['id' => 'agent_sales_ui', 'name' => 'Sales +Order Failed', 'status' => 'Live', 'phone' => '+918071583002'];
+    $vozon->phoneNumbers[] = ['id' => 'pn_sales_ui', 'number' => '+918071583002', 'direction' => 'Both', 'agent_id' => 'agent_sales_ui', 'agent_name' => 'Sales +Order Failed', 'status' => 'Ready'];
+    [$c] = makeTestContainer($root, $vozon);
+    $_SESSION = [];
+    $c->userRepo->create('sales_ui_admin', 'salesui@test.local', 'Sales UI Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('sales_ui_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+
+    $salesDept = $c->deptRepo->findByName('Sales');
+    $salesId = (int) $salesDept['id'];
+    $c->deptRepo->updateSettings($salesId, '00:00', '23:59', 'agent_sales_ui', true);
+
+    $lFailed = (int) $c->ingestionService->ingest([
+        'name' => 'Rahul Sales Failed',
+        'phone' => '9876599101',
+        'source' => 'Client CRM',
+        'department' => 'Sales',
+        'custom_fields' => [
+            'order_id' => 'ORD-MAC-901',
+            'interested_product' => 'MacBook Air M2',
+        ],
+    ], false, null, 'api', '127.0.0.1', null, 'crm')['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET call_status = 'Call Failed', vozon_call_id = 'vz_sales_fail_1' WHERE id = ?")->execute([$lFailed]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'vz_sales_fail_1',
+        'lead_id' => $lFailed,
+        'department_id' => $salesId,
+        'agent_id' => 'agent_sales_ui',
+        'agent_name' => 'Sales +Order Failed',
+        'from_number' => '+918071583002',
+        'to_number' => '+919876599101',
+        'direction' => 'outbound',
+        'status' => 'failed',
+        'duration_sec' => 0,
+        'started_at' => Clock::utcNow(),
+    ]);
+
+    $lOrderDone = (int) $c->ingestionService->ingest([
+        'name' => 'Priya Order Done',
+        'phone' => '9876599102',
+        'source' => 'Other Data',
+        'department' => 'Sales',
+        'department_stage' => 'Order Done',
+        'custom_fields' => [
+            'lead_type' => 'Failed Payment',
+        ],
+    ], false, null, 'admin', '127.0.0.1', null, 'manual')['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Order Done', call_status = 'Call Received' WHERE id = ?")->execute([$lOrderDone]);
+
+    // 1. Default Sales page renders HR-style cards and omits HR-only Interview Interested option
+    $page = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales'], [], [], []));
+    $t->assertSame(200, $page->status());
+    $html = $page->body();
+    $t->assertTrue(str_contains($html, 'class="call-log-card hr-activity-card hr-candidate-card'), 'Sales must use HR-style horizontal card layout');
+    $t->assertTrue(str_contains($html, 'Update Status'), 'Sales card must render Update Status popover trigger');
+    $t->assertTrue(str_contains($html, 'Notes / नोट्स'), 'Sales card must render Notes / नोट्स label');
+    $t->assertTrue(str_contains($html, 'Call Audio'), 'Sales card must render Call Audio section');
+    $t->assertTrue(str_contains($html, 'Latest call: vz_sales_fail_1'), 'Sales card must render latest provider call ID');
+    $t->assertTrue(!str_contains($html, 'value="Interview Interested"'), 'Sales stage filter dropdown must not show HR-only Interview Interested option');
+
+    // 2. Search by custom field value (order_id / product) finds exact record
+    $searchPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales', 'q' => 'MacBook Air M2'], [], [], []));
+    $t->assertTrue(str_contains($searchPage->body(), 'Rahul Sales Failed'), 'Search by custom field product must match Rahul');
+    $t->assertTrue(!str_contains($searchPage->body(), 'Priya Order Done'), 'Search by custom field product must exclude Priya');
+
+    // 3. Call Failed filter isolates only Call Failed lead; sub_type=Failed Payment isolates Failed Payment lead
+    $failedPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales', 'stage' => 'Call Failed'], [], [], []));
+    $t->assertTrue(str_contains($failedPage->body(), 'Rahul Sales Failed'), 'Call Failed filter must match Rahul');
+    $t->assertTrue(!str_contains($failedPage->body(), 'Priya Order Done'), 'Call Failed filter must exclude Priya');
+
+    $fpPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales', 'sub_type' => 'Failed Payment', 'origin' => 'manual', 'crm' => '1'], [], [], []));
+    $t->assertTrue(str_contains($fpPage->body(), 'Priya Order Done'), 'Explicit origin=manual must override crm=1');
+    $t->assertTrue(!str_contains($fpPage->body(), 'Rahul Sales Failed'), 'Failed Payment + manual must exclude Rahul');
+});
+
+$t->run('Long 9-minute HR calls enrich delayed transcripts via syncQuickRecent and AI classifies all departments accurately', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents = [['id' => 'agent_hr_live', 'name' => 'AI HR CALLING', 'status' => 'Live', 'phone' => '+918071583001']];
+    $vozon->phoneNumbers = [['id' => 'pn_hr_1', 'number' => '+918071583001', 'direction' => 'Both', 'agent_id' => 'agent_hr_live', 'agent_name' => 'AI HR CALLING', 'status' => 'Ready']];
+    [$c] = makeTestContainer($root, $vozon);
+
+    $hrDept = $c->deptRepo->findByName('HR Calling');
+    $hrId = (int) $hrDept['id'];
+    $c->deptRepo->updateSettings($hrId, '00:00', '23:59', 'agent_hr_live', true);
+
+    // 1. A 9-minute (540s) HR call was initially persisted without a transcript (completed 9 min after started_at)
+    $started9mAgo = Clock::utcAfterSeconds(-540);
+    $lead9m = (int) $c->ingestionService->ingest(['name' => 'Vikram 9m Cand', 'phone' => '9876548901', 'source' => 'Job FB Data', 'department' => 'HR Calling'], false)['lead_id'];
+    $localCallId = $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'vz_9min_call_1',
+        'lead_id' => $lead9m,
+        'department_id' => $hrId,
+        'agent_id' => 'agent_hr_live',
+        'agent_name' => 'AI HR CALLING',
+        'to_number' => '+919876548901',
+        'status' => 'completed',
+        'duration_sec' => 540,
+        'started_at' => $started9mAgo,
+    ]);
+    $c->db->pdo()->prepare("UPDATE leads SET vozon_call_id = 'vz_9min_call_1', call_status = 'Call Received' WHERE id = ?")->execute([$lead9m]);
+    $c->db->pdo()->prepare('UPDATE calls SET updated_at = ? WHERE id = ?')->execute([Clock::utcAfterSeconds(-20), $localCallId]);
+
+    $vozon->listedCallsByAgent['agent_hr_live'] = [[
+        'id' => 'vz_9min_call_1',
+        'agentId' => 'agent_hr_live',
+        'status' => 'completed',
+        'durationSeconds' => 540,
+        'to' => '+919876548901',
+        'startedAt' => $started9mAgo,
+    ]];
+    $longPadding = str_repeat("Assistant: Salary aur role discuss kar rahe hain.\nUser: Ji sir samajh gaya.\n", 260); // > 24,000 chars
+    $closingHinglish = $longPadding . "User: Hanji sir main interested hu, interview dene kal Azad Nagar aa jaunga 11 baje.\n";
+    $vozon->detailCalls['vz_9min_call_1'] = [
+        'id' => 'vz_9min_call_1',
+        'agentId' => 'agent_hr_live',
+        'status' => 'completed',
+        'durationSeconds' => 540,
+        'recordingUrl' => 'https://cdn.vozon.ai/recordings/vz_9min_call_1.mp3',
+        'transcript' => $closingHinglish,
+        'startedAt' => $started9mAgo,
+    ];
+
+    $syncRes = $c->syncService->syncQuickRecent(20, 10, 10);
+    $t->assertTrue($syncRes['success']);
+    $leadAfterSync = $c->leadRepo->findById($lead9m);
+    $t->assertSame('Interview Interested', $leadAfterSync['call_status'], '9-minute call delayed transcript must sync cleanly and classify Hinglish interest');
+    $t->assertSame('HR Interview', $leadAfterSync['department_name'], 'Interested 9-minute HR candidate must move to HR Interview');
+
+    // 2. Head+tail truncation & cross-department recommended_stage without matching agent script words
+    $capturedBodies = [];
+    $rtoId = (int) $c->deptRepo->findByName('RTO')['id'];
+    $parcelId = (int) $c->deptRepo->findByName('Parcel')['id'];
+    $fbId = (int) $c->deptRepo->findByName('Feedback')['id'];
+    $rtoLead = (int) $c->ingestionService->ingest(['name' => 'RTO Buyer', 'phone' => '9876548902', 'source' => 'Client CRM', 'department' => 'RTO'], false)['lead_id'];
+    $parcelLead = (int) $c->ingestionService->ingest(['name' => 'Parcel Buyer', 'phone' => '9876548903', 'source' => 'Client CRM', 'department' => 'Parcel'], false)['lead_id'];
+    $fbLead = (int) $c->ingestionService->ingest(['name' => 'FB Buyer', 'phone' => '9876548904', 'source' => 'Client CRM', 'department' => 'Feedback'], false)['lead_id'];
+
+    $c->db->pdo()->prepare("UPDATE leads SET vozon_call_id = 'ai_9m_hr' WHERE id = ?")->execute([$lead9m]);
+    $c->callRepo->upsertByProviderCallId(['provider_call_id' => 'ai_9m_hr', 'lead_id' => $lead9m, 'department_id' => $hrId, 'to_number' => '+919876548901', 'status' => 'completed', 'duration_sec' => 540, 'transcription' => $closingHinglish, 'started_at' => Clock::utcNow()]);
+    // Notice agent asks "cancel karna chahte hain ya receive?" while user clearly agrees to receive!
+    $c->db->pdo()->prepare("UPDATE leads SET vozon_call_id = 'ai_rto_1' WHERE id = ?")->execute([$rtoLead]);
+    $c->callRepo->upsertByProviderCallId(['provider_call_id' => 'ai_rto_1', 'lead_id' => $rtoLead, 'department_id' => $rtoId, 'to_number' => '+919876548902', 'status' => 'completed', 'duration_sec' => 45, 'transcription' => "Assistant: Kya aap order cancel karna chahte hain ya receive?\nUser: Nahi cancel mat karo, main parcel receive kar lunga.", 'started_at' => Clock::utcNow()]);
+    $c->db->pdo()->prepare("UPDATE leads SET vozon_call_id = 'ai_parcel_1' WHERE id = ?")->execute([$parcelLead]);
+    $c->callRepo->upsertByProviderCallId(['provider_call_id' => 'ai_parcel_1', 'lead_id' => $parcelLead, 'department_id' => $parcelId, 'to_number' => '+919876548903', 'status' => 'completed', 'duration_sec' => 40, 'transcription' => "Assistant: Aapka parcel on the way hai.\nUser: Box damaged lag raha hai aur address galat hai.", 'started_at' => Clock::utcNow()]);
+    $c->db->pdo()->prepare("UPDATE leads SET vozon_call_id = 'ai_fb_1' WHERE id = ?")->execute([$fbLead]);
+    $c->callRepo->upsertByProviderCallId(['provider_call_id' => 'ai_fb_1', 'lead_id' => $fbLead, 'department_id' => $fbId, 'to_number' => '+919876548904', 'status' => 'completed', 'duration_sec' => 50, 'transcription' => "User: Laptop screen pe scratch hai product issue hai.", 'started_at' => Clock::utcNow()]);
+
+    $aiSvc = new \LeadOps\Services\OpenAiCallAnalysisService(
+        $c->db->pdo(),
+        $c->logger,
+        'test-key',
+        'gpt-4.1-mini',
+        static function (array $body) use (&$capturedBodies, $t): array {
+            $capturedBodies[] = $body;
+            $prompt = (string) ($body['input'][0]['content'] ?? '');
+            $txt = (string) ($body['input'][2]['content'] ?? '');
+            if (str_contains($prompt, 'HR recruitment')) {
+                $t->assertTrue(str_contains($txt, 'kal Azad Nagar aa jaunga'), 'Long 9-minute call truncation must preserve the closing tail');
+                $payload = ['summary' => 'Candidate agreed for interview at Azad Nagar tomorrow 11 AM', 'interest' => 'interested', 'interview_ready' => 'yes', 'reason' => 'Agreed to visit', 'candidate_name' => '', 'city' => '', 'branch' => 'Azad Nagar', 'interview_notes' => 'Ready at 11 AM', 'slot_agreed' => true, 'interview_date' => Clock::istTodayDate(), 'interview_time' => '11:00', 'recommended_stage' => 'Interview Interested'];
+            } elseif (str_contains($prompt, 'Analyze an RTO')) {
+                $payload = ['summary' => 'Customer agreed to receive RTO delivery', 'interest' => 'interested', 'interview_ready' => 'unclear', 'reason' => 'Customer agreed to receive', 'candidate_name' => '', 'city' => '', 'branch' => '', 'interview_notes' => '', 'slot_agreed' => false, 'interview_date' => '', 'interview_time' => '', 'recommended_stage' => 'Agree to Order Receive', 'feedback_status' => '', 'interested_product' => '', 'budget' => '', 'customer_requirement' => 'Agree to receive parcel'];
+            } elseif (str_contains($prompt, 'Analyze a Parcel')) {
+                $payload = ['summary' => 'Customer reported damaged box and wrong address', 'interest' => 'unclear', 'interview_ready' => 'unclear', 'reason' => 'Damage/address issue', 'candidate_name' => '', 'city' => '', 'branch' => '', 'interview_notes' => '', 'slot_agreed' => false, 'interview_date' => '', 'interview_time' => '', 'recommended_stage' => 'Other Problem', 'feedback_status' => ''];
+            } else {
+                $payload = ['summary' => 'Customer reported product scratch issue', 'interest' => 'unclear', 'interview_ready' => 'unclear', 'reason' => 'Product issue', 'candidate_name' => '', 'city' => '', 'branch' => '', 'interview_notes' => '', 'slot_agreed' => false, 'interview_date' => '', 'interview_time' => '', 'recommended_stage' => 'Product Related Problem', 'feedback_status' => ''];
+            }
+            return ['status' => 'completed', 'output' => [['content' => [['type' => 'output_text', 'text' => json_encode($payload)]]]]];
+        },
+        $c->interviewRepo
+    );
+    $processed = $aiSvc->processPending(20);
+    $t->assertSame(5, $processed);
+    $t->assertSame('Agree to Order Receive', $c->leadRepo->findById($rtoLead)['department_stage'], 'RTO AI must not get fooled by agent script word cancel');
+    $t->assertSame('Other Problem', $c->leadRepo->findById($parcelLead)['department_stage'], 'Parcel AI must classify reported delivery/damage issues');
+    $t->assertSame('Product Related Problem', $c->leadRepo->findById($fbLead)['department_stage'], 'Feedback AI must classify Product Related Problem stage');
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

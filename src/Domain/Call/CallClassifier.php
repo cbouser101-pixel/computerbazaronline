@@ -81,14 +81,20 @@ final class CallClassifier
         $turns = self::extractTranscriptTurns($call);
         $userParts = [];
         $allParts = [];
+        $hasAssistantTurns = false;
         foreach ($turns as $turn) {
             $allParts[] = $turn['text'];
             if ($turn['role'] === 'user') {
                 $userParts[] = $turn['text'];
+            } elseif ($turn['role'] === 'assistant') {
+                $hasAssistantTurns = true;
             }
         }
         $candidateText = strtolower(implode(' ', $userParts));
         $fullText = strtolower(implode(' ', $allParts));
+        if ($candidateText === '' && !$hasAssistantTurns && $fullText !== '') {
+            $candidateText = $fullText;
+        }
 
         if (in_array($status, ['completed', 'ended', 'user-ended', 'agent-ended', 'success'], true)) {
             if ($duration === 0) {
@@ -106,16 +112,18 @@ final class CallClassifier
         }
 
         if ($candidateText !== '') {
-            if (preg_match('/\b(wrong number|wrong person)\b|गलत\s*नंबर|रॉन्ग\s*नंबर|गलत\s*कॉल/iu', $candidateText)) {
+            if (preg_match('/\b(wrong number|wrong person|galat number|galat call)\b|गलत\s*नंबर|रॉन्ग\s*नंबर|गलत\s*कॉल/iu', $candidateText)) {
                 return 'Wrong Number';
             }
-            if (preg_match('/\b(not interested|no thanks|do not contact|don\'t contact|not looking for (?:a )?(?:job|work)|already (?:working|accepted))\b/iu', $candidateText)
+            if (preg_match('/\b(not interested|no thanks|do not contact|don\'t contact|not looking for (?:a )?(?:job|work)|already (?:working|accepted)|interest(?:ed)? nahi|nahi chahiye|job nahi karn[ai])\b/iu', $candidateText)
                 || preg_match('/(नहीं चाहिए|इंटरेस्टेड नहीं|इंटरेस्ट ही नहीं|कोई इंटरेस्ट नहीं|जरूरत नहीं|कॉल मत|फोन मत|परेशान मत|मत करो|मत कीजिए|जॉब नहीं करना|जॉब नहीं करनी|जॉब लग गई|अभी.*ऑफिस का काम कर रहा)/u', $candidateText)
             ) {
                 return 'Not Interested';
             }
             if (preg_match('/\b(i am interested|i\'m interested|interested in (?:the|this|your) (?:job|role|position)|schedule (?:an )?interview|available for interview|please send (?:the )?details)\b/iu', $candidateText)
-                || preg_match('/(हाँ.*इंटरेस्टेड|इंटरव्यू.*(?:आ|दूँ|आऊँ|कब|कहाँ|लोकेशन)|मैं तैयार|इंटरेस्टेड हूँ|इंटरेस्टेड हूं|मेरे को जॉब|मुझे जॉब|जॉब के लिए अप्लाई|जॉब चाहिए|अभी आ रहा|आ जाऊंगा|आ जाऊँगा|आ सकता हूँ|कल.*आऊंगा)/u', $candidateText)
+                || preg_match('/\b(?:han|haan|hanji|ji|yes|ok|okay|theek)\b.{0,40}\b(?:interested|aa\s*jaunga|aa\s*jaaunga|aaunga|aunga|aa\s*sakta|kar\s*lunga|karunga|dunga|de\s*dunga|interview|join)\b/iu', $candidateText)
+                || preg_match('/\b(?:interview\s+(?:de(?:na|ne|ga|nga)|ke\s+liye|kab|kahan|kaha|aana|aa\s*jaunga|aaunga)|kal\s+(?:aa\s*jaunga|aaunga|aa\s*sakta|milte)|aaj\s+(?:aa\s*jaunga|aaunga)|location\s+bhej|address\s+bhej|job\s+(?:chahiye|karna|karni)|interested\s+(?:hu|hoon|hun))\b/iu', $candidateText)
+                || preg_match('/(हाँ.*इंटरेस्टेड|इंटरव्यू.*(?:आ|दूँ|आऊँ|देना|दूँगा|दूंगा|कब|कहाँ|लोकेशन)|मैं तैयार|इंटरेस्टेड हूँ|इंटरेस्टेड हूं|मेरे को जॉब|मुझे जॉब|जॉब के लिए अप्लाई|जॉब चाहिए|नौकरी\s*(?:चाहिए|करनी|करना)|अभी आ रहा|ऑफिस\s*(?:आ|कब|कहाँ)|आ जाऊंगा|आ जाऊँगा|आ सकता हूँ|कल.*आऊंगा)/u', $candidateText)
             ) {
                 return 'Interview Interested';
             }

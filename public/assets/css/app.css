@@ -1476,6 +1476,21 @@ dialog.app-dialog.campaign-drawer[open] { animation: campaign-drawer-in 180ms ea
     font-weight: 700;
     color: var(--text-muted);
 }
+.retry-count-input {
+    width: 72px;
+    min-width: 72px;
+    padding: 6px 8px;
+}
+.retry-delay-input {
+    width: 78px;
+    min-width: 78px;
+    padding: 6px 8px;
+}
+.retry-unit-select {
+    width: auto;
+    min-width: 96px;
+    padding: 6px 8px;
+}
 
 /* Per-phone call count badge */
 .phone-line-with-count {

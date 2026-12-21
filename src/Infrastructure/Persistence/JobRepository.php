@@ -116,35 +116,186 @@ final class JobRepository
         return $interleaved;
     }
 
-    /** @return array{queued: int, sending: int, failed: int, waiting_reason: string} */
+    /** @return array{queued: int, sending: int, failed: int, uncertain: int, waiting_reason: string, uncertain_reason: string} */
     public function departmentQueueSummary(int $departmentId): array
     {
         $stmt = $this->pdo->prepare(
             "SELECT
                 SUM(CASE WHEN `status` = 'queued' THEN 1 ELSE 0 END) AS queued_cnt,
                 SUM(CASE WHEN `status` = 'sending' THEN 1 ELSE 0 END) AS sending_cnt,
-                SUM(CASE WHEN `status` = 'failed' THEN 1 ELSE 0 END) AS failed_cnt
+                SUM(CASE WHEN `status` = 'failed' THEN 1 ELSE 0 END) AS failed_cnt,
+                SUM(CASE WHEN `status` = 'uncertain' THEN 1 ELSE 0 END) AS uncertain_cnt
              FROM `outbound_call_jobs`
              WHERE `department_id` = ?"
         );
         $stmt->execute([$departmentId]);
         $row = $stmt->fetch() ?: [];
 
-        $reasonStmt = $this->pdo->prepare(
+        $queuedCnt = (int) ($row['queued_cnt'] ?? 0);
+        $sendingCnt = (int) ($row['sending_cnt'] ?? 0);
+        $failedCnt = (int) ($row['failed_cnt'] ?? 0);
+        $uncertainCnt = (int) ($row['uncertain_cnt'] ?? 0);
+
+        $queuedReasonStmt = $this->pdo->prepare(
             "SELECT `last_error` FROM `outbound_call_jobs`
-             WHERE `department_id` = ? AND `status` IN ('queued', 'failed', 'uncertain')
+             WHERE `department_id` = ? AND `status` = 'queued'
                AND `last_error` IS NOT NULL AND TRIM(`last_error`) <> ''
              ORDER BY `updated_at` DESC, `id` DESC LIMIT 1"
         );
-        $reasonStmt->execute([$departmentId]);
-        $reason = trim((string) ($reasonStmt->fetchColumn() ?: ''));
+        $queuedReasonStmt->execute([$departmentId]);
+        $reason = trim((string) ($queuedReasonStmt->fetchColumn() ?: ''));
+
+        if ($reason === '' && $failedCnt > 0) {
+            $failedReasonStmt = $this->pdo->prepare(
+                "SELECT `last_error` FROM `outbound_call_jobs`
+                 WHERE `department_id` = ? AND `status` = 'failed'
+                   AND `last_error` IS NOT NULL AND TRIM(`last_error`) <> ''
+                 ORDER BY `updated_at` DESC, `id` DESC LIMIT 1"
+            );
+            $failedReasonStmt->execute([$departmentId]);
+            $reason = trim((string) ($failedReasonStmt->fetchColumn() ?: ''));
+        }
+
+        $uncertainReason = '';
+        if ($uncertainCnt > 0) {
+            $uncertainStmt = $this->pdo->prepare(
+                "SELECT `last_error` FROM `outbound_call_jobs`
+                 WHERE `department_id` = ? AND `status` = 'uncertain'
+                   AND `last_error` IS NOT NULL AND TRIM(`last_error`) <> ''
+                 ORDER BY `updated_at` DESC, `id` DESC LIMIT 1"
+            );
+            $uncertainStmt->execute([$departmentId]);
+            $uncertainReason = trim((string) ($uncertainStmt->fetchColumn() ?: ''));
+        }
 
         return [
-            'queued' => (int) ($row['queued_cnt'] ?? 0),
-            'sending' => (int) ($row['sending_cnt'] ?? 0),
-            'failed' => (int) ($row['failed_cnt'] ?? 0),
+            'queued' => $queuedCnt,
+            'sending' => $sendingCnt,
+            'failed' => $failedCnt,
+            'uncertain' => $uncertainCnt,
             'waiting_reason' => $reason,
+            'uncertain_reason' => $uncertainReason,
         ];
+    }
+
+    /** Resolves any uncertain timeout job when a synced Vozon call matches that lead around the attempt window. */
+    public function resolveUncertainByCall(int $leadId, string $providerCallId, string $startedUtc): int
+    {
+        if ($leadId <= 0 || trim($providerCallId) === '') {
+            return 0;
+        }
+        $stmt = $this->pdo->prepare(
+            "SELECT `id`, `campaign_id`, `updated_at` FROM `outbound_call_jobs` WHERE `lead_id` = ? AND `status` = 'uncertain'"
+        );
+        $stmt->execute([$leadId]);
+        $rows = $stmt->fetchAll();
+        if ($rows === []) {
+            return 0;
+        }
+
+        $callTs = $startedUtc !== '' ? strtotime($startedUtc . ' UTC') : time();
+        $now = Clock::utcNow();
+        $resolved = 0;
+
+        foreach ($rows as $job) {
+            $jobTs = strtotime((string) ($job['updated_at'] ?? '1970-01-01') . ' UTC');
+            // Provider may have started the call up to 5 minutes before the HTTP/lease timeout updated the job.
+            if ($jobTs !== false && $callTs !== false && $callTs < ($jobTs - 300)) {
+                continue;
+            }
+            $upd = $this->pdo->prepare(
+                "UPDATE `outbound_call_jobs` SET `status` = 'accepted', `provider_call_id` = ?, `last_error` = '', `locked_until` = NULL, `updated_at` = ? WHERE `id` = ? AND `status` = 'uncertain'"
+            );
+            $upd->execute([$providerCallId, $now, (int) $job['id']]);
+            if ($upd->rowCount() === 1) {
+                $resolved++;
+                if ($job['campaign_id'] !== null) {
+                    $this->pdo->prepare(
+                        "UPDATE `campaign_contacts` SET `status` = 'accepted', `last_error` = '', `updated_at` = ? WHERE `campaign_id` = ? AND `lead_id` = ? AND `status` = 'failed'"
+                    )->execute([$now, (int) $job['campaign_id'], $leadId]);
+                }
+            }
+        }
+        return $resolved;
+    }
+
+    /**
+     * Reconciles uncertain timeout jobs after a successful Vozon call sync.
+     * Matching calls in `calls` promote the job to `accepted`; older unplaced jobs are requeued once or failed cleanly.
+     *
+     * @return array{resolved: int, requeued: int, failed: int}
+     */
+    public function reconcileStaleUncertainJobs(int $minAgeSeconds = 180, ?int $departmentId = null): array
+    {
+        $sql = "SELECT `id`, `lead_id`, `campaign_id`, `attempts`, `max_attempts`, `updated_at` FROM `outbound_call_jobs` WHERE `status` = 'uncertain'";
+        $params = [];
+        if ($departmentId !== null) {
+            $sql .= ' AND `department_id` = ?';
+            $params[] = $departmentId;
+        }
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute($params);
+        $rows = $stmt->fetchAll();
+        $out = ['resolved' => 0, 'requeued' => 0, 'failed' => 0];
+        if ($rows === []) {
+            return $out;
+        }
+
+        $now = Clock::utcNow();
+        $cutoff = Clock::utcAfterSeconds(-max(10, $minAgeSeconds));
+        $findCall = $this->pdo->prepare(
+            "SELECT `provider_call_id` FROM `calls`
+             WHERE `lead_id` = ? AND `deleted_at` IS NULL AND `started_at` >= ?
+             ORDER BY `started_at` DESC, `id` DESC LIMIT 1"
+        );
+
+        foreach ($rows as $job) {
+            $jobId = (int) $job['id'];
+            $leadId = (int) $job['lead_id'];
+            $updatedAt = (string) ($job['updated_at'] ?? $now);
+            $ts = strtotime($updatedAt . ' UTC');
+            $windowStart = $ts !== false ? gmdate('Y-m-d H:i:s', $ts - 300) : Clock::utcAfterSeconds(-600);
+
+            $findCall->execute([$leadId, $windowStart]);
+            $matchedCallId = (string) ($findCall->fetchColumn() ?: '');
+            if ($matchedCallId !== '') {
+                $this->pdo->prepare(
+                    "UPDATE `outbound_call_jobs` SET `status` = 'accepted', `provider_call_id` = ?, `last_error` = '', `locked_until` = NULL, `updated_at` = ? WHERE `id` = ? AND `status` = 'uncertain'"
+                )->execute([$matchedCallId, $now, $jobId]);
+                if ($job['campaign_id'] !== null) {
+                    $this->pdo->prepare(
+                        "UPDATE `campaign_contacts` SET `status` = 'accepted', `last_error` = '', `updated_at` = ? WHERE `campaign_id` = ? AND `lead_id` = ? AND `status` = 'failed'"
+                    )->execute([$now, (int) $job['campaign_id'], $leadId]);
+                }
+                $out['resolved']++;
+                continue;
+            }
+
+            if ($updatedAt > $cutoff) {
+                continue;
+            }
+
+            $attempts = (int) ($job['attempts'] ?? 1);
+            $maxAttempts = max(1, (int) ($job['max_attempts'] ?? 1));
+            if ($attempts <= $maxAttempts) {
+                $this->pdo->prepare(
+                    "UPDATE `outbound_call_jobs` SET `status` = 'queued', `run_after` = ?, `last_error` = '', `locked_until` = NULL, `updated_at` = ? WHERE `id` = ? AND `status` = 'uncertain'"
+                )->execute([$now, $now, $jobId]);
+                if ($job['campaign_id'] !== null) {
+                    $this->pdo->prepare(
+                        "UPDATE `campaign_contacts` SET `status` = 'queued', `last_error` = '', `updated_at` = ? WHERE `campaign_id` = ? AND `lead_id` = ? AND `status` = 'failed'"
+                    )->execute([$now, (int) $job['campaign_id'], $leadId]);
+                }
+                $out['requeued']++;
+            } else {
+                $this->pdo->prepare(
+                    "UPDATE `outbound_call_jobs` SET `status` = 'failed', `last_error` = 'Provider timeout; no call found in Vozon history.', `locked_until` = NULL, `updated_at` = ? WHERE `id` = ? AND `status` = 'uncertain'"
+                )->execute([$now, $jobId]);
+                $out['failed']++;
+            }
+        }
+
+        return $out;
     }
 
     public function countDueQueued(): int

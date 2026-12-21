@@ -57,8 +57,10 @@ final class CallDispatchService
     /**
      * @return array{sent: int, waiting: int, failed: int, reclaimed: int, last_error: string}
      */
-    public function dispatchDueJobs(int $batchSize = 10, string $workerId = '', ?int $campaignId = null): array
+    public function dispatchDueJobs(int $batchSize = 10, string $workerId = '', ?int $campaignId = null, int $timeBudgetSeconds = 0): array
     {
+        $dispatchStartedAt = microtime(true);
+        $effectiveBudget = $timeBudgetSeconds > 0 ? $timeBudgetSeconds : max(20, $this->leaseSeconds - 20);
         $worker = $workerId !== '' ? $workerId : ('w-' . getmypid() . '-' . bin2hex(random_bytes(3)));
         $reclaimed = $this->jobs->reclaimExpiredLeases();
         $result = ['sent' => 0, 'waiting' => 0, 'failed' => 0, 'reclaimed' => $reclaimed, 'last_error' => ''];
@@ -94,7 +96,7 @@ final class CallDispatchService
         $touchedCampaigns = [];
 
         foreach ($candidates as $job) {
-            if ($result['sent'] >= $batchSize) {
+            if ($result['sent'] >= $batchSize || (microtime(true) - $dispatchStartedAt) >= $effectiveBudget) {
                 break;
             }
             $jobId = (int) $job['id'];
@@ -247,16 +249,16 @@ final class CallDispatchService
             );
 
             if (!$callRes['success']) {
-                $errText = $callRes['uncertain_timeout']
-                    ? 'Vozon timed out; verify its call history before retrying this contact.'
-                    : $this->enrichPhoneNumberError((string) $callRes['error'], $agentName, $agentPhones[$agentId] ?? '', $agentsResp['agents']);
-                $result['last_error'] = $errText;
-                if ($callRes['uncertain_timeout']) {
+                if (!empty($callRes['uncertain_timeout'])) {
+                    $errText = 'Vozon timed out; verify its call history before retrying this contact.';
+                    $result['last_error'] = $errText;
                     $this->jobs->markFailedOrRetry($jobId, 'uncertain', 'Provider timeout; verify Vozon history before retry.');
                     $this->updateCampaignContact($campaignId, $leadId, 'failed', 'Timeout - uncertain state');
                     $result['failed']++;
                     continue;
                 }
+                $errText = $this->enrichPhoneNumberError((string) $callRes['error'], $agentName, $agentPhones[$agentId] ?? '', $agentsResp['agents']);
+                $result['last_error'] = $errText;
 
                 $attemptNumber = (int) $job['attempts'] + 1;
                 $maxAttempts = (int) $job['max_attempts'];

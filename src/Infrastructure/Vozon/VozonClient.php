@@ -330,7 +330,7 @@ final class VozonClient implements VozonClientInterface
 
         return [
             'success' => $res['success'],
-            'uncertain_timeout' => $res['curl_errno'] === 28,
+            'uncertain_timeout' => $res['curl_errno'] === 28 && empty($res['connect_timeout']),
             'http_code' => $res['http_code'],
             'call_id' => $callId,
             'data' => is_array($callData) ? $callData : [],
@@ -528,7 +528,7 @@ final class VozonClient implements VozonClientInterface
     /**
      * @param array<string, mixed>|null $payload
      * @param list<string> $extraHeaders
-     * @return array{success: bool, http_code: int, curl_errno: int, data: array<string, mixed>, error: string}
+     * @return array{success: bool, http_code: int, curl_errno: int, connect_timeout: bool, data: array<string, mixed>, error: string}
      */
     private function request(string $method, string $endpoint, ?array $payload = null, array $extraHeaders = []): array
     {
@@ -538,6 +538,7 @@ final class VozonClient implements VozonClientInterface
                 'success' => false,
                 'http_code' => 503,
                 'curl_errno' => 0,
+                'connect_timeout' => false,
                 'data' => [],
                 'error' => 'Vozon API key is not configured.',
             ];
@@ -545,7 +546,7 @@ final class VozonClient implements VozonClientInterface
         $url = $this->baseUrl . '/' . ltrim($endpoint, '/');
         $ch = curl_init($url);
         if ($ch === false) {
-            return ['success' => false, 'http_code' => 0, 'curl_errno' => 0, 'data' => [], 'error' => 'Failed to initialize HTTP client.'];
+            return ['success' => false, 'http_code' => 0, 'curl_errno' => 0, 'connect_timeout' => false, 'data' => [], 'error' => 'Failed to initialize HTTP client.'];
         }
 
         $headers = array_merge([
@@ -577,7 +578,17 @@ final class VozonClient implements VozonClientInterface
         $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
         $curlErrno = curl_errno($ch);
         $curlErr = curl_error($ch);
+        $pretransferTime = (float) curl_getinfo($ch, CURLINFO_PRETRANSFER_TIME);
+        $sizeUpload = (float) curl_getinfo($ch, CURLINFO_SIZE_UPLOAD);
         curl_close($ch);
+
+        // If curl timed out before TCP/TLS finished or any request bytes were sent, Vozon never received the request.
+        $connectTimeout = ($curlErrno === 28) && (
+            ($pretransferTime === 0.0 && $sizeUpload === 0.0)
+            || stripos($curlErr, 'connection timed out') !== false
+            || stripos($curlErr, 'resolving timed out') !== false
+            || stripos($curlErr, 'ssl connection timeout') !== false
+        );
 
         $decoded = is_string($raw) ? json_decode($raw, true) : null;
         $data = is_array($decoded) ? $decoded : [];
@@ -603,6 +614,7 @@ final class VozonClient implements VozonClientInterface
             'success' => $ok,
             'http_code' => $code,
             'curl_errno' => $curlErrno,
+            'connect_timeout' => $connectTimeout,
             'data' => $data,
             'error' => $errMsg,
         ];

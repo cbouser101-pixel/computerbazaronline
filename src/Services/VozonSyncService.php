@@ -16,6 +16,7 @@ use LeadOps\Infrastructure\Persistence\CampaignRepository;
 use LeadOps\Infrastructure\Persistence\CrmWebhookRepository;
 use LeadOps\Infrastructure\Persistence\DepartmentRepository;
 use LeadOps\Infrastructure\Persistence\InterviewRepository;
+use LeadOps\Infrastructure\Persistence\JobRepository;
 use LeadOps\Infrastructure\Persistence\LeadRepository;
 use LeadOps\Infrastructure\Vozon\VozonClientInterface;
 
@@ -380,8 +381,10 @@ final class VozonSyncService
                 }
                 $startedTs = strtotime((string) ($existing['started_at'] ?? '1970-01-01') . ' UTC');
                 $updatedTs = strtotime((string) ($existing['updated_at'] ?? '1970-01-01') . ' UTC');
+                $callEndTs = $startedTs !== false ? max($updatedTs !== false ? $updatedTs : 0, $startedTs + $dur) : ($updatedTs !== false ? $updatedTs : 0);
+                // Re-fetch delayed transcripts/recordings on long calls (e.g. 9-min calls) until 1h after call end.
                 if ($updatedTs !== false && strtolower((string) $existing['status']) === $st
-                    && ((time() - $updatedTs) < 120 || ($startedTs !== false && ($updatedTs - $startedTs) > 300))
+                    && ((time() - $updatedTs) < 15 || ($callEndTs > 0 && (time() - $callEndTs) > 3600))
                 ) {
                     continue;
                 }
@@ -440,6 +443,8 @@ final class VozonSyncService
             }
         }
 
+        $uncertainReconciled = (new JobRepository($this->db->pdo()))->reconcileStaleUncertainJobs(180);
+
         return [
             'success' => true,
             'active_refreshed' => $activeRefreshed,
@@ -447,6 +452,7 @@ final class VozonSyncService
             'new_calls' => $newCalls,
             'created_leads' => $createdLeads,
             'updated_leads' => $updatedLeads,
+            'uncertain_reconciled' => $uncertainReconciled,
         ];
     }
 
@@ -583,7 +589,8 @@ final class VozonSyncService
                     continue;
                 }
                 $updatedTs = strtotime((string) ($existing['updated_at'] ?? '1970-01-01') . ' UTC');
-                if ($updatedTs !== false && (time() - $updatedTs) > 3600) {
+                $maxAge = ($fullHistory && !$hasStoredTrans) ? 86400 : 3600;
+                if ($updatedTs !== false && (time() - $updatedTs) > $maxAge) {
                     // Older already-synced record; avoid wasting detail budget repeatedly
                     continue;
                 }
@@ -602,12 +609,15 @@ final class VozonSyncService
             $updatedLeads += $res['updated'] ? 1 : 0;
         }
 
+        $uncertainReconciled = (new JobRepository($this->db->pdo()))->reconcileStaleUncertainJobs($fullHistory ? 30 : 180);
+
         return [
             'success' => true,
             'active_refreshed' => $activeRefreshed,
             'calls_synced' => $callsSynced,
             'created_leads' => $createdLeads,
             'updated_leads' => $updatedLeads,
+            'uncertain_reconciled' => $uncertainReconciled,
         ];
     }
 
@@ -690,6 +700,7 @@ final class VozonSyncService
         }
         $awaitingOpenAi = $this->openAiEnabled
             && $openAi === null
+            && (($existingCall['ai_analysis_status'] ?? 'pending') !== 'failed')
             && trim($effectiveTranscript) !== ''
             && in_array(strtolower($status), ['completed', 'ended', 'user-ended', 'agent-ended', 'success'], true);
         if ($awaitingOpenAi && $mappedOutcome === 'Interview Interested') {
@@ -890,6 +901,10 @@ final class VozonSyncService
                 "UPDATE `calls` SET `ai_analysis_status` = 'pending', `ai_analysis_hash` = NULL,
                  `ai_analysis_attempts` = 0, `ai_analysis_locked_until` = NULL, `ai_analysis_error` = NULL WHERE `id` = ?"
             )->execute([$localCallId]);
+        }
+
+        if ($leadId !== null && $callId !== '') {
+            (new JobRepository($this->db->pdo()))->resolveUncertainByCall($leadId, $callId, $startedUtc);
         }
 
         if ($campaignId !== null && $leadId !== null) {

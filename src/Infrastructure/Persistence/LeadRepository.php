@@ -478,6 +478,8 @@ final class LeadRepository
             [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
             $clauses[] = "(l.call_status = 'Not Received' OR l.department_stage = 'Not Received') AND " . $this->latestDepartmentCallAtSql() . ' BETWEEN ? AND ?';
             array_push($params, $todayStartUtc, $todayEndUtc);
+        } elseif ($stage === 'Final Customer Order' && $hrCallingDeptId === 0) {
+            $clauses[] = "(l.department_stage IN ('Final Customer Order', 'Final Customer Next Day') OR l.call_status = 'Final Customer Order')";
         } elseif ($stage !== '') {
             $clauses[] = '(l.department_stage = ? OR l.call_status = ?)';
             $params[] = $stage;
@@ -598,8 +600,8 @@ final class LeadRepository
         $q = trim((string) ($filters['q'] ?? ''));
         if ($q !== '') {
             $term = '%' . $q . '%';
-            $clauses[] = '(l.name LIKE ? OR l.phone_e164 LIKE ? OR l.phone_raw LIKE ? OR l.email LIKE ? OR l.city LIKE ? OR l.ai_notes LIKE ? OR l.external_id LIKE ? OR EXISTS (SELECT 1 FROM `calls` cq WHERE cq.lead_id = l.id AND cq.provider_call_id LIKE ? AND cq.deleted_at IS NULL))';
-            array_push($params, $term, $term, $term, $term, $term, $term, $term, $term);
+            $clauses[] = '(l.name LIKE ? OR l.phone_e164 LIKE ? OR l.phone_raw LIKE ? OR l.email LIKE ? OR l.city LIKE ? OR l.ai_notes LIKE ? OR l.external_id LIKE ? OR l.custom_fields_json LIKE ? OR EXISTS (SELECT 1 FROM `calls` cq WHERE cq.lead_id = l.id AND cq.provider_call_id LIKE ? AND cq.deleted_at IS NULL))';
+            array_push($params, $term, $term, $term, $term, $term, $term, $term, $term, $term);
         }
 
         return ['WHERE ' . implode(' AND ', $clauses), $params];

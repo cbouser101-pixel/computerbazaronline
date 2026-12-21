@@ -286,7 +286,7 @@ final class CallController
             }
         }
         if (!empty($res['success'])) {
-            $res['calls_analyzed'] = $this->c->callAnalysisService->processPending($quick ? 8 : 50, !$quick);
+            $res['calls_analyzed'] = $this->c->callAnalysisService->processPending($quick ? 15 : 80, !$quick);
         }
         if ($full) {
             if ($this->c->vozon->isConfigured()) {
@@ -600,8 +600,8 @@ final class CallController
             $this->c->crmPullService->syncDueConnectors(3);
             $this->c->campaignService->processDueScheduledCampaigns();
             $this->c->orderAutomationService->reconcile(50);
-            $batchSize = (int) $this->c->appConfig->get('worker.batch_size', 10);
-            $dispatched = $this->c->dispatchService->dispatchDueJobs($batchSize, 'web-sync');
+            $batchSize = min(10, max(1, (int) $this->c->appConfig->get('worker.batch_size', 10)));
+            $dispatched = $this->c->dispatchService->dispatchDueJobs($batchSize, 'web-sync', null, 20);
             $dispatched['released'] = $released;
             @file_put_contents($hbPath, json_encode(['ts' => time(), 'last_error' => $dispatched['last_error'] ?? '', 'source' => 'web_sync']), LOCK_EX);
             return $dispatched;

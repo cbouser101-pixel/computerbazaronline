@@ -239,13 +239,12 @@ final class DepartmentController
         $vozonKeyRejected = (int) ($vozonAgentResult['http_code'] ?? 0) === 401;
 
         $allowedStages = StageCatalog::stagesFor($deptName);
-        $crmOnly = $req->query('crm') === '1';
-        $originFilter = $crmOnly ? 'crm' : trim($req->query('origin'));
+        $rawOrigin = trim($req->query('origin'));
+        $crmOnly = $rawOrigin === '' ? ($req->query('crm') === '1') : ($rawOrigin === 'crm');
+        $originFilter = $crmOnly ? 'crm' : $rawOrigin;
         if (!in_array($originFilter, ['', 'crm', 'api', 'manual', 'csv', 'vozon'], true)) {
             $originFilter = '';
-        }
-        if ($deptName === 'HR Calling') {
-            $crmOnly = $originFilter === 'crm';
+            $crmOnly = false;
         }
         $subType = trim($req->query('sub_type'));
         if ($deptName === 'Sales' && !in_array($subType, StageCatalog::SALES_TYPES, true)) {
@@ -267,7 +266,10 @@ final class DepartmentController
             $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($vozonAgents, $holdAgentId);
         }
         $stageFilter = $req->query('stage', $req->query('status'));
-        $extraFilterStages = array_unique(array_merge(StageCatalog::CALL_STATUSES, ['Not Received / Call Failed', 'Not Called', 'Queued', 'Scheduled Call', 'Call Due', 'Dispatch Failed', 'Today Not Received', 'Old Pending Followup', 'Retry Needed', 'Followup Due', 'Do Not Call'], $deptName === 'HR Calling' ? ['Calling', 'Answered'] : []));
+        $callStatusFilterPool = ($deptName === 'HR Calling' || $deptName === 'HR Interview')
+            ? StageCatalog::CALL_STATUSES
+            : array_values(array_filter(StageCatalog::CALL_STATUSES, static fn (string $s): bool => $s !== 'Interview Interested'));
+        $extraFilterStages = array_unique(array_merge($callStatusFilterPool, ['Not Received / Call Failed', 'Not Called', 'Queued', 'Scheduled Call', 'Call Due', 'Dispatch Failed', 'Today Not Received', 'Old Pending Followup', 'Retry Needed', 'Followup Due', 'Do Not Call'], $deptName === 'HR Calling' ? ['Calling', 'Answered'] : []));
         if ($stageFilter !== '' && !in_array($stageFilter, $extraFilterStages, true) && !in_array($stageFilter, $allowedStages, true)) {
             $stageFilter = '';
         }
@@ -325,14 +327,16 @@ final class DepartmentController
         }
 
         $view = $req->query('view');
+        $isSalesParcelView = in_array($deptName, ['Sales', 'Parcel', 'Feedback', 'Field Payment', 'B2B Order', 'Final Customer Sales', 'RTO'], true);
         // HR Calling defaults to the call log workspace, unless CRM leads or contacts view is requested.
         $showRecentCalls = $deptName !== 'HR Calling' && !$crmOnly && $view === 'calls';
         $activityPage = max(1, min(10000, (int) $req->query('activity_page', '1')));
-        $activityPageSize = $deptName === 'HR Calling' ? 50 : 200;
+        $usesPagedCards = $deptName === 'HR Calling' || $isSalesParcelView;
+        $activityPageSize = $usesPagedCards ? 50 : 200;
         $dir = $showRecentCalls
             ? ['rows' => [], 'total' => 0]
-            : $this->c->leadRepo->searchDirectory($filters, $deptName === 'HR Calling' ? $activityPage : 1, $activityPageSize);
-        if ($deptName === 'HR Calling' && $activityPage > max(1, (int) ceil((int) $dir['total'] / $activityPageSize))) {
+            : $this->c->leadRepo->searchDirectory($filters, $usesPagedCards ? $activityPage : 1, $activityPageSize);
+        if ($usesPagedCards && $activityPage > max(1, (int) ceil((int) $dir['total'] / $activityPageSize))) {
             $activityPage = max(1, (int) ceil((int) $dir['total'] / $activityPageSize));
             $dir = $this->c->leadRepo->searchDirectory($filters, $activityPage, $activityPageSize);
         }

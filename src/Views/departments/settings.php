@@ -103,12 +103,12 @@ $minutes60 = array_map(static fn (int $m): string => str_pad((string) $m, 2, '0'
                         $retryDisplayVal = $isHoursUnit ? (int) ($retryMinutes / 60) : $retryMinutes;
                         ?>
                         <td data-label="Retry Attempts">
-                            <input type="number" class="form-control" name="auto_retry_attempts[<?= $i ?>]" min="0" max="10" value="<?= $retryCount ?>" style="max-width:90px" aria-label="<?= $e($deptLabel) ?> retry attempts">
+                            <input type="number" class="form-control retry-count-input" name="auto_retry_attempts[<?= $i ?>]" min="0" max="10" value="<?= $retryCount ?>" aria-label="<?= $e($deptLabel) ?> retry attempts">
                         </td>
                         <td data-label="Retry After">
                             <div class="time-12h-group">
-                                <input type="number" class="form-control" name="auto_retry_delay_value[<?= $i ?>]" min="1" max="1440" value="<?= $retryDisplayVal ?>" style="max-width:85px" aria-label="<?= $e($deptLabel) ?> retry after duration">
-                                <select class="form-control" name="auto_retry_delay_unit[<?= $i ?>]" style="max-width:105px" aria-label="<?= $e($deptLabel) ?> retry unit">
+                                <input type="number" class="form-control retry-delay-input" name="auto_retry_delay_value[<?= $i ?>]" min="1" max="1440" value="<?= $retryDisplayVal ?>" aria-label="<?= $e($deptLabel) ?> retry after duration">
+                                <select class="form-control retry-unit-select" name="auto_retry_delay_unit[<?= $i ?>]" aria-label="<?= $e($deptLabel) ?> retry unit">
                                     <option value="minutes" <?= !$isHoursUnit ? 'selected' : '' ?>>Minutes</option>
                                     <option value="hours" <?= $isHoursUnit ? 'selected' : '' ?>>Hours</option>
                                 </select>
