@@ -10,10 +10,43 @@ use PDO;
 final class DepartmentRepository
 {
     private PDO $pdo;
+    private bool $retryColumnsChecked = false;
 
     public function __construct(PDO $pdo)
     {
         $this->pdo = $pdo;
+    }
+
+    private function ensureRetryColumns(): void
+    {
+        if ($this->retryColumnsChecked) {
+            return;
+        }
+        $this->retryColumnsChecked = true;
+        try {
+            $driver = (string) $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+            if ($driver === 'sqlite') {
+                $cols = $this->pdo->query("PRAGMA table_info('departments')")->fetchAll(PDO::FETCH_ASSOC);
+                $names = array_map(static fn (array $c): string => strtolower((string) ($c['name'] ?? '')), $cols);
+                if (!in_array('auto_retry_attempts', $names, true)) {
+                    $this->pdo->exec('ALTER TABLE `departments` ADD COLUMN `auto_retry_attempts` INTEGER NOT NULL DEFAULT 1');
+                }
+                if (!in_array('auto_retry_delay_minutes', $names, true)) {
+                    $this->pdo->exec('ALTER TABLE `departments` ADD COLUMN `auto_retry_delay_minutes` INTEGER NOT NULL DEFAULT 60');
+                }
+            } else {
+                $stmt = $this->pdo->query("SHOW COLUMNS FROM `departments` LIKE 'auto_retry_attempts'");
+                if (!$stmt || !$stmt->fetch()) {
+                    $this->pdo->exec('ALTER TABLE `departments` ADD COLUMN `auto_retry_attempts` TINYINT UNSIGNED NOT NULL DEFAULT 1 AFTER `auto_call_enabled`');
+                }
+                $stmt2 = $this->pdo->query("SHOW COLUMNS FROM `departments` LIKE 'auto_retry_delay_minutes'");
+                if (!$stmt2 || !$stmt2->fetch()) {
+                    $this->pdo->exec('ALTER TABLE `departments` ADD COLUMN `auto_retry_delay_minutes` SMALLINT UNSIGNED NOT NULL DEFAULT 60 AFTER `auto_retry_attempts`');
+                }
+            }
+        } catch (\Throwable $e) {
+            // Ignore when DDL is restricted; migration file also provisions these columns.
+        }
     }
 
     /**
@@ -21,6 +54,7 @@ final class DepartmentRepository
      */
     public function allEnabledWithCounts(): array
     {
+        $this->ensureRetryColumns();
         $sql = 'SELECT d.*, (SELECT COUNT(*) FROM `leads` l WHERE l.department_id = d.id AND l.deleted_at IS NULL) AS contact_count
                 FROM `departments` d
                 WHERE d.enabled = 1
@@ -46,6 +80,7 @@ final class DepartmentRepository
      */
     public function findByName(string $name): ?array
     {
+        $this->ensureRetryColumns();
         $stmt = $this->pdo->prepare('SELECT * FROM `departments` WHERE `name` = ? AND `enabled` = 1 LIMIT 1');
         $stmt->execute([$name]);
         $row = $stmt->fetch();
@@ -57,6 +92,7 @@ final class DepartmentRepository
      */
     public function findById(int $id): ?array
     {
+        $this->ensureRetryColumns();
         $stmt = $this->pdo->prepare('SELECT * FROM `departments` WHERE `id` = ? AND `enabled` = 1 LIMIT 1');
         $stmt->execute([$id]);
         $row = $stmt->fetch();
@@ -68,6 +104,7 @@ final class DepartmentRepository
      */
     public function findBySlug(string $slug): ?array
     {
+        $this->ensureRetryColumns();
         $normalized = strtolower(trim($slug));
         if ($normalized === '') {
             return null;
@@ -88,13 +125,30 @@ final class DepartmentRepository
         return $stmt->fetchAll();
     }
 
-    public function updateSettings(int $id, string $start, string $end, string $agentId, bool $autoCallEnabled): void
+    public function updateSettings(int $id, string $start, string $end, string $agentId, bool $autoCallEnabled, ?int $retryAttempts = null, ?int $retryDelayMinutes = null): void
     {
+        $this->ensureRetryColumns();
         $now = Clock::utcNow();
-        $stmt = $this->pdo->prepare(
-            'UPDATE `departments` SET `calling_start` = ?, `calling_end` = ?, `vozon_agent_id` = ?, `auto_call_enabled` = ?, `updated_at` = ? WHERE `id` = ?'
-        );
-        $stmt->execute([$start, $end, trim($agentId), $autoCallEnabled ? 1 : 0, $now, $id]);
+        if ($retryAttempts !== null && $retryDelayMinutes !== null) {
+            $stmt = $this->pdo->prepare(
+                'UPDATE `departments` SET `calling_start` = ?, `calling_end` = ?, `vozon_agent_id` = ?, `auto_call_enabled` = ?, `auto_retry_attempts` = ?, `auto_retry_delay_minutes` = ?, `updated_at` = ? WHERE `id` = ?'
+            );
+            $stmt->execute([
+                $start,
+                $end,
+                trim($agentId),
+                $autoCallEnabled ? 1 : 0,
+                max(0, min(10, $retryAttempts)),
+                max(1, min(10080, $retryDelayMinutes)),
+                $now,
+                $id,
+            ]);
+        } else {
+            $stmt = $this->pdo->prepare(
+                'UPDATE `departments` SET `calling_start` = ?, `calling_end` = ?, `vozon_agent_id` = ?, `auto_call_enabled` = ?, `updated_at` = ? WHERE `id` = ?'
+            );
+            $stmt->execute([$start, $end, trim($agentId), $autoCallEnabled ? 1 : 0, $now, $id]);
+        }
 
         // Campaign windows are initially copied from the department, so current campaigns must follow later changes.
         $campaigns = $this->pdo->prepare(

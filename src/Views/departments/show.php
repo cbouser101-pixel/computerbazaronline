@@ -288,7 +288,7 @@ $stageDotClass = static function (string $st): string {
                     $hrDropdownStages[$stageFilter] = $stageFilter;
                 }
                 ?>
-                <select name="stage" class="form-control" data-auto-submit="1" aria-label="Candidate status filter">
+                <select id="deptStageSel" name="stage" class="form-control" data-auto-submit="1" aria-label="Candidate status filter">
                     <option value="">All Statuses (<?= (int) ($filterCounts['total'] ?? 0) ?>)</option>
                     <?php foreach ($hrDropdownStages as $stageVal => $stageLabel): ?>
                         <option value="<?= $e($stageVal) ?>" <?= $stageFilter === $stageVal ? 'selected' : '' ?>><?= $e($stageLabel) ?> (<?= (int) ($filterCounts[$stageVal] ?? 0) ?>)</option>
@@ -297,6 +297,13 @@ $stageDotClass = static function (string $st): string {
                 <select name="date_mode" class="form-control" data-auto-submit="1" aria-label="Date filter type">
                     <option value="activity" <?= $dateMode === 'activity' ? 'selected' : '' ?>>Latest activity date</option>
                     <option value="call" <?= $dateMode === 'call' ? 'selected' : '' ?>>Any call date</option>
+                </select>
+            <?php else: ?>
+                <select id="deptStageSel" name="stage" class="form-control" data-auto-submit="1" aria-label="Filter by status">
+                    <option value="">All Statuses (<?= (int) ($filterCounts['total'] ?? 0) ?>)</option>
+                    <?php foreach ($allowedStages as $stOpt): ?>
+                        <option value="<?= $e($stOpt) ?>" <?= $stageFilter === $stOpt ? 'selected' : '' ?>><?= $e($stOpt) ?> (<?= (int) ($filterCounts[$stOpt] ?? 0) ?>)</option>
+                    <?php endforeach; ?>
                 </select>
             <?php endif; ?>
             <select id="deptSourceSel" name="source" class="form-control" data-auto-submit="1" aria-label="Source Channel">
@@ -837,13 +844,17 @@ endif; ?>
                     <label for="cbDailyLimit">Daily Call Limit</label>
                     <input id="cbDailyLimit" name="daily_limit" type="number" min="1" max="5000" value="250" class="form-control" required>
                 </div>
+                <?php
+                $defRetries = max(0, min(10, (int) ($dept['auto_retry_attempts'] ?? 1)));
+                $defDelayHours = max(1, min(168, (int) ceil(((int) ($dept['auto_retry_delay_minutes'] ?? 60)) / 60)));
+                ?>
                 <div class="field">
                     <label for="cbRetries">Retry Attempts</label>
-                    <input id="cbRetries" name="retry_attempts" type="number" min="0" max="5" value="1" class="form-control" required>
+                    <input id="cbRetries" name="retry_attempts" type="number" min="0" max="10" value="<?= $defRetries ?>" class="form-control" required>
                 </div>
                 <div class="field">
                     <label for="cbRetryDelay">Retry After (Hours)</label>
-                    <input id="cbRetryDelay" name="retry_delay_hours" type="number" min="1" max="168" value="24" class="form-control" required>
+                    <input id="cbRetryDelay" name="retry_delay_hours" type="number" min="1" max="168" value="<?= $defDelayHours ?>" class="form-control" required>
                 </div>
             </div>
             <label class="inline-form">

@@ -1139,7 +1139,7 @@ final class LeadRepository
     {
         return "(l.call_status IN ('Call Received', 'Interview Interested', 'Not Interested')
             OR l.department_stage IN (
-                'Call Received', 'Order Done', 'Delivered', 'Order Cancelled',
+                'Call Received', 'Interested', 'Order Done', 'Delivered', 'Order Cancelled',
                 'Final Customer Order', 'Final Customer Next Day', 'Today Final Order',
                 'Today Final', 'Next Follow-up', 'Agree to Order Receive',
                 'Final Order Cancelled', 'Satisfied', 'Not Satisfied',

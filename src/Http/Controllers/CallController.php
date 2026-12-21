@@ -288,6 +288,14 @@ final class CallController
         if (!empty($res['success'])) {
             $res['calls_analyzed'] = $this->c->callAnalysisService->processPending($quick ? 8 : 50, !$quick);
         }
+        if ($full) {
+            if ($this->c->vozon->isConfigured()) {
+                $this->c->vozon->listAgents(true);
+                if (method_exists($this->c->vozon, 'listPhoneNumbers')) {
+                    $this->c->vozon->listPhoneNumbers(true);
+                }
+            }
+        }
         $workerRes = $this->dispatchQueuedCallsIfWorkerIdle(!$quick);
         if ($workerRes !== null) {
             $res['dispatched'] = $workerRes;

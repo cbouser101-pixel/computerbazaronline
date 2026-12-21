@@ -260,9 +260,11 @@ final class CallDispatchService
 
                 $attemptNumber = (int) $job['attempts'] + 1;
                 $maxAttempts = (int) $job['max_attempts'];
-                $retryHours = max(1, (int) ($job['retry_delay_hours'] ?? 24));
+                $retryDelaySeconds = $campaignId !== null
+                    ? (max(1, (int) ($job['retry_delay_hours'] ?? 24)) * 3600)
+                    : (max(1, (int) ($job['auto_retry_delay_minutes'] ?? 60)) * 60);
                 $isBillingError = $callRes['http_code'] === 402
-                    || (bool) preg_match('/balance|credit|recharge|insufficient|payment|fund|quota/i', $errText);
+                    || (bool) preg_match('/balance|credit|recharge|insufficient|payment|fund|quota|wallet|billing|subscription/i', $errText);
                 $isRetryableHttp = $callRes['http_code'] === 0 || $callRes['http_code'] >= 500 || $callRes['http_code'] === 429;
 
                 if ($isBillingError) {
@@ -271,7 +273,7 @@ final class CallDispatchService
                     $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $errText, $nextAt);
                     $result['waiting']++;
                 } elseif ($attemptNumber < $maxAttempts && $isRetryableHttp) {
-                    $nextAt = Clock::utcAfterSeconds($retryHours * 3600);
+                    $nextAt = Clock::utcAfterSeconds($retryDelaySeconds);
                     $this->jobs->markFailedOrRetry($jobId, 'queued', $errText, $nextAt);
                     $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $errText, $nextAt);
                     $result['waiting']++;

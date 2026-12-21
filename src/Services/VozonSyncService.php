@@ -922,6 +922,11 @@ final class VozonSyncService
             }
         }
 
+        if ($leadId !== null && $campaignId === null && CallClassifier::isTerminalStatus($status)
+            && in_array($mappedOutcome, ['Not Received', 'Call Failed'], true)) {
+            $this->scheduleAutomaticRetryIfEligible($leadId, $deptId, $callId, $startedUtc);
+        }
+
         if ($leadId !== null && $mappedOutcome === 'Interview Interested') {
             $slot = ScheduleEvidence::fromProvider($structured);
             if ($slot !== null) {
@@ -953,6 +958,76 @@ final class VozonSyncService
         }
 
         return ['created' => $created, 'updated' => $updated];
+    }
+
+    private function scheduleAutomaticRetryIfEligible(int $leadId, ?int $deptId, string $providerCallId, string $startedUtc): void
+    {
+        if ($deptId === null || $deptId <= 0) {
+            return;
+        }
+        // Never back-schedule retries for historical calls synced from days ago.
+        if ($startedUtc !== '' && $startedUtc < Clock::utcAfterSeconds(-86400)) {
+            return;
+        }
+        $lead = $this->leads->findById($leadId);
+        $dept = $this->departments->findById($deptId);
+        if ($lead === null || $dept === null || (int) ($lead['department_id'] ?? 0) !== $deptId) {
+            return;
+        }
+        if ((int) ($lead['do_not_call'] ?? 0) === 1 || (int) ($dept['auto_call_enabled'] ?? 0) !== 1 || trim((string) ($dept['vozon_agent_id'] ?? '')) === '') {
+            return;
+        }
+        $maxRetries = max(0, (int) ($dept['auto_retry_attempts'] ?? 1));
+        if ($maxRetries <= 0) {
+            return;
+        }
+        if (in_array((string) ($lead['call_status'] ?? ''), ['Call Received', 'Interview Interested', 'Not Interested', 'Wrong Number'], true)) {
+            return;
+        }
+        $fields = json_decode((string) ($lead['custom_fields_json'] ?? '{}'), true);
+        $fields = is_array($fields) ? $fields : [];
+        if (($fields['automation_enabled'] ?? true) === false) {
+            return;
+        }
+        $plan = \LeadOps\Domain\Department\OrderWorkflow::callPlan((string) $dept['name'], $fields, (string) ($lead['department_stage'] ?? ''));
+        if (!$plan['eligible']) {
+            return;
+        }
+        // Only auto-retry leads that entered the automatic dialing pipeline and already completed an accepted call attempt.
+        $hasAutoJob = $this->db->pdo()->prepare("SELECT 1 FROM `outbound_call_jobs` WHERE `lead_id` = ? AND `campaign_id` IS NULL AND `status` = 'accepted' LIMIT 1");
+        $hasAutoJob->execute([$leadId]);
+        if ($hasAutoJob->fetchColumn() === false) {
+            return;
+        }
+        $activeRetry = $this->db->pdo()->prepare("SELECT 1 FROM `outbound_call_jobs` WHERE `lead_id` = ? AND `campaign_id` IS NULL AND `status` IN ('queued', 'sending') LIMIT 1");
+        $activeRetry->execute([$leadId]);
+        if ($activeRetry->fetchColumn() !== false) {
+            return;
+        }
+        $usedStmt = $this->db->pdo()->prepare("SELECT COUNT(*) FROM `outbound_call_jobs` WHERE `lead_id` = ? AND `campaign_id` IS NULL AND `trigger_type` = 'auto_retry'");
+        $usedStmt->execute([$leadId]);
+        if ((int) $usedStmt->fetchColumn() >= $maxRetries) {
+            return;
+        }
+
+        $delayMinutes = max(1, (int) ($dept['auto_retry_delay_minutes'] ?? 60));
+        $idemKey = 'auto_retry:' . $leadId . ':' . $providerCallId;
+        $chk = $this->db->pdo()->prepare('SELECT `id` FROM `outbound_call_jobs` WHERE `idempotency_key` = ? LIMIT 1');
+        $chk->execute([$idemKey]);
+        if ($chk->fetchColumn() !== false) {
+            return;
+        }
+        $now = Clock::utcNow();
+        $runAfter = Clock::utcAfterSeconds($delayMinutes * 60);
+        try {
+            $ins = $this->db->pdo()->prepare(
+                "INSERT INTO `outbound_call_jobs` (`lead_id`, `department_id`, `campaign_id`, `idempotency_key`, `trigger_type`, `status`, `attempts`, `max_attempts`, `run_after`, `created_at`, `updated_at`)
+                 VALUES (?, ?, NULL, ?, 'auto_retry', 'queued', 0, 1, ?, ?, ?)"
+            );
+            $ins->execute([$leadId, $deptId, $idemKey, $runAfter, $now, $now]);
+        } catch (\Throwable $e) {
+            // Ignore duplicate retry key race
+        }
     }
 
     private function routeToHrInterview(int $leadId): void
@@ -1070,7 +1145,8 @@ final class VozonSyncService
                 'ai hr calling' => 'HR Calling',
                 'hr interview calling' => 'HR Interview',
                 'parcel on the wey', 'parcel on the way' => 'Parcel',
-                'sales +order failed' => 'Sales',
+                'sales +order failed', 'sales +failed payment', 'sales customer' => 'Sales',
+                'final customer sales', 'final customer' => 'Final Customer Sales',
                 default => '',
             };
             $shouldUpgradeWithPhone = $isUsable && $hasPhone && !$curHasPhone
@@ -1078,7 +1154,7 @@ final class VozonSyncService
             $shouldUpgradeHrInterview = $targetDeptName === 'HR Interview' && $isUsable && stripos($aname, 'interview') !== false
                 && ($curAgentObj === null || stripos((string) ($curAgentObj['name'] ?? ''), 'interview') === false);
             if ($curAgent === '' || !isset($liveIds[$curAgent]) || $shouldUpgradeWithPhone || $shouldUpgradeHrInterview
-                || ($isUsable && $explicitRoute === $targetDeptName && $curAgent !== $aid)) {
+                || ($isUsable && $explicitRoute === $targetDeptName && $curAgent !== $aid && (!$curHasPhone || $hasPhone))) {
                 $this->departments->updateSettings(
                     (int) $deptRow['id'],
                     (string) $deptRow['calling_start'],
@@ -1104,6 +1180,9 @@ final class VozonSyncService
             'dispatch' => 'Parcel',
             'logistics' => 'Parcel',
             'account' => 'Accounts',
+            'final' => 'Final Customer Sales',
+            'b2b' => 'B2B Order',
+            'rto' => 'RTO',
             'sales' => 'Sales',
             'payment' => 'Field Payment',
             'feedback' => 'Feedback',

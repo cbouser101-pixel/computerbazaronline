@@ -497,6 +497,7 @@ final class DepartmentController
         }
 
         $viewName = in_array($deptName, ['Sales', 'Parcel', 'Feedback', 'Field Payment', 'B2B Order', 'Final Customer Sales', 'RTO'], true) ? 'departments/sales_parcel' : 'departments/show';
+        $queueSummary = $viewName === 'departments/sales_parcel' ? $this->c->jobRepo->departmentQueueSummary($deptId) : [];
         $workerStamp = $this->c->rootPath . '/storage/worker-heartbeat.json';
         $workerHealth = is_file($workerStamp) ? (json_decode((string) file_get_contents($workerStamp), true) ?: []) : [];
         return Response::html($this->c->view->render($viewName, [
@@ -505,6 +506,7 @@ final class DepartmentController
             'dept' => $dept,
             'subType' => $subType,
             'salesParcelBoard' => $salesParcelBoard,
+            'queueSummary' => $queueSummary,
             'typeCounts' => $typeCounts,
             'workerHealthy' => time() - (int) ($workerHealth['ts'] ?? 0) < 180,
             'allowedStages' => $allowedStages,
@@ -1033,6 +1035,9 @@ final class DepartmentController
         $endAmpms = $req->post('calling_end_ampm', []);
         $agents = $req->post('agent_id', []);
         $autoCalls = $req->post('auto_call_enabled', []);
+        $retryAttemptsList = $req->post('auto_retry_attempts', []);
+        $retryDelayValues = $req->post('auto_retry_delay_value', []);
+        $retryDelayUnits = $req->post('auto_retry_delay_unit', []);
 
         $saved = 0;
         if (is_array($names)) {
@@ -1055,10 +1060,20 @@ final class DepartmentController
                 }
                 $agent = trim((string) ($agents[$idx] ?? ''));
                 $auto = !empty($autoCalls[$idx]);
+                $retryAttempts = null;
+                $retryDelayMinutes = null;
+                if (is_array($retryAttemptsList) && array_key_exists($idx, $retryAttemptsList)) {
+                    $retryAttempts = max(0, min(10, (int) $retryAttemptsList[$idx]));
+                }
+                if (is_array($retryDelayValues) && array_key_exists($idx, $retryDelayValues)) {
+                    $rawVal = max(1, (int) $retryDelayValues[$idx]);
+                    $unit = is_array($retryDelayUnits) ? strtolower(trim((string) ($retryDelayUnits[$idx] ?? 'minutes'))) : 'minutes';
+                    $retryDelayMinutes = max(1, min(10080, $unit === 'hours' ? $rawVal * 60 : $rawVal));
+                }
                 if ($start === null || $end === null) {
                     continue;
                 }
-                $this->c->deptRepo->updateSettings((int) $dept['id'], $start, $end, $agent, $auto);
+                $this->c->deptRepo->updateSettings((int) $dept['id'], $start, $end, $agent, $auto, $retryAttempts, $retryDelayMinutes);
                 $saved++;
             }
         }

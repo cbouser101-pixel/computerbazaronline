@@ -46,7 +46,8 @@ final class OrderAutomationService
         $queued = false;
         $dept = $this->departments->findByName($department);
         if ($enqueue && $plan['eligible'] && (int) $lead['do_not_call'] === 0 && $dept !== null && (int) $dept['auto_call_enabled'] === 1) {
-            $queued = $this->jobs->enqueue($leadId, (int) $lead['department_id'], null, $event, $department === 'Feedback' ? 'feedback_after_completion' : 'order_status_changed', 3, $plan['run_after']);
+            $maxAttempts = 1 + max(0, (int) ($dept['auto_retry_attempts'] ?? 1));
+            $queued = $this->jobs->enqueue($leadId, (int) $lead['department_id'], null, $event, $department === 'Feedback' ? 'feedback_after_completion' : 'order_status_changed', $maxAttempts, $plan['run_after']);
             if ($department === 'Feedback') {
                 $this->jobs->rescheduleAutomatic($event, $plan['run_after']);
             }
@@ -115,12 +116,31 @@ final class OrderAutomationService
     /** Reconcile saved orders too, so automation does not depend on an open browser. */
     public function reconcile(int $limit = 200): int
     {
+        $queued = 0;
+        // First pick up recently ingested order leads without any queued/attempted job yet (e.g. Sales without order_id).
+        $unqueuedStmt = $this->pdo->prepare(
+            "SELECT l.id FROM leads l
+             JOIN departments d ON d.id = l.department_id
+             WHERE l.deleted_at IS NULL
+               AND l.do_not_call = 0
+               AND d.enabled = 1
+               AND d.auto_call_enabled = 1
+               AND d.name IN ('Parcel','Sales','Feedback','B2B Order','Final Customer Sales','RTO','Field Payment')
+               AND NOT EXISTS (SELECT 1 FROM outbound_call_jobs oj WHERE oj.lead_id = l.id AND oj.campaign_id IS NULL)
+             ORDER BY l.id DESC
+             LIMIT ?"
+        );
+        $unqueuedStmt->bindValue(1, max(1, min(100, $limit)), PDO::PARAM_INT);
+        $unqueuedStmt->execute();
+        foreach ($unqueuedStmt->fetchAll(PDO::FETCH_COLUMN) as $uid) {
+            $queued += $this->synchronize((int) $uid) ? 1 : 0;
+        }
+
         $cursor = $this->settings !== null ? (int) $this->settings->get('order_automation_cursor', '0') : 0;
-        $stmt = $this->pdo->prepare("SELECT l.id FROM leads l JOIN departments d ON d.id=l.department_id WHERE l.id>? AND l.deleted_at IS NULL AND d.name IN ('Parcel','Sales','Feedback') AND d.enabled=1 ORDER BY l.id LIMIT ?");
+        $stmt = $this->pdo->prepare("SELECT l.id FROM leads l JOIN departments d ON d.id=l.department_id WHERE l.id>? AND l.deleted_at IS NULL AND d.name IN ('Parcel','Sales','Feedback','B2B Order','Final Customer Sales','RTO') AND d.enabled=1 ORDER BY l.id LIMIT ?");
         $stmt->bindValue(1, $cursor, PDO::PARAM_INT);
         $stmt->bindValue(2, $limit, PDO::PARAM_INT);
         $stmt->execute();
-        $queued = 0;
         $ids = $stmt->fetchAll(PDO::FETCH_COLUMN);
         foreach ($ids as $id) {
             $queued += $this->synchronize((int) $id) ? 1 : 0;

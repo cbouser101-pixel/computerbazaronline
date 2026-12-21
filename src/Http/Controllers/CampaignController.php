@@ -294,6 +294,9 @@ final class CampaignController
                 $dispatch = $this->dispatchCampaignNow($cid, $scopedDept);
                 if ($dispatch['sent'] > 0) {
                     $msg .= " {$dispatch['sent']} call(s) started immediately.";
+                } elseif (!empty($dispatch['last_error'])) {
+                    $_SESSION['flash_err'] = $msg . ' Waiting to dial: ' . $dispatch['last_error'];
+                    return Response::redirect($this->safeRedirectTarget($req, $deptName));
                 }
             }
             $_SESSION['flash_msg'] = $msg;
@@ -403,6 +406,7 @@ final class CampaignController
     private function dispatchCampaignNow(int $campaignId, ?int $scopedDeptId): array
     {
         try {
+            $this->c->jobRepo->releaseCampaignDelayedJobs($campaignId);
             $campaign = $this->c->campaignRepo->findById($campaignId, $scopedDeptId);
             $concurrency = max(1, (int) ($campaign['concurrency'] ?? 3));
             $initialBatch = min($concurrency, 5);

@@ -432,8 +432,12 @@
         var facts = document.getElementById('tModalCallFacts');
         var factsText = document.getElementById('tModalCallFactsText');
         if (facts && factsText) {
-            var parts = [lead.call_started, lead.call_status, lead.agent_name];
+            var parts = [lead.call_started, lead.stage || lead.call_status, lead.agent_name];
             if (lead.call_duration !== undefined) parts.push(String(lead.call_duration) + 's');
+            if (lead.order_id) parts.push('Order: ' + lead.order_id);
+            if (lead.interested_product) parts.push('Product: ' + lead.interested_product);
+            if (lead.budget) parts.push('Budget: ' + lead.budget);
+            if (lead.customer_requirement) parts.push('Requirement: ' + lead.customer_requirement);
             if (lead.interview_ready) parts.push('Interview ready: ' + lead.interview_ready);
             if (lead.analysis_reason) parts.push('Reason: ' + lead.analysis_reason);
             factsText.textContent = parts.filter(Boolean).join(' · ');

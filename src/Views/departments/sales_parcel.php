@@ -128,12 +128,13 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
         ['TOTAL FINAL (B2B, B2C)', $totalData, ($subType !== '' ? $subType : 'B2B & B2C') . ' final sales', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
         ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
         ['TODAY CALL NOT RECEIVED', $todayNotReceived, 'Today · not answered', 'yellow', $buildUrl(['stage' => 'Today Not Received']), $stageFilter === 'Today Not Received'],
+        ['INTERESTED', (int) ($filterCounts['Interested'] ?? 0), 'Laptop / buyer interested', 'lime', $buildUrl(['stage' => 'Interested']), $stageFilter === 'Interested'],
         ['TODAY FINAL ORDER', (int) ($filterCounts['Today Final Order'] ?? 0), 'Orders in Today Final Order stage', 'blue', $buildUrl(['stage' => 'Today Final Order']), $stageFilter === 'Today Final Order'],
         ['NEXT FOLLOW-UP', (int) ($filterCounts['Next Follow-up'] ?? 0), 'Scheduled follow-ups', 'rose', $buildUrl(['stage' => 'Next Follow-up']), $stageFilter === 'Next Follow-up'],
         ['NOT INTERESTED', $notInterested, 'Saved not interested', 'red', $buildUrl(['stage' => 'Not Interested']), $stageFilter === 'Not Interested'],
         ['ORDER DONE', $orderDone, 'Confirmed orders', 'lime', $buildUrl(['stage' => 'Order Done']), $stageFilter === 'Order Done'],
     ];
-    $gridCls = 'hr-report-grid hr-report-grid-7';
+    $gridCls = 'hr-report-grid hr-report-grid-8';
 } elseif ($isB2bOrder) {
     $cards = [
         ['TOTAL DATA', $totalData, ($subType !== '' ? $subType : 'B2B') . ' orders', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
@@ -259,6 +260,12 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                 <i class="dot"></i>
                 <span>Agent: <strong><?= $e($boundAgentLabel) ?></strong> · <?= $hasOutboundRoute ? $e($effectiveDisplayPhone) : 'No number connected' ?></span>
             </span>
+            <form method="POST" action="/calls/sync" class="inline-form">
+                <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                <input type="hidden" name="return_to" value="<?= $e($currentUrl) ?>">
+                <input type="hidden" name="full" value="1">
+                <button type="submit" class="btn btn-secondary btn-sm">Sync &amp; Dispatch</button>
+            </form>
             <button type="button" class="btn btn-secondary btn-sm" data-open-dialog="deptCampaignDrawer">Campaigns (<?= count($campaigns) ?>)</button>
             <?php if ($canLaunch && $hasOutboundRoute): ?>
                 <button type="button" id="btnOpenCallBatch" class="btn la-btn-call" data-default-count="<?= (int) $callableCount ?>">
@@ -284,11 +291,19 @@ $stageOptions = StageCatalog::stagesFor($deptName);
         <form method="GET" action="/department" class="la-search-row" id="deptFilterForm">
             <input type="hidden" name="name" value="<?= $e($deptName) ?>">
             <?php if ($subType !== ''): ?><input type="hidden" name="sub_type" value="<?= $e($subType) ?>"><?php endif; ?>
-            <select id="deptStageSel" name="stage" class="form-control" data-auto-submit="1" aria-label="Call and followup status">
-                <option value="">All statuses (<?= (int) ($filterCounts['total'] ?? 0) ?>)</option>
-                <?php foreach ($filterCounts as $filterStage => $filterCount): if ($filterStage === 'total') { continue; } ?>
-                    <option value="<?= $e($filterStage) ?>" <?= $stageFilter === $filterStage ? 'selected' : '' ?>><?= $e($filterStage) ?> (<?= (int) $filterCount ?>)</option>
-                <?php endforeach; ?>
+            <select id="deptStageSel" name="stage" class="form-control" data-auto-submit="1" aria-label="Filter by status">
+                <option value="">All Statuses (<?= (int) ($filterCounts['total'] ?? 0) ?>)</option>
+                <optgroup label="Update Status Stages">
+                    <?php foreach ($stageOptions as $stOpt): ?>
+                        <option value="<?= $e($stOpt) ?>" <?= $stageFilter === $stOpt ? 'selected' : '' ?>><?= $e($stOpt) ?> (<?= (int) ($filterCounts[$stOpt] ?? 0) ?>)</option>
+                    <?php endforeach; ?>
+                </optgroup>
+                <optgroup label="Queue &amp; Call Filters">
+                    <?php foreach ($filterCounts as $filterStage => $filterCount):
+                        if ($filterStage === 'total' || in_array($filterStage, $stageOptions, true)) { continue; } ?>
+                        <option value="<?= $e($filterStage) ?>" <?= $stageFilter === $filterStage ? 'selected' : '' ?>><?= $e($filterStage) ?> (<?= (int) $filterCount ?>)</option>
+                    <?php endforeach; ?>
+                </optgroup>
             </select>
             <?php if ($datePreset !== '' && $dateFrom === '' && $dateTo === ''): ?><input type="hidden" name="date_preset" value="<?= $e($datePreset) ?>"><?php endif; ?>
             <div class="la-search-input-wrap">
@@ -326,7 +341,33 @@ $stageOptions = StageCatalog::stagesFor($deptName);
 </section>
 
 <?php require __DIR__ . '/_campaign_banner.php'; ?>
-<?php if (empty($workerHealthy)): ?><div class="hr-sync-warning" role="status">Automatic calling worker has not checked in within 3 minutes. Calls stay queued until it resumes.</div><?php endif; ?>
+<?php
+$qs = $queueSummary ?? ['queued' => 0, 'sending' => 0, 'failed' => 0, 'waiting_reason' => ''];
+$autoCallOn = (int) ($dept['auto_call_enabled'] ?? 0) === 1;
+$winStart12 = Clock::formatHm12h((string) ($dept['calling_start'] ?? '09:00'));
+$winEnd12 = Clock::formatHm12h((string) ($dept['calling_end'] ?? '18:00'));
+$boundAgentObj = null;
+foreach ($vozonAgents as $va) {
+    if ((string) ($va['id'] ?? '') === $boundAgentId && $boundAgentId !== '') {
+        $boundAgentObj = $va;
+        break;
+    }
+}
+$boundStatus = (string) ($boundAgentObj['status'] ?? '');
+?>
+<?php if ($boundAgentId === ''): ?>
+    <div class="hr-sync-warning" role="status">No Vozon agent is connected to <strong><?= $e($displayTitle) ?></strong>. Connect an agent in <a href="/department-settings">Department Calling &amp; Agent Setup</a> so calling can start.</div>
+<?php elseif ($boundAgentObj !== null && !\LeadOps\Domain\Call\VozonAgentStatus::isUsable($boundStatus)): ?>
+    <div class="hr-sync-warning" role="status">Connected agent <strong><?= $e($boundAgentLabel) ?></strong> is currently <strong><?= $e($boundStatus !== '' ? $boundStatus : 'not Live') ?></strong> in Vozon — publish/set it to Live in Vozon so calls can start.</div>
+<?php elseif (!$hasOutboundRoute): ?>
+    <div class="hr-sync-warning" role="status">Connected agent <strong><?= $e($boundAgentLabel) ?></strong> has no Outbound/Both Ready phone number linked in Vozon Phone Numbers — calling is paused until a number is assigned.</div>
+<?php elseif (!$autoCallOn): ?>
+    <div class="hr-sync-warning" role="status">Automatic calling is disabled for <strong><?= $e($displayTitle) ?></strong>. Enable Auto-Call in <a href="/department-settings">Department Calling &amp; Agent Setup</a> (Window: <?= $e($winStart12) ?>–<?= $e($winEnd12) ?> IST).</div>
+<?php endif; ?>
+<?php if (!empty($qs['waiting_reason']) && ((int) ($qs['queued'] ?? 0) > 0 || (int) ($qs['failed'] ?? 0) > 0)): ?>
+    <div class="hr-sync-warning" role="status">Queue status (<?= (int) ($qs['queued'] ?? 0) ?> queued · <?= (int) ($qs['failed'] ?? 0) ?> failed): <strong><?= $e((string) $qs['waiting_reason']) ?></strong></div>
+<?php endif; ?>
+<?php if (empty($workerHealthy)): ?><div class="hr-sync-warning" role="status">Automatic calling worker has not checked in within 3 minutes. Calls stay queued until it resumes or you click <strong>Sync &amp; Dispatch</strong>.</div><?php endif; ?>
 
 <div class="hr-scope-bar" role="status">
     <span><strong><?= $e($displayTitle) ?><?= $subType !== '' ? (' · ' . $e($subType)) : '' ?></strong> · <?= (int) $totalMatching ?> matching record(s) · <?= $e($periodLabel) ?> (IST)</span>
@@ -405,6 +446,12 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                             'call_status' => $callStatus,
                             'ai_notes' => (string) ($lead['ai_notes'] ?? ''),
                             'interest_summary' => (string) ($lead['interest_summary'] ?? ''),
+                            'call_started' => $latestCallAt !== '' ? Clock::formatUtcToIst($latestCallAt, 'M d, g:i A') : '',
+                            'call_duration' => $durSec,
+                            'interested_product' => (string) ($cf['interested_product'] ?? ($cf['product_name'] ?? '')),
+                            'budget' => (string) ($cf['budget'] ?? ($cf['order_amount'] ?? '')),
+                            'customer_requirement' => (string) ($cf['customer_requirement'] ?? ($lead['ai_notes'] ?? '')),
+                            'order_id' => (string) ($cf['order_id'] ?? ''),
                             'transcript' => (string) ($lead['call_transcription'] ?? ($lead['transcript'] ?? '')),
                             'transcription' => (string) ($lead['call_transcription'] ?? ($lead['transcript'] ?? '')),
                             'recording_url' => $audioUrl,
@@ -450,7 +497,7 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                                 </div>
                                 <?php if ($cf !== []): ?>
                                     <div class="text-muted mt-4">
-                                        <?php foreach (array_intersect_key($cf, array_flip(['order_id', 'tracking_number', 'courier_name', 'current_location', 'tracking_updated_at', 'expected_delivery_date', 'hold_reason', 'order_status', 'delivered_at', 'order_completed_at', 'product_name', 'order_amount', 'amount_due', 'payment_status'])) as $ck => $cv):
+                                        <?php foreach (array_intersect_key($cf, array_flip(['order_id', 'interested_product', 'budget', 'customer_requirement', 'tracking_number', 'courier_name', 'current_location', 'tracking_updated_at', 'expected_delivery_date', 'hold_reason', 'order_status', 'delivered_at', 'order_completed_at', 'product_name', 'order_amount', 'amount_due', 'payment_status'])) as $ck => $cv):
                                             if ($ck === 'lead_type' || $cv === '' || $cv === null) continue; ?>
                                             <span class="badge badge-neutral"><?= $e(ucwords(str_replace('_', ' ', (string) $ck))) ?>: <?= $e((string) $cv) ?></span>
                                         <?php endforeach; ?>
@@ -571,13 +618,17 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                     <label for="cbDailyLimit">Daily Limit</label>
                     <input id="cbDailyLimit" name="daily_limit" type="number" min="1" max="5000" value="250" class="form-control" required>
                 </div>
+                <?php
+                $defRetries = max(0, min(10, (int) ($dept['auto_retry_attempts'] ?? 1)));
+                $defDelayHours = max(1, min(168, (int) ceil(((int) ($dept['auto_retry_delay_minutes'] ?? 60)) / 60)));
+                ?>
                 <div class="field">
                     <label for="cbRetries">Retry Attempts</label>
-                    <input id="cbRetries" name="retry_attempts" type="number" min="0" max="5" value="1" class="form-control" required>
+                    <input id="cbRetries" name="retry_attempts" type="number" min="0" max="10" value="<?= $defRetries ?>" class="form-control" required>
                 </div>
                 <div class="field">
                     <label for="cbRetryDelay">Retry After (Hours)</label>
-                    <input id="cbRetryDelay" name="retry_delay_hours" type="number" min="1" max="168" value="24" class="form-control" required>
+                    <input id="cbRetryDelay" name="retry_delay_hours" type="number" min="1" max="168" value="<?= $defDelayHours ?>" class="form-control" required>
                 </div>
             </div>
         </div>

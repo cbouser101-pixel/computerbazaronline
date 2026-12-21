@@ -547,13 +547,17 @@ $interviewMetrics = [
                     <label for="cbDailyLimit">Daily Limit</label>
                     <input id="cbDailyLimit" name="daily_limit" type="number" min="1" max="5000" value="250" class="form-control" required>
                 </div>
+                <?php
+                $defRetries = max(0, min(10, (int) ($dept['auto_retry_attempts'] ?? 1)));
+                $defDelayHours = max(1, min(168, (int) ceil(((int) ($dept['auto_retry_delay_minutes'] ?? 60)) / 60)));
+                ?>
                 <div class="field">
                     <label for="cbRetries">Retry Attempts</label>
-                    <input id="cbRetries" name="retry_attempts" type="number" min="0" max="5" value="1" class="form-control" required>
+                    <input id="cbRetries" name="retry_attempts" type="number" min="0" max="10" value="<?= $defRetries ?>" class="form-control" required>
                 </div>
                 <div class="field">
                     <label for="cbRetryDelay">Retry After (Hours)</label>
-                    <input id="cbRetryDelay" name="retry_delay_hours" type="number" min="1" max="168" value="24" class="form-control" required>
+                    <input id="cbRetryDelay" name="retry_delay_hours" type="number" min="1" max="168" value="<?= $defDelayHours ?>" class="form-control" required>
                 </div>
             </div>
         </div>

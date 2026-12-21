@@ -29,6 +29,8 @@ $minutes60 = array_map(static fn (int $m): string => str_pad((string) $m, 2, '0'
                     <th>Start (IST)</th>
                     <th>End (IST)</th>
                     <th>Vozon Agent</th>
+                    <th>Retry Attempts</th>
+                    <th>Retry After</th>
                     <th>Auto-Call New Leads</th>
                     <th>Workspace</th>
                 </tr>
@@ -93,6 +95,24 @@ $minutes60 = array_map(static fn (int $m): string => str_pad((string) $m, 2, '0'
                             <select class="form-control department-agent-select" name="agent_id[<?= $i ?>]" data-selected="<?= $e((string) $d['vozon_agent_id']) ?>" aria-label="<?= $e($deptLabel) ?> agent">
                                 <option value="">Loading agents...</option>
                             </select>
+                        </td>
+                        <?php
+                        $retryCount = max(0, min(10, (int) ($d['auto_retry_attempts'] ?? 1)));
+                        $retryMinutes = max(1, (int) ($d['auto_retry_delay_minutes'] ?? 60));
+                        $isHoursUnit = $retryMinutes >= 60 && ($retryMinutes % 60) === 0;
+                        $retryDisplayVal = $isHoursUnit ? (int) ($retryMinutes / 60) : $retryMinutes;
+                        ?>
+                        <td data-label="Retry Attempts">
+                            <input type="number" class="form-control" name="auto_retry_attempts[<?= $i ?>]" min="0" max="10" value="<?= $retryCount ?>" style="max-width:90px" aria-label="<?= $e($deptLabel) ?> retry attempts">
+                        </td>
+                        <td data-label="Retry After">
+                            <div class="time-12h-group">
+                                <input type="number" class="form-control" name="auto_retry_delay_value[<?= $i ?>]" min="1" max="1440" value="<?= $retryDisplayVal ?>" style="max-width:85px" aria-label="<?= $e($deptLabel) ?> retry after duration">
+                                <select class="form-control" name="auto_retry_delay_unit[<?= $i ?>]" style="max-width:105px" aria-label="<?= $e($deptLabel) ?> retry unit">
+                                    <option value="minutes" <?= !$isHoursUnit ? 'selected' : '' ?>>Minutes</option>
+                                    <option value="hours" <?= $isHoursUnit ? 'selected' : '' ?>>Hours</option>
+                                </select>
+                            </div>
                         </td>
                         <td data-label="Auto-Call">
                             <input type="hidden" name="auto_call_enabled[<?= $i ?>]" value="0">

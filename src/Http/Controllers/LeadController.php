@@ -127,7 +127,7 @@ final class LeadController
         }
 
         $orderFields = [];
-        foreach (['order_id', 'tracking_number', 'courier_name', 'current_location', 'tracking_updated_at', 'hold_reason', 'expected_delivery_date', 'order_status', 'order_completed_at', 'order_amount', 'payment_status'] as $field) {
+        foreach (['order_id', 'tracking_number', 'courier_name', 'current_location', 'tracking_updated_at', 'hold_reason', 'expected_delivery_date', 'order_status', 'order_completed_at', 'order_amount', 'payment_status', 'customer_type', 'interested_product', 'budget', 'customer_requirement'] as $field) {
             $value = trim($req->postString($field));
             if ($value !== '') {
                 $orderFields[$field] = Sanitizer::cleanString($value, 250);

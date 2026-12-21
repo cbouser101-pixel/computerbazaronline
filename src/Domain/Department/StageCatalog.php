@@ -73,7 +73,7 @@ final class StageCatalog
         'RTO' => ['Pending Call', 'Call Received', 'Not Received', 'Agree to Order Receive', 'Final Order Cancelled', 'Old Customer Pending Call'],
         'Accounts' => ['Payment Pending', 'Payment Received', 'Payment Failed', 'Refund Pending', 'Reconciled'],
         'Sales' => ['Sales Customer', 'Failed Payment', 'Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Final Customer Order', 'Order Done', 'Not Interested', 'Wrong Number'],
-        'Final Customer Sales' => ['Pending Call', 'Call Received', 'Not Received', 'Today Final Order', 'Next Follow-up', 'Not Interested', 'Order Done'],
+        'Final Customer Sales' => ['Pending Call', 'Call Received', 'Not Received', 'Interested', 'Today Final Order', 'Next Follow-up', 'Not Interested', 'Order Done'],
         'B2B Order' => ['On the Way', 'Old', 'Pending Call', 'Call Received', 'Not Received', 'Not Interested', 'Today Final', 'Order Done'],
         'Field Payment' => ['Failed Payment', 'Pending Call', 'Call Received', 'Not Received', 'Not Interested', 'Final Customer Order', 'Order Done'],
         'Feedback' => ['Pending Feedback', 'Call Received', 'Not Received', 'Satisfied', 'Not Satisfied', 'Complaint Registered', 'Executive Related Problem', 'Parcel Related Problem', 'Product Related Problem', 'Open', 'In Progress', 'Waiting for Customer', 'Escalated', 'Resolved'],

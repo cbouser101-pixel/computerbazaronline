@@ -274,7 +274,8 @@ final class LeadIngestionService
                 } elseif ($origin === 'crm' && $enqueueAutoCall && !$effectiveDoNotCall && (int) $dept['auto_call_enabled'] === 1
                     && $this->jobs->latestStatusForLead($existingId) === null
                     && (string) ($existing['vozon_call_id'] ?? '') === '') {
-                    $queued = $this->jobs->enqueue($existingId, $deptId, null, 'auto:lead:' . $existingId, 'auto_new_lead', 1);
+                    $maxAttempts = 1 + max(0, (int) ($dept['auto_retry_attempts'] ?? 1));
+                    $queued = $this->jobs->enqueue($existingId, $deptId, null, 'auto:lead:' . $existingId, 'auto_new_lead', $maxAttempts);
                 }
                 return ['lead_id' => $existingId, 'deduplicated' => true, 'queued' => $queued, 'do_not_call' => $effectiveDoNotCall];
             }
@@ -314,13 +315,14 @@ final class LeadIngestionService
             if ($isOrder) {
                 $queued = (new OrderAutomationService($this->db->pdo(), $this->leads, $this->departments, $this->jobs))->synchronize($leadId, $enqueueAutoCall);
             } elseif ($enqueueAutoCall && !$doNotCall && (int) $dept['auto_call_enabled'] === 1) {
+                $maxAttempts = 1 + max(0, (int) ($dept['auto_retry_attempts'] ?? 1));
                 $queued = $this->jobs->enqueue(
                     $leadId,
                     $deptId,
                     null,
                     'auto:lead:' . $leadId,
                     'auto_new_lead',
-                    1
+                    $maxAttempts
                 );
             }
             return ['lead_id' => $leadId, 'deduplicated' => false, 'queued' => $queued, 'do_not_call' => $doNotCall];

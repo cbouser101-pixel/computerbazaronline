@@ -12,10 +12,19 @@
                 <div class="field"><label for="orderPhone">Phone *</label><input id="orderPhone" name="phone" type="tel" class="form-control" required></div>
             </div>
             <div class="field"><label for="orderSource">Source</label><input id="orderSource" name="source" class="form-control" value="Client CRM" maxlength="50"></div>
-            <div class="field"><label for="orderReference">Order ID *</label><input id="orderReference" name="order_id" class="form-control" required maxlength="150"></div>
-            <?php if (!$isFeedback): ?>
-                <div class="field"><label for="orderStage">Order type *</label><select id="orderStage" name="department_stage" class="form-control" required>
-                    <?php foreach ($isSales ? ['Sales Customer', 'Failed Payment'] : ['On the Way', 'Hold'] as $inputType): ?><option value="<?= $e($inputType) ?>" <?= $inputType === $subType ? 'selected' : '' ?>><?= $e($inputType) ?></option><?php endforeach; ?>
+            <div class="field"><label for="orderReference">Order ID<?= ($deptName === 'Parcel' || $isFeedback) ? ' *' : '' ?></label><input id="orderReference" name="order_id" class="form-control" <?= ($deptName === 'Parcel' || $isFeedback) ? 'required' : '' ?> maxlength="150"></div>
+            <?php if (!$isFeedback):
+                $orderTypeChoices = match (true) {
+                    $isSales => ['Sales Customer', 'Failed Payment'],
+                    $isFinalSales => ['Pending Call', 'Interested', 'Today Final Order', 'Next Follow-up'],
+                    $isFailedPayment => ['Failed Payment'],
+                    $isB2bOrder => ['On the Way', 'Old'],
+                    $isRto => ['Pending Call'],
+                    default => ['On the Way', 'Hold'],
+                };
+                ?>
+                <div class="field"><label for="orderStage"><?= $isFinalSales ? 'Customer Stage *' : 'Order type *' ?></label><select id="orderStage" name="department_stage" class="form-control" required>
+                    <?php foreach ($orderTypeChoices as $inputType): ?><option value="<?= $e($inputType) ?>" <?= $inputType === $subType ? 'selected' : '' ?>><?= $e($inputType) ?></option><?php endforeach; ?>
                 </select></div>
             <?php endif; ?>
             <?php if ($deptName === 'Parcel'): ?>
@@ -27,6 +36,13 @@
                 <input type="hidden" name="order_status" value="completed">
                 <div class="field"><label for="orderCompletedAt">Order completion / delivery time (IST) *</label><input id="orderCompletedAt" name="order_completed_at" type="datetime-local" class="form-control" required></div>
                 <p class="text-muted">Only completed orders qualify. Feedback calls are scheduled 3 hours after this time, within calling hours.</p>
+            <?php elseif ($isFinalSales): ?>
+                <div class="grid-2">
+                    <div class="field"><label for="fcType">Customer Type</label><select id="fcType" name="customer_type" class="form-control"><option value="B2C">B2C (Laptop Buyer)</option><option value="B2B">B2B</option></select></div>
+                    <div class="field"><label for="fcBudget">Budget</label><input id="fcBudget" name="budget" class="form-control" placeholder="e.g. 25000 - 35000" maxlength="80"></div>
+                </div>
+                <div class="field"><label for="fcProduct">Interested Laptop / Product</label><input id="fcProduct" name="interested_product" class="form-control" placeholder="e.g. Dell i5 8GB/256GB SSD" maxlength="150"></div>
+                <div class="field"><label for="fcReq">Requirement / Notes</label><input id="fcReq" name="customer_requirement" class="form-control" placeholder="Customer requirement or callback notes" maxlength="400"></div>
             <?php else: ?>
                 <div class="field"><label for="orderAmount">Order / outstanding amount</label><input id="orderAmount" name="order_amount" type="number" min="0" step="0.01" class="form-control"></div>
                 <div class="field"><label for="orderPaymentStatus">Payment status</label><input id="orderPaymentStatus" name="payment_status" class="form-control"></div>

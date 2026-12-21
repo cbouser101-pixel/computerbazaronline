@@ -3530,5 +3530,212 @@ $t->run('Blocked jobs never starve ready departments and billing-delayed jobs re
     $t->assertSame(2, $afterRecharge['sent'], 'Both previously balance-blocked HR jobs must dispatch immediately after recharge');
 });
 
+$t->run('Sales calling reconciles unqueued leads, dispatches fairly alongside HR backlog, and exposes Sync & Dispatch', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents[] = ['id' => 'agent_sales_live', 'name' => 'Sales +Order Failed', 'status' => 'Live', 'phone' => '+918071583002'];
+    $vozon->phoneNumbers[] = ['id' => 'pn_sales_1', 'number' => '+918071583002', 'direction' => 'Both', 'agent_id' => 'agent_sales_live', 'agent_name' => 'Sales +Order Failed', 'status' => 'Ready'];
+    [$c] = makeTestContainer($root, $vozon);
+    $_SESSION = [];
+    $c->userRepo->create('sales_sync_admin', 'salessync@test.local', 'Sales Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('sales_sync_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+
+    $hrDept = $c->deptRepo->findByName('HR Calling');
+    $salesDept = $c->deptRepo->findByName('Sales');
+    $c->deptRepo->updateSettings((int) $hrDept['id'], '00:00', '23:59', 'agent_hr_live', true);
+    $c->deptRepo->updateSettings((int) $salesDept['id'], '00:00', '23:59', 'agent_sales_live', true);
+
+    // 1. Backlog of 12 HR Calling leads queued ahead of 1 unqueued Sales lead without order_id
+    for ($i = 0; $i < 12; $i++) {
+        $c->ingestionService->ingest(['name' => 'HR Backlog ' . $i, 'phone' => '98711000' . sprintf('%02d', $i), 'source' => 'Other Data', 'department' => 'HR Calling'], true);
+    }
+    $salesLeadId = (int) $c->ingestionService->ingest(['name' => 'Unqueued Sales', 'phone' => '9871100099', 'source' => 'Other Data', 'department' => 'Sales'], false)['lead_id'];
+    $queuedBefore = (int) $c->db->pdo()->query("SELECT COUNT(*) FROM outbound_call_jobs WHERE lead_id = {$salesLeadId}")->fetchColumn();
+    $t->assertSame(0, $queuedBefore);
+
+    // Simulate Sales lead eligible for auto-call via reconcile (no order_id needed)
+    $c->db->pdo()->prepare("UPDATE leads SET custom_fields_json = '{}' WHERE id = ?")->execute([$salesLeadId]);
+    $c->orderAutomationService->reconcile(50);
+    $queuedAfter = (int) $c->db->pdo()->query("SELECT COUNT(*) FROM outbound_call_jobs WHERE lead_id = {$salesLeadId} AND status = 'queued'")->fetchColumn();
+    $t->assertSame(1, $queuedAfter, 'OrderAutomationService::reconcile must enqueue unqueued Sales lead without order_id');
+
+    // 2. Fair dispatch of batchSize=4 must send both HR Calling and Sales in the very first batch
+    $disp = $c->dispatchService->dispatchDueJobs(4);
+    $t->assertSame(4, $disp['sent']);
+    $sentDepts = array_map(static fn (array $req): string => (string) ($req['metadata']['department'] ?? ''), $vozon->outboundRequests);
+    $t->assertTrue(in_array('Sales', $sentDepts, true), 'Sales must dispatch alongside HR Calling instead of being starved by HR backlog');
+
+    // 3. Sales UI renders Sync & Dispatch button
+    $salesPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales'], [], [], []));
+    $t->assertSame(200, $salesPage->status());
+    $t->assertTrue(str_contains($salesPage->body(), 'Sync &amp; Dispatch'), 'Sales workspace must render Sync & Dispatch button');
+});
+
+$t->run('Final Customer Sales classifies laptop buyers as Interested, extracts product/budget/requirement into Details, and renders all Update Status options in top filter dropdown', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $_SESSION = [];
+    $c->userRepo->create('fc_admin', 'fc@test.local', 'FC Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('fc_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+
+    $fcDept = $c->deptRepo->findByName('Final Customer Sales');
+    $fcId = (int) $fcDept['id'];
+    $leadId = (int) $c->ingestionService->ingest([
+        'name' => 'Laptop Buyer',
+        'phone' => '9876512345',
+        'source' => 'Other Data',
+        'department' => 'Final Customer Sales',
+    ], true)['lead_id'];
+    $t->assertSame(1, (int) $c->db->pdo()->query("SELECT COUNT(*) FROM outbound_call_jobs WHERE lead_id = {$leadId} AND status = 'queued'")->fetchColumn(), 'Final Customer Sales must queue calling without order_id');
+
+    $provId = 'fc_laptop_call_1';
+    $c->db->pdo()->prepare('UPDATE leads SET vozon_call_id = ? WHERE id = ?')->execute([$provId, $leadId]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => $provId,
+        'lead_id' => $leadId,
+        'department_id' => $fcId,
+        'to_number' => '+919876512345',
+        'status' => 'completed',
+        'duration_seconds' => 95,
+        'recording_url' => 'https://api.vozon.in/recordings/fc_laptop_call_1.mp3',
+        'transcription' => "Agent: Laptop chahiye aapko?\nCustomer: Haan Dell i5 laptop lena hai, budget 28000 hai, showroom aaunga dekhne.",
+        'started_at' => Clock::utcNow(),
+    ]);
+
+    $prompts = [];
+    $svc = new \LeadOps\Services\OpenAiCallAnalysisService($c->db->pdo(), $c->logger, 'test-key', 'gpt-4.1-mini', static function (array $body) use (&$prompts): array {
+        $prompts[] = (string) ($body['input'][0]['content'] ?? '');
+        return [
+            'status' => 'completed',
+            'output' => [[
+                'content' => [[
+                    'type' => 'output_text',
+                    'text' => json_encode([
+                        'summary' => 'Customer wants to buy a Dell i5 laptop within 28000 budget and visit showroom.',
+                        'interest' => 'interested',
+                        'interview_ready' => 'unclear',
+                        'reason' => 'Buyer asked about Dell i5 pricing and showroom visit.',
+                        'candidate_name' => 'Ramesh Laptop Buyer',
+                        'city' => 'Jaipur',
+                        'branch' => '',
+                        'interview_notes' => 'Dell i5 budget 28k showroom visit',
+                        'slot_agreed' => false,
+                        'interview_date' => '',
+                        'interview_time' => '',
+                        'feedback_status' => '',
+                        'interested_product' => 'Dell i5 Laptop',
+                        'budget' => '28000',
+                        'customer_requirement' => 'Showroom visit for Dell i5 laptop under 28k',
+                    ]),
+                ]],
+            ]],
+        ];
+    });
+    $t->assertSame(1, $svc->processPending(5));
+    $t->assertTrue(str_contains($prompts[0] ?? '', 'Final Customer Sales customer phone call'), 'Final Customer Sales must use customer sales analysis prompt');
+
+    $updated = $c->leadRepo->findById($leadId);
+    $t->assertSame('Call Received', $updated['call_status']);
+    $t->assertSame('Interested', $updated['department_stage'], 'Laptop buyer must move to Interested stage');
+    $cf = json_decode((string) ($updated['custom_fields_json'] ?? '{}'), true) ?: [];
+    $t->assertSame('Dell i5 Laptop', $cf['interested_product'] ?? '');
+    $t->assertSame('28000', $cf['budget'] ?? '');
+    $t->assertTrue(str_contains((string) ($updated['ai_notes'] ?? ''), 'Dell i5'));
+
+    $page = $kernel->handle(new Request('GET', '/department', ['name' => 'Final Customer Sales'], [], [], []));
+    $t->assertSame(200, $page->status());
+    $body = $page->body();
+    $t->assertTrue(str_contains($body, 'INTERESTED') && str_contains($body, 'Dell i5 Laptop'), 'Final Customer Sales must show Interested card and product badge');
+    $t->assertTrue(str_contains($body, 'Update Status Stages') && str_contains($body, 'option value="Interested"'), 'Top filter dropdown must include all Update Status options');
+    $t->assertTrue(str_contains($body, 'fc_laptop_call_1.mp3') && str_contains($body, 'data-view-transcript'), 'Details button and recording audio must render');
+});
+
+$t->run('Agent Setup saves per-department Retry Attempts and Retry After gap and drives automatic AI calling retries', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents[] = ['id' => 'agent_sales_retry', 'name' => 'Sales Retry Agent', 'status' => 'Live', 'phone' => '+918071583099'];
+    $vozon->phoneNumbers[] = ['id' => 'pn_sales_retry', 'number' => '+918071583099', 'direction' => 'Both', 'agent_id' => 'agent_sales_retry', 'agent_name' => 'Sales Retry Agent', 'status' => 'Ready'];
+    [$c] = makeTestContainer($root, $vozon);
+    $_SESSION = [];
+    $c->userRepo->create('retry_admin', 'retry@test.local', 'Retry Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('retry_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $csrf = CsrfGuard::token();
+    $kernel = new AppKernel($c);
+
+    // 1. Agent Setup page renders Retry Attempts and Retry After controls for departments
+    $settingsPage = $kernel->handle(new Request('GET', '/department-settings', [], [], [], []));
+    $t->assertSame(200, $settingsPage->status());
+    $t->assertTrue(str_contains($settingsPage->body(), 'Retry Attempts') && str_contains($settingsPage->body(), 'Retry After'), 'Agent Setup must show Retry Attempts and Retry After columns');
+
+    // 2. Save Sales with Retry Attempts = 2, Retry After = 30 Minutes; HR Calling with Retry Attempts = 3, Retry After = 2 Hours
+    $depts = $c->deptRepo->allEnabledWithCounts();
+    $post = [
+        '_csrf' => $csrf,
+        'name' => [],
+        'calling_start_hour' => [],
+        'calling_start_minute' => [],
+        'calling_start_ampm' => [],
+        'calling_end_hour' => [],
+        'calling_end_minute' => [],
+        'calling_end_ampm' => [],
+        'agent_id' => [],
+        'auto_call_enabled' => [],
+        'auto_retry_attempts' => [],
+        'auto_retry_delay_value' => [],
+        'auto_retry_delay_unit' => [],
+    ];
+    foreach ($depts as $i => $d) {
+        $dName = (string) $d['name'];
+        $post['name'][$i] = $dName;
+        $post['calling_start_hour'][$i] = '09';
+        $post['calling_start_minute'][$i] = '00';
+        $post['calling_start_ampm'][$i] = 'AM';
+        $post['calling_end_hour'][$i] = '09';
+        $post['calling_end_minute'][$i] = '00';
+        $post['calling_end_ampm'][$i] = 'PM';
+        $post['agent_id'][$i] = $dName === 'Sales' ? 'agent_sales_retry' : (string) $d['vozon_agent_id'];
+        $post['auto_call_enabled'][$i] = '1';
+        $post['auto_retry_attempts'][$i] = $dName === 'Sales' ? '2' : ($dName === 'HR Calling' ? '3' : '1');
+        $post['auto_retry_delay_value'][$i] = $dName === 'Sales' ? '30' : ($dName === 'HR Calling' ? '2' : '60');
+        $post['auto_retry_delay_unit'][$i] = $dName === 'HR Calling' ? 'hours' : 'minutes';
+    }
+    $saveResp = $kernel->handle(new Request('POST', '/department-settings', [], $post, [], []));
+    $t->assertSame(302, $saveResp->status());
+
+    $salesAfter = $c->deptRepo->findByName('Sales');
+    $hrAfter = $c->deptRepo->findByName('HR Calling');
+    $t->assertSame(2, (int) $salesAfter['auto_retry_attempts']);
+    $t->assertSame(30, (int) $salesAfter['auto_retry_delay_minutes']);
+    $t->assertSame(3, (int) $hrAfter['auto_retry_attempts']);
+    $t->assertSame(120, (int) $hrAfter['auto_retry_delay_minutes']);
+
+    // 3. New automatic lead uses department retry config (max_attempts = 1 + retry_attempts) and schedules 30-min retry on no-answer
+    $c->deptRepo->updateSettings((int) $salesAfter['id'], '00:00', '23:59', 'agent_sales_retry', true, 2, 30);
+    $leadId = (int) $c->ingestionService->ingest(['name' => 'Retry Sales Lead', 'phone' => '9876543200', 'source' => 'Client CRM', 'department' => 'Sales'], true)['lead_id'];
+    $job = $c->db->pdo()->query("SELECT * FROM outbound_call_jobs WHERE lead_id = {$leadId} LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+    $t->assertSame(3, (int) $job['max_attempts'], 'Auto job max_attempts must reflect 1 initial + 2 configured retries');
+
+    // Dispatch first attempt -> simulate missed (no-answer) call synced from Vozon -> auto_retry queued ~30 min later
+    $disp = $c->dispatchService->dispatchDueJobs(5);
+    $t->assertSame(1, $disp['sent']);
+    $provCallId = (string) $c->db->pdo()->query("SELECT vozon_call_id FROM leads WHERE id = {$leadId}")->fetchColumn();
+    $whPayload = [
+        'event' => 'call.completed',
+        'call' => [
+            'id' => $provCallId,
+            'agentId' => 'agent_sales_retry',
+            'status' => 'no-answer',
+            'duration' => 0,
+            'to' => '+919876543200',
+            'startedAt' => Clock::utcNow(),
+            'metadata' => ['leadId' => (string) $leadId, 'department' => 'Sales'],
+        ],
+    ];
+    $c->syncService->processWebhook($whPayload, (string) json_encode($whPayload), 'retry-wh-1');
+    $retryJob = $c->db->pdo()->query("SELECT * FROM outbound_call_jobs WHERE lead_id = {$leadId} AND trigger_type = 'auto_retry' LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+    $t->assertTrue(is_array($retryJob) && $retryJob['status'] === 'queued', 'Unanswered automatic call must enqueue auto_retry job');
+    $diffSec = strtotime((string) $retryJob['run_after'] . ' UTC') - time();
+    $t->assertTrue($diffSec >= 1700 && $diffSec <= 1900, 'Retry After 30 minutes must schedule run_after ~1800s ahead');
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

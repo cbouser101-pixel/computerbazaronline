@@ -78,8 +78,12 @@ final class OrderWorkflow
                 return ['eligible' => false, 'run_after' => null, 'reason' => 'Awaiting CRM tracking number'];
             }
         }
-        if ($department === 'Sales' && (in_array($stage, ['Order Done', 'Not Interested', 'Wrong Number'], true) || in_array((string) ($fields['workflow_stage'] ?? $stage), ['Order Done', 'Not Interested', 'Wrong Number'], true))) {
-            return ['eligible' => false, 'run_after' => null, 'reason' => 'Sales follow-up closed'];
+        if (in_array($department, ['Sales', 'Field Payment', 'Final Customer Sales', 'B2B Order'], true)
+            && (in_array($stage, ['Order Done', 'Not Interested', 'Wrong Number'], true) || in_array((string) ($fields['workflow_stage'] ?? $stage), ['Order Done', 'Not Interested', 'Wrong Number'], true))) {
+            return ['eligible' => false, 'run_after' => null, 'reason' => 'Follow-up closed: ' . $stage];
+        }
+        if ($department === 'RTO' && in_array($stage, ['Agree to Order Receive', 'Final Order Cancelled'], true)) {
+            return ['eligible' => false, 'run_after' => null, 'reason' => 'RTO resolved: ' . $stage];
         }
         return $ready;
     }
@@ -89,14 +93,22 @@ final class OrderWorkflow
         $fields['call_purpose'] = match ($department) {
             'Parcel' => ($fields['workflow_stage'] ?? $fields['lead_type'] ?? '') === 'Hold' ? 'parcel_hold_notification' : 'parcel_on_the_way_notification',
             'Feedback' => 'post_delivery_feedback',
+            'Final Customer Sales' => 'final_customer_laptop_sales',
+            'B2B Order' => 'b2b_order_followup',
+            'RTO' => 'rto_confirmation',
+            'Field Payment' => 'failed_payment_followup',
             'Sales' => ($fields['lead_type'] ?? '') === 'Failed Payment' ? 'failed_payment_followup' : 'sales_followup',
             default => 'candidate_followup',
         };
         if ($department === 'Parcel') {
             $fields['parcel_status'] = $fields['workflow_stage'] ?? $fields['lead_type'] ?? '';
         }
-        // The configured voice agent receives CRM facts; missing tracking facts must not be invented.
-        $fields['data_guidance'] = 'Use only supplied CRM facts. Read order_id and tracking_number when asked. Use current_location and tracking_updated_at for location questions. If unavailable, say tracking information is unavailable; do not invent a location or delivery date.';
+        if (in_array($department, ['Sales', 'Final Customer Sales', 'B2B Order', 'Field Payment'], true)) {
+            $fields['data_guidance'] = 'Use only supplied CRM facts (interested_product, budget, customer_requirement, order_id, order_amount, payment_status). Assist the customer with laptop options, pricing, showroom visit, or order confirmation without inventing unverified order details.';
+        } else {
+            // The configured voice agent receives CRM facts; missing tracking facts must not be invented.
+            $fields['data_guidance'] = 'Use only supplied CRM facts. Read order_id and tracking_number when asked. Use current_location and tracking_updated_at for location questions. If unavailable, say tracking information is unavailable; do not invent a location or delivery date.';
+        }
         return $fields;
     }
 

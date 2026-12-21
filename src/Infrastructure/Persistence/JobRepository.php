@@ -64,7 +64,8 @@ final class JobRepository
         $now = Clock::utcNow();
         $campaignFilter = $campaignId !== null ? ' AND j.campaign_id = ?' : '';
         $sql = "SELECT j.*, l.name AS lead_name, l.phone_e164, l.source, l.do_not_call, l.external_id, l.custom_fields_json, l.department_stage,
-                       d.name AS department_name, d.vozon_agent_id AS dept_agent_id, d.calling_start, d.calling_end, d.auto_call_enabled, d.enabled AS dept_enabled,
+                       d.name AS department_name, d.vozon_agent_id AS dept_agent_id, d.calling_start, d.calling_end, d.auto_call_enabled,
+                       d.auto_retry_attempts, d.auto_retry_delay_minutes, d.enabled AS dept_enabled,
                        c.status AS campaign_status, c.name AS camp_name, c.vozon_agent_id AS camp_agent_id, c.daily_limit AS camp_daily_limit, c.concurrency AS camp_concurrency,
                        c.window_start AS camp_window_start, c.window_end AS camp_window_end, c.retry_attempts, c.retry_delay_hours
                 FROM `outbound_call_jobs` j
@@ -82,9 +83,68 @@ final class JobRepository
         if ($campaignId !== null) {
             $stmt->bindValue($paramIndex++, $campaignId, PDO::PARAM_INT);
         }
-        $stmt->bindValue($paramIndex, max(1, min(200, $limit)), PDO::PARAM_INT);
+        $fetchLimit = $campaignId !== null ? max(1, min(200, $limit)) : max(100, min(400, $limit * 4));
+        $stmt->bindValue($paramIndex, $fetchLimit, PDO::PARAM_INT);
         $stmt->execute();
-        return $stmt->fetchAll();
+        $rows = $stmt->fetchAll();
+        if ($campaignId !== null || count($rows) <= 1) {
+            return array_slice($rows, 0, max(1, min(200, $limit)));
+        }
+
+        // Round-robin interleave by department so a backlog in one department never starves others (e.g. Sales).
+        $byDept = [];
+        foreach ($rows as $row) {
+            $byDept[(int) ($row['department_id'] ?? 0)][] = $row;
+        }
+        $interleaved = [];
+        $target = max(1, min(200, $limit));
+        while (count($interleaved) < $target && $byDept !== []) {
+            foreach ($byDept as $deptId => &$queue) {
+                $next = array_shift($queue);
+                if ($next !== null) {
+                    $interleaved[] = $next;
+                    if (count($interleaved) >= $target) {
+                        break 2;
+                    }
+                }
+                if ($queue === []) {
+                    unset($byDept[$deptId]);
+                }
+            }
+            unset($queue);
+        }
+        return $interleaved;
+    }
+
+    /** @return array{queued: int, sending: int, failed: int, waiting_reason: string} */
+    public function departmentQueueSummary(int $departmentId): array
+    {
+        $stmt = $this->pdo->prepare(
+            "SELECT
+                SUM(CASE WHEN `status` = 'queued' THEN 1 ELSE 0 END) AS queued_cnt,
+                SUM(CASE WHEN `status` = 'sending' THEN 1 ELSE 0 END) AS sending_cnt,
+                SUM(CASE WHEN `status` = 'failed' THEN 1 ELSE 0 END) AS failed_cnt
+             FROM `outbound_call_jobs`
+             WHERE `department_id` = ?"
+        );
+        $stmt->execute([$departmentId]);
+        $row = $stmt->fetch() ?: [];
+
+        $reasonStmt = $this->pdo->prepare(
+            "SELECT `last_error` FROM `outbound_call_jobs`
+             WHERE `department_id` = ? AND `status` IN ('queued', 'failed', 'uncertain')
+               AND `last_error` IS NOT NULL AND TRIM(`last_error`) <> ''
+             ORDER BY `updated_at` DESC, `id` DESC LIMIT 1"
+        );
+        $reasonStmt->execute([$departmentId]);
+        $reason = trim((string) ($reasonStmt->fetchColumn() ?: ''));
+
+        return [
+            'queued' => (int) ($row['queued_cnt'] ?? 0),
+            'sending' => (int) ($row['sending_cnt'] ?? 0),
+            'failed' => (int) ($row['failed_cnt'] ?? 0),
+            'waiting_reason' => $reason,
+        ];
     }
 
     public function countDueQueued(): int
@@ -107,7 +167,7 @@ final class JobRepository
     public function releaseDelayedJobs(): int
     {
         $now = Clock::utcNow();
-        $since = Clock::utcAfterSeconds(-86400);
+        $since = Clock::utcAfterSeconds(-604800);
         $u1 = $this->pdo->prepare(
             "UPDATE `outbound_call_jobs`
              SET `run_after` = ?, `updated_at` = ?
@@ -120,10 +180,28 @@ final class JobRepository
             "UPDATE `outbound_call_jobs`
              SET `status` = 'queued', `attempts` = 0, `run_after` = ?, `last_error` = 'Requeued after billing/recharge retry', `locked_until` = NULL, `updated_at` = ?
              WHERE `status` = 'failed' AND `updated_at` >= ?
-               AND (LOWER(`last_error`) LIKE '%balance%' OR LOWER(`last_error`) LIKE '%credit%' OR LOWER(`last_error`) LIKE '%insufficient%' OR LOWER(`last_error`) LIKE '%recharge%' OR LOWER(`last_error`) LIKE '%payment%' OR LOWER(`last_error`) LIKE '%quota%' OR LOWER(`last_error`) LIKE '%fund%')"
+               AND (LOWER(`last_error`) LIKE '%balance%' OR LOWER(`last_error`) LIKE '%credit%' OR LOWER(`last_error`) LIKE '%insufficient%' OR LOWER(`last_error`) LIKE '%recharge%' OR LOWER(`last_error`) LIKE '%payment%' OR LOWER(`last_error`) LIKE '%quota%' OR LOWER(`last_error`) LIKE '%fund%' OR LOWER(`last_error`) LIKE '%wallet%' OR LOWER(`last_error`) LIKE '%402%' OR LOWER(`last_error`) LIKE '%billing%')"
         );
         $u2->execute([$now, $now, $since]);
         return $released + $u2->rowCount();
+    }
+
+    /** Releases delayed/balance-failed jobs for a specific campaign when launched or resumed. */
+    public function releaseCampaignDelayedJobs(int $campaignId): int
+    {
+        $now = Clock::utcNow();
+        $u1 = $this->pdo->prepare(
+            "UPDATE `outbound_call_jobs` SET `run_after` = ?, `updated_at` = ?
+             WHERE `campaign_id` = ? AND `status` = 'queued' AND `run_after` > ?"
+        );
+        $u1->execute([$now, $now, $campaignId, $now]);
+        $u2 = $this->pdo->prepare(
+            "UPDATE `outbound_call_jobs` SET `status` = 'queued', `attempts` = 0, `run_after` = ?, `last_error` = 'Requeued on campaign resume', `locked_until` = NULL, `updated_at` = ?
+             WHERE `campaign_id` = ? AND `status` = 'failed'
+               AND (LOWER(`last_error`) LIKE '%balance%' OR LOWER(`last_error`) LIKE '%credit%' OR LOWER(`last_error`) LIKE '%insufficient%' OR LOWER(`last_error`) LIKE '%recharge%' OR LOWER(`last_error`) LIKE '%payment%' OR LOWER(`last_error`) LIKE '%quota%' OR LOWER(`last_error`) LIKE '%fund%' OR LOWER(`last_error`) LIKE '%wallet%' OR LOWER(`last_error`) LIKE '%402%' OR LOWER(`last_error`) LIKE '%billing%')"
+        );
+        $u2->execute([$now, $now, $campaignId]);
+        return $u1->rowCount() + $u2->rowCount();
     }
 
     public function claimJob(int $jobId, string $workerId, int $leaseSeconds = 120): bool
@@ -204,7 +282,7 @@ final class JobRepository
         $sql = "UPDATE outbound_call_jobs SET status='cancelled', last_error='Superseded by current CRM order status', updated_at=? WHERE lead_id=? AND campaign_id IS NULL AND status='queued'";
         $params = [Clock::utcNow(), $leadId];
         if ($eligible) {
-            $sql .= ' AND idempotency_key <> ?';
+            $sql .= " AND idempotency_key <> ? AND trigger_type <> 'auto_retry'";
             $params[] = $currentKey;
         }
         $this->pdo->prepare($sql)->execute($params);
