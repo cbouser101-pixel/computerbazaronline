@@ -243,8 +243,10 @@ final class LeadIngestionService
             }
             if ($existing === null) {
                 $phoneMatch = $this->leads->findByPhoneInDepartments($phoneE164, [$deptId]);
+                $orderWithoutId = $isOrder && empty($customFields['order_id']) && !in_array($resolvedDeptName, ['Parcel', 'Feedback'], true);
                 if ($phoneMatch !== null && (
                     $isPaymentDoneUpdate
+                    || $orderWithoutId
                     || (!$isOrder && (
                         $origin !== 'crm'
                         || !$hasExplicitName
@@ -259,6 +261,12 @@ final class LeadIngestionService
                 $existingId = (int) $existing['id'];
                 $pdo = $this->db->pdo();
                 $oldFields = json_decode((string) ($existing['custom_fields_json'] ?? '{}'), true) ?: [];
+                $alreadyCalledOrAnswered = trim((string) ($existing['vozon_call_id'] ?? '')) !== ''
+                    || in_array((string) ($existing['department_stage'] ?? ''), ['Interested', 'Not Interested', 'Final Customer Order', 'Final Customer Next Day', 'Today Final Order', 'Today Final', 'Order Done', 'Wrong Number'], true);
+                $stageChangedMeaningfully = $requestedStage !== '' && strcasecmp($initialStage, (string) ($existing['department_stage'] ?? '')) !== 0;
+                if ($alreadyCalledOrAnswered && empty($customFields['order_id']) && !$stageChangedMeaningfully) {
+                    $enqueueAutoCall = false;
+                }
                 $customFields = array_merge($oldFields, $customFields);
                 if ($isPaymentDoneUpdate) {
                     $customFields['payment_status'] = 'paid';

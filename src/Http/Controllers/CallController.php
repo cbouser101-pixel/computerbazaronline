@@ -583,7 +583,8 @@ final class CallController
         $hbPath = $this->c->rootPath . '/storage/worker-heartbeat.json';
         if (!$force && is_file($hbPath)) {
             $hb = json_decode((string) @file_get_contents($hbPath), true);
-            if (is_array($hb) && (time() - (int) ($hb['ts'] ?? 0)) < 10) {
+            $minGap = $this->c->jobRepo->countDueQueued() > 0 ? 3 : 10;
+            if (is_array($hb) && (time() - (int) ($hb['ts'] ?? 0)) < $minGap) {
                 return null;
             }
         }
@@ -597,6 +598,9 @@ final class CallController
         }
         try {
             $released = $force ? $this->c->jobRepo->releaseDelayedJobs() : 0;
+            if ($this->c->vozon->isConfigured()) {
+                $this->c->syncService->refreshActiveCalls(10, 5);
+            }
             $this->c->crmPullService->syncDueConnectors(3);
             $this->c->campaignService->processDueScheduledCampaigns();
             $this->c->orderAutomationService->reconcile(50);

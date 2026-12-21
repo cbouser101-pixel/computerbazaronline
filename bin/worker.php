@@ -26,6 +26,9 @@ $runTick = static function () use ($container, &$tickCount): void {
     $crmPull = $container->crmPullService->syncDueConnectors(5);
     $scheduled = $container->campaignService->processDueScheduledCampaigns();
     $ordersQueued = $container->orderAutomationService->reconcile();
+    if ($container->vozon->isConfigured()) {
+        $container->syncService->refreshActiveCalls(10, 15);
+    }
     $batchSize = (int) $container->appConfig->get('worker.batch_size', 10);
     $dispatched = $container->dispatchService->dispatchDueJobs($batchSize);
     $crmCallbacks = $container->crmWebhookService->deliverDueEvents($batchSize);

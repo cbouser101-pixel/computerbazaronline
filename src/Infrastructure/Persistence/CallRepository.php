@@ -662,7 +662,7 @@ final class CallRepository
         return $stmt->fetchColumn() !== false;
     }
 
-    public function countActiveForAgent(string $agentId, int $staleMinutes = 15): int
+    public function countActiveForAgent(string $agentId, int $staleMinutes = 5): int
     {
         $agentId = trim($agentId);
         if ($agentId === '') {
@@ -693,7 +693,7 @@ final class CallRepository
         return $activeCalls + (int) $jobStmt->fetchColumn();
     }
 
-    public function countActiveWorkspace(int $staleMinutes = 15): int
+    public function countActiveWorkspace(int $staleMinutes = 5): int
     {
         $now = Clock::utcNow();
         $cutoff = Clock::utcAfterSeconds(-max(1, $staleMinutes) * 60);
@@ -729,6 +729,71 @@ final class CallRepository
         return (int) $stmt->fetchColumn();
     }
 
+    public function hasActiveForPhone(string $phoneE164, ?int $departmentId = null): bool
+    {
+        $key = self::phoneLookupKey($phoneE164);
+        if ($key === '') {
+            return false;
+        }
+        $cutoff = Clock::utcAfterSeconds(-300);
+        $activeSql = "'queued','ringing','in-progress','in_progress','ongoing','live','started','initiated','connecting','connected','answered','dialing','calling','active','pending'";
+        $deptWhere = ($departmentId !== null && $departmentId > 0) ? ' AND `department_id` = ?' : '';
+        $stmt = $this->pdo->prepare(
+            "SELECT 1 FROM `calls`
+             WHERE `deleted_at` IS NULL{$deptWhere}
+               AND LOWER(`status`) IN ({$activeSql})
+               AND COALESCE(NULLIF(`updated_at`, ''), `started_at`) >= ?
+               AND (`to_number` LIKE ? OR `from_number` LIKE ?)
+             LIMIT 1"
+        );
+        $like = '%' . $key;
+        $params = ($departmentId !== null && $departmentId > 0)
+            ? [$departmentId, $cutoff, $like, $like]
+            : [$cutoff, $like, $like];
+        $stmt->execute($params);
+        return $stmt->fetchColumn() !== false;
+    }
+
+    public function countRecentOutboundForPhone(string $phoneE164, int $departmentId, int $withinSeconds = 21600): int
+    {
+        $key = self::phoneLookupKey($phoneE164);
+        if ($key === '') {
+            return 0;
+        }
+        $cutoff = Clock::utcAfterSeconds(-max(60, $withinSeconds));
+        $stmt = $this->pdo->prepare(
+            "SELECT COUNT(*) FROM `calls`
+             WHERE `deleted_at` IS NULL
+               AND `department_id` = ?
+               AND `direction` = 'outbound'
+               AND `to_number` LIKE ?
+               AND COALESCE(NULLIF(`started_at`, ''), `created_at`) >= ?"
+        );
+        $stmt->execute([$departmentId, '%' . $key, $cutoff]);
+        return (int) $stmt->fetchColumn();
+    }
+
+    public function hasAnsweredCallForPhone(string $phoneE164, int $departmentId, int $withinSeconds = 43200): bool
+    {
+        $key = self::phoneLookupKey($phoneE164);
+        if ($key === '') {
+            return false;
+        }
+        $cutoff = Clock::utcAfterSeconds(-max(60, $withinSeconds));
+        $stmt = $this->pdo->prepare(
+            "SELECT 1 FROM `calls`
+             WHERE `deleted_at` IS NULL
+               AND `department_id` = ?
+               AND `to_number` LIKE ?
+               AND `duration_sec` > 0
+               AND LOWER(`status`) IN ('completed', 'ended', 'user-ended', 'agent-ended', 'success')
+               AND COALESCE(NULLIF(`started_at`, ''), `created_at`) >= ?
+             LIMIT 1"
+        );
+        $stmt->execute([$departmentId, '%' . $key, $cutoff]);
+        return $stmt->fetchColumn() !== false;
+    }
+
     /**
      * Normalize a phone number to a lookup key (last 10 digits when >= 10 digits, else all digits).
      */
@@ -747,7 +812,7 @@ final class CallRepository
      * @param list<string> $phones
      * @return array<string, int> Map of phoneLookupKey => total call count
      */
-    public function countByPhones(array $phones): array
+    public function countByPhones(array $phones, ?int $departmentId = null): array
     {
         $keys = [];
         foreach ($phones as $phone) {
@@ -764,17 +829,19 @@ final class CallRepository
         $digitsExpr = "REPLACE(REPLACE(REPLACE(REPLACE(REPLACE($contactExpr, ' ', ''), '-', ''), '+', ''), '(', ''), ')', '')";
         $keyExpr = "CASE WHEN LENGTH($digitsExpr) >= 10 THEN SUBSTR($digitsExpr, -10) ELSE $digitsExpr END";
 
+        $deptWhere = ($departmentId !== null && $departmentId > 0) ? ' AND `department_id` = ?' : '';
         $counts = [];
         foreach (array_chunk(array_keys($keys), 250) as $chunk) {
             $placeholders = implode(',', array_fill(0, count($chunk), '?'));
             $stmt = $this->pdo->prepare(
                 "SELECT $keyExpr AS phone_key, COUNT(*) AS cnt
                  FROM `calls`
-                 WHERE `deleted_at` IS NULL
+                 WHERE `deleted_at` IS NULL{$deptWhere}
                    AND $keyExpr IN ($placeholders)
                  GROUP BY phone_key"
             );
-            $stmt->execute($chunk);
+            $params = ($departmentId !== null && $departmentId > 0) ? array_merge([$departmentId], $chunk) : $chunk;
+            $stmt->execute($params);
             foreach ($stmt->fetchAll(PDO::FETCH_ASSOC) as $row) {
                 $pk = (string) ($row['phone_key'] ?? '');
                 if ($pk !== '') {
@@ -800,6 +867,31 @@ final class CallRepository
         foreach (\LeadOps\Domain\Call\CallClassifier::ACTIVE_STATUSES as $st) {
             $stmt->bindValue($idx++, $st);
         }
+        $stmt->bindValue($idx, $limit, PDO::PARAM_INT);
+        $stmt->execute();
+        return array_map('strval', $stmt->fetchAll(PDO::FETCH_COLUMN) ?: []);
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function activeProviderCallIdsOlderThan(int $minAgeSeconds = 15, int $limit = 20): array
+    {
+        $cutoff = Clock::utcAfterSeconds(-max(0, $minAgeSeconds));
+        $placeholders = implode(',', array_fill(0, count(\LeadOps\Domain\Call\CallClassifier::ACTIVE_STATUSES), '?'));
+        $stmt = $this->pdo->prepare(
+            "SELECT `provider_call_id` FROM `calls`
+             WHERE `deleted_at` IS NULL
+               AND `provider_call_id` <> ''
+               AND LOWER(`status`) IN ($placeholders)
+               AND COALESCE(NULLIF(`updated_at`, ''), `started_at`) <= ?
+             ORDER BY `id` ASC LIMIT ?"
+        );
+        $idx = 1;
+        foreach (\LeadOps\Domain\Call\CallClassifier::ACTIVE_STATUSES as $st) {
+            $stmt->bindValue($idx++, $st);
+        }
+        $stmt->bindValue($idx++, $cutoff);
         $stmt->bindValue($idx, $limit, PDO::PARAM_INT);
         $stmt->execute();
         return array_map('strval', $stmt->fetchAll(PDO::FETCH_COLUMN) ?: []);

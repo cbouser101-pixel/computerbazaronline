@@ -108,6 +108,10 @@ final class CallDispatchService
             return $result;
         }
 
+        if ($this->calls->countActiveWorkspace() < $this->maxWorkspaceConcurrency) {
+            $this->jobs->releaseConcurrencyWaitingJobs();
+        }
+
         $candidates = $this->jobs->fetchDueCandidates(max($batchSize * 5, 50), $campaignId);
         if ($candidates === []) {
             return $result;
@@ -248,8 +252,22 @@ final class CallDispatchService
             }
 
             if ($campaignId === null) {
+                $deptIdInt = (int) ($job['department_id'] ?? 0);
+                if ($this->calls->hasActiveForPhone($phone, $deptIdInt)) {
+                    $this->jobs->markWaiting($jobId, '', Clock::utcAfterSeconds(5));
+                    $result['waiting']++;
+                    continue;
+                }
+                $deptNameStr = (string) ($job['department_name'] ?? '');
+                if (in_array($deptNameStr, ['Sales', 'Field Payment', 'Final Customer Sales', 'B2B Order'], true)
+                    && $this->calls->hasAnsweredCallForPhone($phone, $deptIdInt, 43200)) {
+                    $this->jobs->markFailedOrRetry($jobId, 'cancelled', 'Skipped automatic dial: customer already answered a call in this session.');
+                    continue;
+                }
                 $jobMaxAttempts = max(1, (int) ($job['max_attempts'] ?? 1));
-                $recentAttempts = $this->calls->countRecentOutboundForLead($leadId, 3600);
+                $recentLeadAttempts = $this->calls->countRecentOutboundForLead($leadId, 3600);
+                $recentPhoneAttempts = $this->calls->countRecentOutboundForPhone($phone, $deptIdInt, 21600);
+                $recentAttempts = max($recentLeadAttempts, $recentPhoneAttempts);
                 if ($recentAttempts >= max(3, $jobMaxAttempts + 1)) {
                     $stopMsg = "Stopped automatic retry after {$recentAttempts} recent outbound call attempts on this number.";
                     $this->jobs->markFailedOrRetry($jobId, 'failed', $stopMsg);
@@ -274,34 +292,34 @@ final class CallDispatchService
             }
 
             if ($this->calls->countActiveWorkspace() >= $this->maxWorkspaceConcurrency) {
-                $reason = "Waiting for workspace call slot (max {$this->maxWorkspaceConcurrency} active)";
-                $this->jobs->markWaiting($jobId, $reason, Clock::utcAfterSeconds(15));
+                $this->jobs->markWaiting($jobId, '', Clock::utcAfterSeconds(4));
                 $result['waiting']++;
                 continue;
             }
             if ($this->calls->countActiveForAgent($agentId) >= $this->maxAgentConcurrency) {
-                $reason = "Waiting for active call slot on agent '{$agentName}' (max {$this->maxAgentConcurrency})";
-                $this->jobs->markWaiting($jobId, $reason, Clock::utcAfterSeconds(15));
+                $this->jobs->markWaiting($jobId, '', Clock::utcAfterSeconds(4));
                 $result['waiting']++;
                 continue;
             }
 
             $claimed = false;
+            $slotDeferred = false;
             $waitReason = '';
-            $waitSeconds = 15;
-            $this->withPaceLock(function () use ($jobId, $worker, $agentId, $agentName, &$claimed, &$waitReason, &$waitSeconds): void {
+            $waitSeconds = 4;
+            $this->withPaceLock(function () use ($jobId, $worker, $agentId, &$claimed, &$slotDeferred, &$waitReason, &$waitSeconds): void {
                 if ($this->isCooldownActive($waitSeconds)) {
                     $waitReason = "Waiting for 1 CPS / Vozon 429 cooldown ({$waitSeconds}s)";
+                    $slotDeferred = true;
                     return;
                 }
                 if ($this->calls->countActiveWorkspace() >= $this->maxWorkspaceConcurrency) {
-                    $waitReason = "Waiting for workspace call slot (max {$this->maxWorkspaceConcurrency} active)";
-                    $waitSeconds = 15;
+                    $waitSeconds = 4;
+                    $slotDeferred = true;
                     return;
                 }
                 if ($this->calls->countActiveForAgent($agentId) >= $this->maxAgentConcurrency) {
-                    $waitReason = "Waiting for active call slot on agent '{$agentName}' (max {$this->maxAgentConcurrency})";
-                    $waitSeconds = 15;
+                    $waitSeconds = 4;
+                    $slotDeferred = true;
                     return;
                 }
                 $this->enforceGlobalDispatchInterval();
@@ -313,7 +331,7 @@ final class CallDispatchService
             });
 
             if (!$claimed) {
-                if ($waitReason !== '') {
+                if ($slotDeferred) {
                     $this->jobs->markWaiting($jobId, $waitReason, Clock::utcAfterSeconds($waitSeconds));
                     $result['waiting']++;
                 }

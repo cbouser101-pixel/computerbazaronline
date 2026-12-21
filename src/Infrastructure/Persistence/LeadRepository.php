@@ -445,6 +445,15 @@ final class LeadRepository
             $params[] = $origin;
         }
         $stage = trim((string) ($filters['stage'] ?? ''));
+        $resolvedFilterDeptName = trim((string) ($filters['department_name'] ?? ''));
+        if ($resolvedFilterDeptName === '' && !empty($filters['department_id'])) {
+            $dStmt = $this->pdo->prepare('SELECT `name` FROM `departments` WHERE `id` = ? LIMIT 1');
+            $dStmt->execute([(int) $filters['department_id']]);
+            $resolvedFilterDeptName = (string) ($dStmt->fetchColumn() ?: '');
+        }
+        $isSalesPartition = $hrCallingDeptId === 0
+            && in_array($resolvedFilterDeptName, ['Sales', 'Field Payment', 'Final Customer Sales', 'B2B Order'], true);
+
         if (in_array($stage, ['Scheduled Call', 'Call Due', 'Dispatch Failed'], true)) {
             $jobCondition = $stage === 'Dispatch Failed' ? "jf.status = 'failed'" : ("jf.status = 'queued' AND jf.run_after " . ($stage === 'Scheduled Call' ? '>' : '<=') . ' ?');
             $clauses[] = "EXISTS (SELECT 1 FROM outbound_call_jobs jf WHERE jf.lead_id=l.id AND jf.id=(SELECT MAX(jf2.id) FROM outbound_call_jobs jf2 WHERE jf2.lead_id=l.id) AND $jobCondition)";
@@ -489,8 +498,18 @@ final class LeadRepository
             [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
             $clauses[] = "(l.call_status = 'Not Received' OR l.department_stage = 'Not Received') AND " . $this->latestDepartmentCallAtSql() . ' BETWEEN ? AND ?';
             array_push($params, $todayStartUtc, $todayEndUtc);
+        } elseif ($isSalesPartition && $stage === 'Not Received') {
+            $clauses[] = '(NOT ' . $this->nonHrReceivedCondition() . ')';
+        } elseif ($isSalesPartition && $stage === 'Order Done') {
+            $clauses[] = "l.department_stage = 'Order Done'";
+        } elseif ($isSalesPartition && $stage === 'Not Interested') {
+            $clauses[] = $this->salesPartitionNotInterestedSql();
+        } elseif ($isSalesPartition && $stage === 'Interested') {
+            $clauses[] = $this->salesPartitionInterestedSql();
         } elseif ($stage === 'Final Customer Order' && $hrCallingDeptId === 0) {
-            $clauses[] = "(l.department_stage IN ('Final Customer Order', 'Final Customer Next Day') OR l.call_status = 'Final Customer Order')";
+            $clauses[] = $isSalesPartition
+                ? "l.department_stage IN ('Final Customer Order', 'Final Customer Next Day')"
+                : "(l.department_stage IN ('Final Customer Order', 'Final Customer Next Day') OR l.call_status = 'Final Customer Order')";
         } elseif ($stage !== '') {
             $clauses[] = '(l.department_stage = ? OR l.call_status = ?)';
             $params[] = $stage;
@@ -1137,13 +1156,30 @@ final class LeadRepository
         unset($scopeFilters['stage'], $scopeFilters['status']);
         [$whereSql, $params] = $this->buildDirectoryWhere($scopeFilters);
         [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
+        $scopeDeptName = trim((string) ($scopeFilters['department_name'] ?? ''));
+        if ($scopeDeptName === '' && !empty($scopeFilters['department_id'])) {
+            $dStmt = $this->pdo->prepare('SELECT `name` FROM `departments` WHERE `id` = ? LIMIT 1');
+            $dStmt->execute([(int) $scopeFilters['department_id']]);
+            $scopeDeptName = (string) ($dStmt->fetchColumn() ?: '');
+        }
+        $isSalesPartition = in_array($scopeDeptName, ['Sales', 'Field Payment', 'Final Customer Sales', 'B2B Order'], true);
+        $notReceivedExpr = $isSalesPartition
+            ? ('NOT ' . $this->nonHrReceivedCondition())
+            : "(l.call_status = 'Not Received' OR l.department_stage = 'Not Received')";
+        $interestedExpr = $isSalesPartition
+            ? $this->salesPartitionInterestedSql()
+            : "(l.department_stage = 'Interested' OR l.call_status = 'Interested')";
+        $notInterestedExpr = $isSalesPartition
+            ? $this->salesPartitionNotInterestedSql()
+            : "(l.call_status = 'Not Interested' OR l.department_stage = 'Not Interested')";
+
         $sql =
             "SELECT COUNT(*) AS total_data,
                     SUM(CASE WHEN " . $this->nonHrReceivedCondition() . " THEN 1 ELSE 0 END) AS call_received,
                     SUM(CASE WHEN (l.call_status = 'Not Received' OR l.department_stage = 'Not Received') AND " . $this->latestDepartmentCallAtSql() . " BETWEEN ? AND ? THEN 1 ELSE 0 END) AS today_not_received,
-                    SUM(CASE WHEN l.call_status = 'Not Received' OR l.department_stage = 'Not Received' THEN 1 ELSE 0 END) AS not_received,
-                    SUM(CASE WHEN l.department_stage = 'Interested' OR l.call_status = 'Interested' THEN 1 ELSE 0 END) AS interested,
-                    SUM(CASE WHEN l.call_status = 'Not Interested' OR l.department_stage = 'Not Interested' THEN 1 ELSE 0 END) AS not_interested,
+                    SUM(CASE WHEN {$notReceivedExpr} THEN 1 ELSE 0 END) AS not_received,
+                    SUM(CASE WHEN {$interestedExpr} THEN 1 ELSE 0 END) AS interested,
+                    SUM(CASE WHEN {$notInterestedExpr} THEN 1 ELSE 0 END) AS not_interested,
                     SUM(CASE WHEN l.call_status = 'Wrong Number' OR l.department_stage = 'Wrong Number' THEN 1 ELSE 0 END) AS wrong_number,
                     SUM(CASE WHEN l.department_stage = 'Order Done' THEN 1 ELSE 0 END) AS order_done,
                     SUM(CASE WHEN l.department_stage IN ('Final Customer Order', 'Final Customer Next Day') THEN 1 ELSE 0 END) AS next_day_followup,
@@ -1188,7 +1224,8 @@ final class LeadRepository
     /** Matches every non-HR lead whose call was answered or reached an answered post-call stage. */
     private function nonHrReceivedCondition(): string
     {
-        return "(l.call_status IN ('Call Received', 'Interview Interested', 'Not Interested')
+        return "(COALESCE(l.department_stage, '') <> 'Wrong Number' AND (
+            (l.call_status IN ('Call Received', 'Interview Interested', 'Not Interested') AND COALESCE(l.department_stage, '') <> 'Wrong Number')
             OR l.department_stage IN (
                 'Call Received', 'Interested', 'Order Done', 'Delivered', 'Order Cancelled',
                 'Final Customer Order', 'Final Customer Next Day', 'Today Final Order',
@@ -1204,8 +1241,19 @@ final class LeadRepository
                   AND cr_sp.department_id = l.department_id
                   AND cr_sp.deleted_at IS NULL
                   AND LOWER(cr_sp.status) IN ('completed', 'ended', 'user-ended', 'agent-ended', 'success')
-                  AND COALESCE((SELECT cl_sp.status_assigned FROM `call_logs` cl_sp WHERE cl_sp.call_id = cr_sp.id ORDER BY cl_sp.id DESC LIMIT 1), '') NOT IN ('Pending Call', 'Call Failed', 'Not Received')
-            ))";
+                  AND COALESCE((SELECT cl_sp.status_assigned FROM `call_logs` cl_sp WHERE cl_sp.call_id = cr_sp.id ORDER BY cl_sp.id DESC LIMIT 1), '') NOT IN ('Pending Call', 'Call Failed', 'Not Received', 'Wrong Number')
+            )
+        ))";
+    }
+
+    private function salesPartitionNotInterestedSql(): string
+    {
+        return '(' . $this->nonHrReceivedCondition() . " AND (l.department_stage = 'Not Interested' OR (COALESCE(l.department_stage, '') NOT IN ('Order Done','Final Customer Order','Final Customer Next Day','Today Final','Today Final Order','Next Follow-up','Interested') AND l.call_status = 'Not Interested')))";
+    }
+
+    private function salesPartitionInterestedSql(): string
+    {
+        return '(' . $this->nonHrReceivedCondition() . " AND COALESCE(l.department_stage, '') NOT IN ('Order Done','Final Customer Order','Final Customer Next Day','Today Final','Today Final Order','Next Follow-up','Not Interested') AND (l.department_stage = 'Interested' OR COALESCE(l.call_status, '') <> 'Not Interested'))";
     }
 
     /**

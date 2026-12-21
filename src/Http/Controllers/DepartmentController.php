@@ -461,7 +461,10 @@ final class DepartmentController
                 ? ($rc['from_number'] ?: $rc['to_number'])
                 : ($rc['to_number'] ?: $rc['from_number']));
         }
-        $phoneCallCounts = $this->c->callRepo->countByPhones($deptPhones);
+        $phoneCallCounts = $this->c->callRepo->countByPhones(
+            $deptPhones,
+            in_array($deptName, ['HR Calling', 'HR Interview'], true) ? null : $deptId
+        );
         $crmLeadsCount = $deptName === 'HR Calling'
             ? $this->c->leadRepo->countForFilter(['hr_calling_activity' => $deptId, 'origin' => 'crm'])
             : $this->c->leadRepo->countCrmLeads($deptId);

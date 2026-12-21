@@ -433,7 +433,8 @@ final class JobRepository
                 WHERE `status` = 'queued'
                   AND `run_after` > ?
                   AND (
-                      `last_error` LIKE 'Waiting for active call%'
+                      ((`last_error` IS NULL OR `last_error` = '') AND `trigger_type` <> 'feedback_after_completion')
+                      OR `last_error` LIKE 'Waiting for active call%'
                       OR `last_error` LIKE 'Waiting for workspace%'
                       OR `last_error` LIKE 'Waiting for 1 CPS%'
                       OR `last_error` LIKE '%429%'

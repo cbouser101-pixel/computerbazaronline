@@ -637,6 +637,9 @@ final class ApiController
         $crmPull = $this->c->crmPullService->syncDueConnectors(5);
         $ordersQueued = $this->c->orderAutomationService->reconcile();
         $scheduled = $this->c->campaignService->processDueScheduledCampaigns();
+        if ($this->c->vozon->isConfigured()) {
+            $this->c->syncService->refreshActiveCalls(10, 15);
+        }
         $dispatched = $this->c->dispatchService->dispatchDueJobs((int) $this->c->appConfig->get('worker.batch_size', 10));
         $crmCallbacks = $this->c->crmWebhookService->deliverDueEvents((int) $this->c->appConfig->get('worker.batch_size', 10));
         $analyzed = $this->c->callAnalysisService->processPending(15);

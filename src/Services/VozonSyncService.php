@@ -245,6 +245,49 @@ final class VozonSyncService
     }
 
     /**
+     * Poll Vozon for currently active calls older than $minAgeSeconds before dispatching the next queued call.
+     */
+    public function refreshActiveCalls(int $limit = 10, int $minAgeSeconds = 15): int
+    {
+        if (!$this->vozon->isConfigured()) {
+            return 0;
+        }
+        $activeIds = $this->calls->activeProviderCallIdsOlderThan($minAgeSeconds, $limit);
+        if ($activeIds === []) {
+            return 0;
+        }
+        $agentsResp = $this->vozon->listAgents(false);
+        $agentMap = [];
+        if ($agentsResp['success']) {
+            foreach ($agentsResp['agents'] as $agent) {
+                $agentMap[$agent['id']] = $agent['name'];
+            }
+        }
+        $deptByAgent = $this->departmentAgentMap();
+        $refreshed = 0;
+        $dropCutoff = Clock::utcAfterSeconds(-90);
+        foreach ($activeIds as $activeCallId) {
+            $detail = $this->vozon->getCall($activeCallId);
+            if ($detail['success'] && !empty($detail['data'])) {
+                $this->ingestSingleProviderCall($detail['data'], $agentMap, $deptByAgent);
+                $refreshed++;
+            } elseif ((int) ($detail['http_code'] ?? 0) === 404) {
+                $existing = $this->calls->findByProviderCallId($activeCallId);
+                $stamp = (string) ($existing['updated_at'] ?? ($existing['started_at'] ?? ''));
+                if ($existing !== null && ($stamp === '' || $stamp <= $dropCutoff)) {
+                    $this->db->pdo()->prepare("UPDATE `calls` SET `status` = 'failed', `updated_at` = ? WHERE `id` = ?")
+                        ->execute([Clock::utcNow(), (int) $existing['id']]);
+                    (new JobRepository($this->db->pdo()))->releaseConcurrencyWaitingJobs(
+                        !empty($existing['department_id']) ? (int) $existing['department_id'] : null
+                    );
+                    $refreshed++;
+                }
+            }
+        }
+        return $refreshed;
+    }
+
+    /**
      * Fast real-time sync fetching latest Vozon calls (catching up any gap) + refreshing in-progress calls.
      *
      * @return array{success: bool, active_refreshed: int, calls_synced: int, new_calls: int, created_leads: int, updated_leads: int, error?: string}
@@ -261,13 +304,13 @@ final class VozonSyncService
             return ['success' => false, 'active_refreshed' => 0, 'calls_synced' => 0, 'new_calls' => 0, 'created_leads' => 0, 'updated_leads' => 0, 'error' => $agentsResp['error']];
         }
 
+        $activeRefreshed = $this->refreshActiveCalls(10, 5);
         $this->bindDiscoveredAgentsToDepartments($agentsResp['agents']);
         $agentMap = [];
         foreach ($agentsResp['agents'] as $agent) {
             $agentMap[$agent['id']] = $agent['name'];
         }
 
-        $activeRefreshed = 0;
         $callsSynced = 0;
         $createdLeads = 0;
         $updatedLeads = 0;

@@ -4470,6 +4470,132 @@ $t->run('Sales and Field Payment AI distinguish Interested buyers from Order Don
     $vozon->detailCalls['vz_sales_int_1'] = $vozon->listedCallsByAgent['agent_sales_ai'][0];
     $c->syncService->syncIncremental(true);
     $t->assertSame('Interested', $c->leadRepo->findById($sSyncLead)['department_stage'], 'Vozon sync must classify Hindi Sales buyer interest into Interested');
+
+    // 3. Stale active call on Sales (>15s old) is polled by worker dispatch, unlocked, and next queued lead dials immediately
+    $waitingLead = (int) $c->ingestionService->ingest(['name' => 'Next Queued Buyer', 'phone' => '9876560004', 'source' => 'Client CRM', 'department' => 'Sales'], true)['lead_id'];
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'stale_sales_active_1',
+        'lead_id' => $sLead,
+        'department_id' => $salesId,
+        'agent_id' => 'agent_sales_ai',
+        'status' => 'queued',
+        'started_at' => Clock::utcAfterSeconds(-45),
+    ]);
+    $c->db->pdo()->prepare("UPDATE calls SET updated_at = ? WHERE provider_call_id = 'stale_sales_active_1'")
+        ->execute([Clock::utcAfterSeconds(-45)]);
+    $c->db->pdo()->prepare("UPDATE outbound_call_jobs SET run_after = ?, last_error = \"Waiting for active call slot on agent 'Sales' (max 1)\" WHERE lead_id = ?")
+        ->execute([Clock::utcAfterSeconds(15), $waitingLead]);
+
+    $vozon->detailCalls['stale_sales_active_1'] = [
+        'id' => 'stale_sales_active_1',
+        'agentId' => 'agent_sales_ai',
+        'status' => 'completed',
+        'durationSeconds' => 30,
+        'callerNumber' => '+918071583002',
+        'calledNumber' => '+919876560001',
+        'startedAt' => gmdate('c', time() - 45),
+    ];
+    $kernel = new AppKernel($c);
+    $wRes = $kernel->handle(new Request('POST', '/api/v1/worker/dispatch', [], [], [], [
+        'HTTP_AUTHORIZATION' => 'Bearer worker-token-secret',
+    ]));
+    $t->assertSame(200, $wRes->status());
+    $wBody = json_decode($wRes->body(), true);
+    $t->assertSame(1, (int) ($wBody['sent'] ?? 0), 'Worker dispatch must refresh finished Sales active call and immediately dial next queued lead');
+});
+
+$t->run('Sales KPI equations (Total = Received + Not Received, Received = Interested + Not Interested + Final + Order Done) and phone dedup prevent repeat 44x calls', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents = [['id' => 'agent_sales_math', 'name' => 'Sales', 'status' => 'Live', 'phone' => '+918071583002']];
+    $vozon->phoneNumbers = [['id' => 'pn_smath', 'number' => '+918071583002', 'direction' => 'Both', 'agent_id' => 'agent_sales_math', 'agent_name' => 'Sales', 'status' => 'Ready']];
+    [$c] = makeTestContainer($root, $vozon);
+    $_SESSION = [];
+    $uid = $c->userRepo->create('smath_admin', 'smath@test.local', 'SMath Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('smath_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+
+    $salesId = (int) $c->deptRepo->findByName('Sales')['id'];
+    $c->deptRepo->updateSettings($salesId, '00:00', '23:59', 'agent_sales_math', true);
+
+    // 1. Repeated phone-only CRM pushes for the same phone number must deduplicate into 1 lead & 1 queued call (never 10 rows / 44 calls)
+    for ($i = 1; $i <= 5; $i++) {
+        $c->ingestionService->ingest(['phone' => '9513766321', 'source' => 'Client CRM', 'department' => 'Sales'], true, null, 'crm', '127.0.0.1', null, 'crm');
+    }
+    $t->assertSame(1, (int) $c->db->pdo()->query("SELECT COUNT(*) FROM leads WHERE department_id = {$salesId} AND phone_e164 = '+919513766321'")->fetchColumn(), 'Repeated phone pushes without order_id must deduplicate into 1 Sales lead');
+    $t->assertSame(1, (int) $c->db->pdo()->query("SELECT COUNT(*) FROM outbound_call_jobs WHERE department_id = {$salesId}")->fetchColumn(), 'Repeated phone pushes must enqueue only 1 automatic call');
+
+    // Once that phone already has an answered call, any leftover automatic queued job must be cancelled without dialing again
+    $dedupLeadId = (int) $c->db->pdo()->query("SELECT id FROM leads WHERE phone_e164 = '+919513766321' LIMIT 1")->fetchColumn();
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'ans_9513_1',
+        'lead_id' => $dedupLeadId,
+        'department_id' => $salesId,
+        'to_number' => '+919513766321',
+        'direction' => 'outbound',
+        'status' => 'completed',
+        'duration_sec' => 83,
+        'started_at' => Clock::utcNow(),
+    ]);
+    $dispSkip = $c->dispatchService->dispatchDueJobs(10);
+    $t->assertSame(0, $dispSkip['sent'], 'Already-answered phone number must never be dialed again automatically');
+    $t->assertSame('cancelled', (string) $c->db->pdo()->query("SELECT status FROM outbound_call_jobs WHERE lead_id = {$dedupLeadId} LIMIT 1")->fetchColumn());
+
+    // 2. Build 27 total Sales leads: 21 answered (1 existing unclassified + 7 Interested + 6 Not Interested + 4 Final Customer Order + 3 Order Done)
+    //    and 6 not received (2 Not Received + 2 Call Failed + 1 Wrong Number + 1 Pending uncalled)
+    $makeSalesLead = static function (string $suffix, string $stage, string $callStatus, ?string $provStatus = null, int $dur = 0) use ($c, $salesId): int {
+        $lid = (int) $c->ingestionService->ingest(['name' => 'Lead ' . $suffix, 'phone' => '987770' . $suffix, 'source' => 'Client CRM', 'department' => 'Sales'], false)['lead_id'];
+        $c->db->pdo()->prepare('UPDATE leads SET department_stage = ?, call_status = ? WHERE id = ?')->execute([$stage, $callStatus, $lid]);
+        if ($provStatus !== null) {
+            $c->callRepo->upsertByProviderCallId([
+                'provider_call_id' => 'sm_' . $suffix,
+                'lead_id' => $lid,
+                'department_id' => $salesId,
+                'to_number' => '+91987770' . $suffix,
+                'status' => $provStatus,
+                'duration_sec' => $dur,
+                'started_at' => Clock::utcNow(),
+            ]);
+        }
+        return $lid;
+    };
+    for ($i = 1; $i <= 7; $i++) { $makeSalesLead(sprintf('1%03d', $i), 'Interested', 'Call Received', 'completed', 45); }
+    for ($i = 1; $i <= 6; $i++) { $makeSalesLead(sprintf('2%03d', $i), 'Not Interested', 'Not Interested', 'completed', 20); }
+    for ($i = 1; $i <= 4; $i++) { $makeSalesLead(sprintf('3%03d', $i), 'Final Customer Order', 'Call Received', 'completed', 60); }
+    for ($i = 1; $i <= 3; $i++) { $makeSalesLead(sprintf('4%03d', $i), 'Order Done', 'Call Received', 'completed', 70); }
+    // 6 non-received leads:
+    $makeSalesLead('5001', 'Sales Customer', 'Not Received', 'no-answer', 0);
+    $makeSalesLead('5002', 'Failed Payment', 'Not Received', 'busy', 0);
+    $makeSalesLead('5003', 'Sales Customer', 'Call Failed', 'failed', 0);
+    $makeSalesLead('5004', 'Sales Customer', 'Call Failed', null, 0);
+    $makeSalesLead('5005', 'Wrong Number', 'Wrong Number', 'failed', 0);
+    $makeSalesLead('5006', 'Sales Customer', 'Pending Call', null, 0);
+
+    $board = $c->leadRepo->salesParcelBoardCounts(['department_id' => $salesId, 'department_name' => 'Sales']);
+    $t->assertSame(27, $board['total_data']);
+    $t->assertSame(21, $board['call_received']);
+    $t->assertSame(6, $board['not_received'], 'Call Not Received must capture all 6 non-received leads (27 - 21 = 6)');
+    $t->assertSame($board['total_data'], $board['call_received'] + $board['not_received'], 'Total Sales Data must equal Call Received + Call Not Received');
+    $t->assertSame(8, $board['interested'], '7 Interested + 1 answered unclassified lead = 8');
+    $t->assertSame(6, $board['not_interested']);
+    $t->assertSame(4, $board['next_day_followup']);
+    $t->assertSame(3, $board['order_done']);
+    $t->assertSame(
+        $board['call_received'],
+        $board['interested'] + $board['not_interested'] + $board['next_day_followup'] + $board['order_done'],
+        'Call Received (21) must equal Interested (8) + Not Interested (6) + Final Customer Order (4) + Order Done (3)'
+    );
+
+    // Every rendered Sales KPI card count must match the exact list opened when clicked
+    $salesView = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales'], [], [], []));
+    $t->assertSame(200, $salesView->status());
+    preg_match_all('/<a class="hr-report-metric[^\"]*" href="([^\"]+)">\s*<div class="hr-report-label[^\"]*">([^<]+)<\/div>\s*<div class="hr-report-value">(\d+)<\/div>/s', $salesView->body(), $cards, PREG_SET_ORDER);
+    $t->assertSame(7, count($cards), 'Sales must render 7 clean KPI cards');
+    foreach ($cards as $card) {
+        $expected = (int) $card[3];
+        parse_str((string) parse_url(html_entity_decode($card[1], ENT_QUOTES), PHP_URL_QUERY), $qParams);
+        $filtered = $kernel->handle(new Request('GET', '/department', $qParams, [], [], []));
+        $t->assertTrue(str_contains($filtered->body(), $expected . ' matching record(s)'), 'Sales card ' . trim($card[2]) . " ({$expected}) must match opened list");
+    }
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

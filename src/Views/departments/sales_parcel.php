@@ -104,7 +104,7 @@ $totalData = (int) ($board['total_data'] ?? 0);
 $callReceived = (int) ($board['call_received'] ?? 0);
 $todayNotReceived = (int) ($board['today_not_received'] ?? 0);
 $notReceived = (int) ($board['not_received'] ?? 0);
-$interested = (int) ($filterCounts['Interested'] ?? ($board['interested'] ?? 0));
+$interested = (int) ($board['interested'] ?? ($filterCounts['Interested'] ?? 0));
 $notInterested = (int) ($board['not_interested'] ?? 0);
 $orderDone = (int) ($board['order_done'] ?? 0);
 $wrongNumber = (int) ($board['wrong_number'] ?? 0);
@@ -130,8 +130,8 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
     $cards = [
         ['TOTAL FINAL (B2B, B2C)', $totalData, ($subType !== '' ? $subType : 'B2B & B2C') . ' final sales', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
         ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
-        ['TODAY CALL NOT RECEIVED', $todayNotReceived, 'Today · not answered', 'yellow', $buildUrl(['stage' => 'Today Not Received']), $stageFilter === 'Today Not Received'],
-        ['INTERESTED', (int) ($filterCounts['Interested'] ?? 0), 'Laptop / buyer interested', 'lime', $buildUrl(['stage' => 'Interested']), $stageFilter === 'Interested'],
+        ['CALL NOT RECEIVED', $notReceived, $periodLabel . ' · not answered / pending', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
+        ['INTERESTED', $interested, 'Laptop / buyer interested', 'lime', $buildUrl(['stage' => 'Interested']), $stageFilter === 'Interested'],
         ['TODAY FINAL ORDER', (int) ($filterCounts['Today Final Order'] ?? 0), 'Orders in Today Final Order stage', 'blue', $buildUrl(['stage' => 'Today Final Order']), $stageFilter === 'Today Final Order'],
         ['NEXT FOLLOW-UP', (int) ($filterCounts['Next Follow-up'] ?? 0), 'Scheduled follow-ups', 'rose', $buildUrl(['stage' => 'Next Follow-up']), $stageFilter === 'Next Follow-up'],
         ['NOT INTERESTED', $notInterested, 'Saved not interested', 'red', $buildUrl(['stage' => 'Not Interested']), $stageFilter === 'Not Interested'],
@@ -142,7 +142,7 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
     $cards = [
         ['TOTAL DATA', $totalData, ($subType !== '' ? $subType : 'B2B') . ' orders', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
         ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
-        ['TODAY CALL NOT RECEIVED', $todayNotReceived, 'Today · not answered', 'blue', $buildUrl(['stage' => 'Today Not Received']), $stageFilter === 'Today Not Received'],
+        ['CALL NOT RECEIVED', $notReceived, $periodLabel . ' · not answered / pending', 'blue', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
         ['INTERESTED', $interested, 'Interested B2B orders', 'lime', $buildUrl(['stage' => 'Interested']), $stageFilter === 'Interested'],
         ['NOT INTERESTED', $notInterested, 'Saved not interested', 'amber', $buildUrl(['stage' => 'Not Interested']), $stageFilter === 'Not Interested'],
         ['TODAY FINAL', (int) ($filterCounts['Today Final'] ?? 0), 'Orders in Today Final stage', 'green', $buildUrl(['stage' => 'Today Final']), $stageFilter === 'Today Final'],
@@ -161,16 +161,15 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
     $gridCls = 'hr-report-grid hr-report-grid-6';
 } elseif ($isSales) {
     $cards = [
-        [$subType === 'Sales Customer' ? 'TOTAL DATA (B2C)' : 'TOTAL SALES DATA', $totalData, $subType === 'Sales Customer' ? 'Sales customer (B2C) leads' : 'All Sales & Failed Payment leads', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
-        ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
-        ['TODAY CALL NOT RECEIVED', $todayNotReceived, 'Today · not answered', 'yellow', $buildUrl(['stage' => 'Today Not Received']), $stageFilter === 'Today Not Received'],
-        ['INTERESTED', $interested, 'Interested leads', 'lime', $buildUrl(['stage' => 'Interested']), $stageFilter === 'Interested'],
-        ['NOT INTERESTED', $notInterested, 'Saved not interested', 'amber', $buildUrl(['stage' => 'Not Interested']), $stageFilter === 'Not Interested'],
-        ['FINAL CUSTOMER ORDER', (int) ($filterCounts['Final Customer Order'] ?? $nextDayFollowup), 'Final customer orders', 'green', $buildUrl(['stage' => 'Final Customer Order']), $stageFilter === 'Final Customer Order'],
-        ['WRONG NUMBER', $wrongNumber, 'Invalid / wrong numbers', 'red', $buildUrl(['stage' => 'Wrong Number']), $stageFilter === 'Wrong Number'],
-        ['ORDER DONE', $orderDone, 'Confirmed orders', 'lime', $buildUrl(['stage' => 'Order Done']), $stageFilter === 'Order Done'],
+        [$subType === 'Sales Customer' ? 'TOTAL DATA (B2C)' : 'TOTAL SALES DATA', $totalData, $subType === 'Sales Customer' ? 'Received + Not Received' : 'Received + Not Received', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
+        ['CALL RECEIVED', $callReceived, 'Interested + Not Int. + Final + Order Done', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
+        ['CALL NOT RECEIVED', $notReceived, $periodLabel . ' · unanswered / failed / pending', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
+        ['INTERESTED', $interested, 'Product / price / link inquiry', 'lime', $buildUrl(['stage' => 'Interested']), $stageFilter === 'Interested'],
+        ['NOT INTERESTED', $notInterested, 'Declined / uninterested', 'amber', $buildUrl(['stage' => 'Not Interested']), $stageFilter === 'Not Interested'],
+        ['FINAL CUSTOMER ORDER', (int) ($board['next_day_followup'] ?? ($filterCounts['Final Customer Order'] ?? 0)), 'Finalizing order / scheduled', 'green', $buildUrl(['stage' => 'Final Customer Order']), $stageFilter === 'Final Customer Order'],
+        ['ORDER DONE', $orderDone, 'Confirmed / paid orders', 'lime', $buildUrl(['stage' => 'Order Done']), $stageFilter === 'Order Done'],
     ];
-    $gridCls = 'hr-report-grid hr-report-grid-8';
+    $gridCls = 'hr-report-grid hr-report-grid-7';
 } elseif ($subType === 'Hold') {
     $cards = [
         ['TOTAL HOLD', $totalData, 'Hold parcel orders', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
@@ -373,10 +372,10 @@ $boundStatus = (string) ($boundAgentObj['status'] ?? '');
 <?php elseif (!$autoCallOn): ?>
     <div class="hr-sync-warning" role="status">Automatic calling is disabled for <strong><?= $e($displayTitle) ?></strong>. Enable Auto-Call in <a href="/department-settings">Department Calling &amp; Agent Setup</a> (Window: <?= $e($winStart12) ?>–<?= $e($winEnd12) ?> IST).</div>
 <?php endif; ?>
-<?php if ($qCnt > 0 || $sCnt > 0 || $fCnt > 0): ?>
+<?php if ($qCnt > 0 || $sCnt > 0): ?>
     <div class="hr-sync-warning" role="status">
         Queue status (<?= $qCnt ?> queued<?= $sCnt > 0 ? ' · ' . $sCnt . ' sending' : '' ?> · <?= $fCnt ?> failed):
-        <strong><?= $e($waitReason !== '' ? $waitReason : 'Ready — dialing automatically in background batches within IST calling hours (click Sync & Dispatch to dial now).') ?></strong>
+        <strong><?= $e($waitReason !== '' ? $waitReason : 'Dialing automatically 1-by-1 within IST calling hours.') ?></strong>
     </div>
 <?php endif; ?>
 <?php if ($uCnt > 0): ?>
