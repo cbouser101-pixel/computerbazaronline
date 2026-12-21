@@ -68,7 +68,7 @@ final class CallDispatchService
             return $result;
         }
 
-        $candidates = $this->jobs->fetchDueCandidates($batchSize, $campaignId);
+        $candidates = $this->jobs->fetchDueCandidates(max($batchSize * 5, 50), $campaignId);
         if ($candidates === []) {
             return $result;
         }
@@ -94,6 +94,9 @@ final class CallDispatchService
         $touchedCampaigns = [];
 
         foreach ($candidates as $job) {
+            if ($result['sent'] >= $batchSize) {
+                break;
+            }
             $jobId = (int) $job['id'];
             $leadId = (int) $job['lead_id'];
             $campaignId = $job['campaign_id'] !== null ? (int) $job['campaign_id'] : null;
@@ -123,7 +126,7 @@ final class CallDispatchService
             }
 
             if ($campaignId === null && (int) $job['auto_call_enabled'] !== 1) {
-                $this->jobs->markWaiting($jobId, 'Automatic calling is disabled for this department');
+                $this->jobs->markWaiting($jobId, 'Automatic calling is disabled for this department', Clock::utcAfterSeconds(300));
                 $result['waiting']++;
                 continue;
             }
@@ -131,6 +134,7 @@ final class CallDispatchService
             if ($campaignId !== null) {
                 $campStatus = strtolower((string) ($job['campaign_status'] ?? ''));
                 if ($campStatus !== 'active') {
+                    $this->jobs->markWaiting($jobId, 'Campaign is not active', Clock::utcAfterSeconds(60));
                     $result['waiting']++;
                     continue;
                 }
@@ -138,10 +142,12 @@ final class CallDispatchService
                 $dailyLimit = max(1, (int) ($job['camp_daily_limit'] ?? 250));
                 $concurrency = max(1, (int) ($job['camp_concurrency'] ?? 3));
                 if ($this->jobs->countCampaignCallsTodayIst($campaignId) >= $dailyLimit) {
+                    $this->jobs->markWaiting($jobId, 'Campaign daily limit reached for today', Clock::utcAfterSeconds(300));
                     $result['waiting']++;
                     continue;
                 }
                 if ($this->jobs->countCampaignActiveCalls($campaignId) >= $concurrency) {
+                    $this->jobs->markWaiting($jobId, 'Waiting for active campaign call slot', Clock::utcAfterSeconds(30));
                     $result['waiting']++;
                     continue;
                 }
@@ -155,7 +161,7 @@ final class CallDispatchService
                 : (string) $job['calling_end'];
 
             if (!$this->isWithinWindow($nowIstHm, $winStart, $winEnd)) {
-                $this->jobs->markWaiting($jobId, 'Waiting for calling window ' . $winStart . ' - ' . $winEnd . ' IST');
+                $this->jobs->markWaiting($jobId, 'Waiting for calling window ' . $winStart . ' - ' . $winEnd . ' IST', Clock::utcAfterSeconds(120));
                 $result['waiting']++;
                 continue;
             }
@@ -171,7 +177,7 @@ final class CallDispatchService
             if ($agentId === '' || !isset($liveAgents[$agentId])) {
                 $result['waiting']++;
                 $result['last_error'] = 'The campaign agent is not Live in Vozon.';
-                $this->jobs->markWaiting($jobId, 'Assigned department/campaign agent is unavailable or not configured');
+                $this->jobs->markWaiting($jobId, 'Assigned department/campaign agent is unavailable or not configured', Clock::utcAfterSeconds(300));
                 continue;
             }
             $resolvedPhone = method_exists($this->vozon, 'resolveOutboundPhoneNumber')
@@ -255,9 +261,16 @@ final class CallDispatchService
                 $attemptNumber = (int) $job['attempts'] + 1;
                 $maxAttempts = (int) $job['max_attempts'];
                 $retryHours = max(1, (int) ($job['retry_delay_hours'] ?? 24));
+                $isBillingError = $callRes['http_code'] === 402
+                    || (bool) preg_match('/balance|credit|recharge|insufficient|payment|fund|quota/i', $errText);
                 $isRetryableHttp = $callRes['http_code'] === 0 || $callRes['http_code'] >= 500 || $callRes['http_code'] === 429;
 
-                if ($attemptNumber < $maxAttempts && $isRetryableHttp) {
+                if ($isBillingError) {
+                    $nextAt = Clock::utcAfterSeconds(120);
+                    $this->jobs->markFailedOrRetry($jobId, 'queued', $errText, $nextAt);
+                    $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $errText, $nextAt);
+                    $result['waiting']++;
+                } elseif ($attemptNumber < $maxAttempts && $isRetryableHttp) {
                     $nextAt = Clock::utcAfterSeconds($retryHours * 3600);
                     $this->jobs->markFailedOrRetry($jobId, 'queued', $errText, $nextAt);
                     $this->updateCampaignContact($campaignId, $leadId, 'retry_wait', $errText, $nextAt);

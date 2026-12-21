@@ -288,7 +288,7 @@ final class CallController
         if (!empty($res['success'])) {
             $res['calls_analyzed'] = $this->c->callAnalysisService->processPending($quick ? 8 : 50, !$quick);
         }
-        $workerRes = $this->dispatchQueuedCallsIfWorkerIdle();
+        $workerRes = $this->dispatchQueuedCallsIfWorkerIdle(!$quick);
         if ($workerRes !== null) {
             $res['dispatched'] = $workerRes;
         }
@@ -304,11 +304,25 @@ final class CallController
             if ($user !== null) {
                 $this->c->auditRepo->log((int) $user['id'], (string) $user['username'], 'vozon_manual_sync', 'calls', 'sync', $res, $req->ip());
             }
+            $dispatchNote = '';
+            if (is_array($workerRes)) {
+                $sent = (int) ($workerRes['sent'] ?? 0);
+                $released = (int) ($workerRes['released'] ?? 0);
+                $dispErr = trim((string) ($workerRes['last_error'] ?? ''));
+                if ($sent > 0) {
+                    $dispatchNote = " Dispatched {$sent} queued call(s).";
+                } elseif ($dispErr !== '') {
+                    $dispatchNote = " Queue dispatch notice: {$dispErr}";
+                } elseif ($released > 0) {
+                    $dispatchNote = " Released {$released} delayed queued job(s).";
+                }
+            }
             $_SESSION['flash_msg'] = sprintf(
-                'Synced %d Vozon call(s): %d new lead(s), %d updated lead(s).',
+                'Synced %d Vozon call(s): %d new lead(s), %d updated lead(s).%s',
                 (int) $res['calls_synced'],
                 (int) $res['created_leads'],
-                (int) $res['updated_leads']
+                (int) $res['updated_leads'],
+                $dispatchNote
             );
         }
         return Response::redirect($returnTo);
@@ -388,6 +402,7 @@ final class CallController
             }
         }
 
+        $dueQueued = $this->c->jobRepo->countDueQueued();
         return Response::json([
             'success' => true,
             'version' => $sig['version'],
@@ -395,7 +410,8 @@ final class CallController
             'active_calls' => $sig['active_calls'],
             'latest_started_at' => $sig['latest_started_at'],
             'latest_started_ist' => $sig['latest_started_at'] !== '' ? Clock::formatUtcToIst($sig['latest_started_at'], 'j M Y, g:i A') : '-',
-            'sync_due' => !empty($syncStatus['due']) || $pendingAi > 0,
+            'sync_due' => !empty($syncStatus['due']) || $pendingAi > 0 || $dueQueued > 0,
+            'due_queued' => $dueQueued,
             'pending_ai' => $pendingAi,
             'sync_ok' => !empty($syncStatus['success']),
             'sync_error' => (string) ($syncStatus['error'] ?? ''),
@@ -551,13 +567,13 @@ final class CallController
     }
 
     /** @return array<string, mixed>|null */
-    private function dispatchQueuedCallsIfWorkerIdle(): ?array
+    private function dispatchQueuedCallsIfWorkerIdle(bool $force = false): ?array
     {
         if ($this->c->rootPath === '') {
             return null;
         }
         $hbPath = $this->c->rootPath . '/storage/worker-heartbeat.json';
-        if (is_file($hbPath)) {
+        if (!$force && is_file($hbPath)) {
             $hb = json_decode((string) @file_get_contents($hbPath), true);
             if (is_array($hb) && (time() - (int) ($hb['ts'] ?? 0)) < 10) {
                 return null;
@@ -572,11 +588,13 @@ final class CallController
             return null;
         }
         try {
+            $released = $force ? $this->c->jobRepo->releaseDelayedJobs() : 0;
             $this->c->crmPullService->syncDueConnectors(3);
             $this->c->campaignService->processDueScheduledCampaigns();
             $this->c->orderAutomationService->reconcile(50);
             $batchSize = (int) $this->c->appConfig->get('worker.batch_size', 10);
             $dispatched = $this->c->dispatchService->dispatchDueJobs($batchSize, 'web-sync');
+            $dispatched['released'] = $released;
             @file_put_contents($hbPath, json_encode(['ts' => time(), 'last_error' => $dispatched['last_error'] ?? '', 'source' => 'web_sync']), LOCK_EX);
             return $dispatched;
         } catch (\Throwable $e) {

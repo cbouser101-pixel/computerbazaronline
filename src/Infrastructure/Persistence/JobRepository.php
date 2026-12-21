@@ -71,8 +71,10 @@ final class JobRepository
                 INNER JOIN `leads` l ON l.id = j.lead_id AND l.deleted_at IS NULL
                 INNER JOIN `departments` d ON d.id = j.department_id
                 LEFT JOIN `campaigns` c ON c.id = j.campaign_id
-                WHERE j.status = 'queued' AND j.run_after <= ? AND d.enabled = 1 AND (j.campaign_id IS NULL OR c.status = 'active'){$campaignFilter}
-                ORDER BY j.id ASC
+                WHERE j.status = 'queued' AND j.run_after <= ? AND d.enabled = 1
+                  AND (j.campaign_id IS NOT NULL OR d.auto_call_enabled = 1)
+                  AND (j.campaign_id IS NULL OR c.status = 'active'){$campaignFilter}
+                ORDER BY j.run_after ASC, j.id ASC
                 LIMIT ?";
         $stmt = $this->pdo->prepare($sql);
         $paramIndex = 1;
@@ -80,9 +82,48 @@ final class JobRepository
         if ($campaignId !== null) {
             $stmt->bindValue($paramIndex++, $campaignId, PDO::PARAM_INT);
         }
-        $stmt->bindValue($paramIndex, max(1, min(50, $limit)), PDO::PARAM_INT);
+        $stmt->bindValue($paramIndex, max(1, min(200, $limit)), PDO::PARAM_INT);
         $stmt->execute();
         return $stmt->fetchAll();
+    }
+
+    public function countDueQueued(): int
+    {
+        $stmt = $this->pdo->prepare(
+            "SELECT COUNT(*)
+             FROM `outbound_call_jobs` j
+             INNER JOIN `leads` l ON l.id = j.lead_id AND l.deleted_at IS NULL
+             INNER JOIN `departments` d ON d.id = j.department_id
+             LEFT JOIN `campaigns` c ON c.id = j.campaign_id
+             WHERE j.status = 'queued' AND j.run_after <= ? AND d.enabled = 1
+               AND (j.campaign_id IS NOT NULL OR d.auto_call_enabled = 1)
+               AND (j.campaign_id IS NULL OR c.status = 'active')"
+        );
+        $stmt->execute([Clock::utcNow()]);
+        return (int) $stmt->fetchColumn();
+    }
+
+    /** Releases delayed non-feedback queued jobs and recent balance-failed jobs so calling resumes immediately after recharge. */
+    public function releaseDelayedJobs(): int
+    {
+        $now = Clock::utcNow();
+        $since = Clock::utcAfterSeconds(-86400);
+        $u1 = $this->pdo->prepare(
+            "UPDATE `outbound_call_jobs`
+             SET `run_after` = ?, `updated_at` = ?
+             WHERE `status` = 'queued' AND `run_after` > ? AND `trigger_type` <> 'feedback_after_completion'"
+        );
+        $u1->execute([$now, $now, $now]);
+        $released = $u1->rowCount();
+
+        $u2 = $this->pdo->prepare(
+            "UPDATE `outbound_call_jobs`
+             SET `status` = 'queued', `attempts` = 0, `run_after` = ?, `last_error` = 'Requeued after billing/recharge retry', `locked_until` = NULL, `updated_at` = ?
+             WHERE `status` = 'failed' AND `updated_at` >= ?
+               AND (LOWER(`last_error`) LIKE '%balance%' OR LOWER(`last_error`) LIKE '%credit%' OR LOWER(`last_error`) LIKE '%insufficient%' OR LOWER(`last_error`) LIKE '%recharge%' OR LOWER(`last_error`) LIKE '%payment%' OR LOWER(`last_error`) LIKE '%quota%' OR LOWER(`last_error`) LIKE '%fund%')"
+        );
+        $u2->execute([$now, $now, $since]);
+        return $released + $u2->rowCount();
     }
 
     public function claimJob(int $jobId, string $workerId, int $leaseSeconds = 120): bool

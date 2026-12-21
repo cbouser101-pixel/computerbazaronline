@@ -3482,5 +3482,53 @@ $t->run('All department Call Received cards include answered outcomes, Not Recei
     }
 });
 
+$t->run('Blocked jobs never starve ready departments and billing-delayed jobs resume immediately on release', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    [$c] = makeTestContainer($root, $vozon);
+    $fpDept = $c->deptRepo->findByName('Field Payment');
+    $hrDept = $c->deptRepo->findByName('HR Calling');
+    $c->deptRepo->updateSettings((int) $fpDept['id'], '00:00', '23:59', '', true);
+    $c->deptRepo->updateSettings((int) $hrDept['id'], '00:00', '23:59', 'agent_hr_live', true);
+
+    // Queue 12 blocked Field Payment jobs ahead of 1 ready HR Calling job
+    for ($i = 0; $i < 12; $i++) {
+        $lid = (int) $c->ingestionService->ingest(['name' => 'Blocked FP ' . $i, 'phone' => '98765000' . sprintf('%02d', $i), 'source' => 'Other Data', 'department' => 'Field Payment'], true)['lead_id'];
+        $t->assertTrue($lid > 0);
+    }
+    $hrReady = (int) $c->ingestionService->ingest(['name' => 'Ready HR Behind Blocked', 'phone' => '9876500099', 'source' => 'Other Data', 'department' => 'HR Calling'], true)['lead_id'];
+    $res = $c->dispatchService->dispatchDueJobs(10);
+    $t->assertSame(1, $res['sent'], 'Ready HR Calling job must dispatch even with 12 blocked jobs ahead of it');
+
+    // Simulate a billing/balance failure -> must requeue with short backoff (not permanent failed)
+    $vozon->failNextOutbound = true;
+    $vozon->nextError = 'Insufficient account balance. Please recharge credits.';
+    $hrBilling = (int) $c->ingestionService->ingest(['name' => 'HR Billing Retry', 'phone' => '9876500088', 'source' => 'Other Data', 'department' => 'HR Calling'], true)['lead_id'];
+    $bRes = $c->dispatchService->dispatchDueJobs(10);
+    $t->assertSame(0, $bRes['sent']);
+    $jobRow = $c->db->pdo()->query("SELECT status, run_after FROM outbound_call_jobs WHERE lead_id = {$hrBilling} ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+    $t->assertSame('queued', $jobRow['status'], 'Balance error must keep job queued instead of failing permanently');
+
+    // Also insert a recent balance-failed job and a future Feedback job, then call releaseDelayedJobs()
+    $hrPrevFail = (int) $c->ingestionService->ingest(['name' => 'HR Prev Balance Fail', 'phone' => '9876500077', 'source' => 'Other Data', 'department' => 'HR Calling'], false)['lead_id'];
+    $c->jobRepo->enqueue($hrPrevFail, (int) $hrDept['id'], null, 'auto:bal_fail_test', 'auto_new_lead', 1);
+    $c->db->pdo()->prepare("UPDATE outbound_call_jobs SET status = 'failed', last_error = 'Insufficient balance' WHERE lead_id = ?")->execute([$hrPrevFail]);
+
+    $fbLead = (int) $c->ingestionService->ingest(['name' => 'Feedback Future', 'phone' => '9876500066', 'source' => 'Other Data', 'department' => 'Feedback'], false)['lead_id'];
+    $fbDept = $c->deptRepo->findByName('Feedback');
+    $future3h = Clock::utcAfterSeconds(10800);
+    $c->jobRepo->enqueue($fbLead, (int) $fbDept['id'], null, 'auto:fb_delay_test', 'feedback_after_completion', 3, $future3h);
+
+    $released = $c->jobRepo->releaseDelayedJobs();
+    $t->assertTrue($released >= 2, 'releaseDelayedJobs must wake both delayed queued and balance-failed jobs');
+    $fbAfter = $c->db->pdo()->query("SELECT run_after FROM outbound_call_jobs WHERE lead_id = {$fbLead} LIMIT 1")->fetchColumn();
+    $t->assertSame($future3h, $fbAfter, 'releaseDelayedJobs must preserve Feedback 3-hour post-delivery delay');
+
+    // Now balance is recharged -> both HR jobs dispatch immediately
+    $vozon->failNextOutbound = false;
+    $vozon->nextError = '';
+    $afterRecharge = $c->dispatchService->dispatchDueJobs(10);
+    $t->assertSame(2, $afterRecharge['sent'], 'Both previously balance-blocked HR jobs must dispatch immediately after recharge');
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

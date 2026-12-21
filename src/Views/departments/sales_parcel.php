@@ -237,7 +237,7 @@ unset($typeMeta);
 
 $stageOptions = StageCatalog::stagesFor($deptName);
 ?>
-<div class="la-workspace" data-live-calls-root="1" data-department="<?= $e($deptName) ?>" data-version="<?= $e((string) ($liveSig['version'] ?? '')) ?>" data-can-sync="<?= $canLaunch ? '1' : '0' ?>">
+<div class="la-workspace" data-live-calls-root="1" data-dept="<?= $e($deptName) ?>" data-department="<?= $e($deptName) ?>" data-agent-id="<?= $e($boundAgentId) ?>" data-version="<?= $e((string) ($liveSig['version'] ?? '')) ?>" data-can-sync="<?= $canLaunch ? '1' : '0' ?>">
 
 <section class="la-toolbar-card">
     <h1><?= $e($displayTitle) ?></h1>
