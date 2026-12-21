@@ -108,7 +108,10 @@ final class VozonClient implements VozonClientInterface
             }
         }
         foreach ($agents as &$agent) {
-            $agent['phone'] = $phones[(string) ($agent['id'] ?? '')] ?? '';
+            $aid = (string) ($agent['id'] ?? '');
+            if (isset($phones[$aid]) && $phones[$aid] !== '') {
+                $agent['phone'] = $phones[$aid];
+            }
         }
         unset($agent);
         return $agents;

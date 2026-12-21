@@ -1095,9 +1095,15 @@ final class DepartmentController
                 }
             }
         }
+        $phoneRes = null;
         if (method_exists($this->c->vozon, 'cachedPhoneNumbersResult')) {
-            $cachedPhones = $this->c->vozon->cachedPhoneNumbersResult();
-            foreach ($cachedPhones['numbers'] ?? [] as $num) {
+            $phoneRes = $this->c->vozon->cachedPhoneNumbersResult();
+        }
+        if ($phoneRes === null && method_exists($this->c->vozon, 'listPhoneNumbers')) {
+            $phoneRes = $this->c->vozon->listPhoneNumbers(false);
+        }
+        if (is_array($phoneRes)) {
+            foreach ($phoneRes['numbers'] ?? [] as $num) {
                 if ((string) ($num['agent_id'] ?? '') !== $agentId) {
                     continue;
                 }

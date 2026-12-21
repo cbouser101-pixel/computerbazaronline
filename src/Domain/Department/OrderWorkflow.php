@@ -52,7 +52,7 @@ final class OrderWorkflow
         if (!in_array($department, self::DEPARTMENTS, true)) {
             return $ready;
         }
-        if (trim((string) ($fields['order_id'] ?? '')) === '') {
+        if (in_array($department, ['Parcel', 'Feedback'], true) && trim((string) ($fields['order_id'] ?? '')) === '') {
             return ['eligible' => false, 'run_after' => null, 'reason' => 'Awaiting CRM order ID'];
         }
         if ($department === 'Feedback') {
