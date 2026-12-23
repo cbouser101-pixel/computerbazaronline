@@ -69,7 +69,7 @@ final class StageCatalog
     public const STAGES_BY_DEPARTMENT = [
         'HR Calling' => ['Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Interview Interested', 'Not Interested', 'Wrong Number'],
         'HR Interview' => ['Interview Pending', 'Today Final Confirmed', 'Completed', 'No Show', 'Cancelled', 'Old Pending Interview', 'Next Follow-up Interview'],
-        'Parcel' => ['On the Way', 'Hold', 'Call Received', 'Not Received', 'Order Cancelled', 'Other Problem', 'All Done', 'Delivered', 'RTO'],
+        'Parcel' => ['On the Way', 'Hold', 'Location Changed', 'Call Received', 'Not Received', 'Order Cancelled', 'Other Problem', 'All Done', 'Delivered', 'RTO'],
         'RTO' => ['Pending Call', 'Call Received', 'Not Received', 'Agree to Order Receive', 'Final Order Cancelled', 'Old Customer Pending Call'],
         'Accounts' => ['Payment Pending', 'Payment Received', 'Payment Failed', 'Refund Pending', 'Reconciled'],
         'Sales' => ['Sales Customer', 'Failed Payment', 'Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Interested', 'Final Customer Order', 'Order Done', 'Not Interested', 'Wrong Number'],

@@ -350,6 +350,12 @@ final class CrmPullService
         }
 
         $customFields = self::canonicalOrderFields($customFields);
+        if (strcasecmp($departmentName, 'Parcel') === 0 && trim((string) ($customFields['current_location'] ?? '')) === '') {
+            $fallbackLoc = self::pickValue($row, (string) ($fieldMap['current_location'] ?? ''), ['location', 'hub', 'parcel.location', 'shipment.location']);
+            if ($fallbackLoc !== '') {
+                $customFields['current_location'] = $fallbackLoc;
+            }
+        }
         if (!empty($fieldMap['department_stage'])) {
             $row['department_stage'] = self::pickValue($row, (string) $fieldMap['department_stage'], []);
         }
@@ -452,6 +458,9 @@ final class CrmPullService
             if (str_contains($hint, 'rto')) {
                 return 'RTO';
             }
+            if (str_contains($hint, 'location') && str_contains($hint, 'chang')) {
+                return 'On the Way';
+            }
             return 'On the Way';
         }
 
@@ -477,6 +486,9 @@ final class CrmPullService
             }
             if (str_contains($hint, 'final')) {
                 return 'Today Final';
+            }
+            if (str_contains($hint, 'location') && str_contains($hint, 'chang')) {
+                return 'On the Way';
             }
             return 'On the Way';
         }
@@ -504,11 +516,13 @@ final class CrmPullService
             'order_status' => ['order_state', 'status'],
             'order_id' => ['order_number', 'order_reference', 'orderId'],
             'tracking_number' => ['awb', 'awb_number', 'tracking_id', 'shipment_tracking_number', 'parcel_tracking_number'],
-            'current_location' => ['shipment_current_location', 'parcel_current_location', 'last_location', 'tracking_location'],
+            'current_location' => ['forward_location', 'new_location', 'delivery_location', 'shipment_current_location', 'parcel_current_location', 'last_location', 'tracking_location', 'current_hub', 'hub'],
+            'previous_location' => ['old_location', 'from_location', 'pickup_location', 'origin_location'],
+            'location_changed' => ['is_location_changed', 'location_change', 'location_updated'],
             'tracking_updated_at' => ['shipment_updated_at', 'parcel_updated_at', 'last_tracking_update'],
             'tracking_url' => ['shipment_tracking_url', 'parcel_tracking_url'],
             'courier_name' => ['courier', 'shipment_courier', 'parcel_courier'],
-            'expected_delivery_date' => ['estimated_delivery_date', 'shipment_expected_delivery_date', 'parcel_expected_delivery_date'],
+            'expected_delivery_date' => ['arriving_date', 'estimated_delivery_date', 'shipment_expected_delivery_date', 'parcel_expected_delivery_date'],
             'delivery_status' => ['shipment_status', 'parcel_status'],
             'delivered_at' => ['shipment_delivered_at', 'parcel_delivered_at', 'delivery_completed_at'],
             'order_completed_at' => ['order_completedAt', 'order_completion_time'],

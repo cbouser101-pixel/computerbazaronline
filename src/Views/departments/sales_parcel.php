@@ -114,6 +114,7 @@ $orderCancelled = (int) ($board['order_cancelled'] ?? 0);
 $otherProblem = (int) ($board['other_problem'] ?? 0);
 $allDone = (int) ($board['all_done'] ?? 0);
 $delivered = (int) ($board['delivered'] ?? 0);
+$locationChangedCount = (int) ($board['location_changed'] ?? ($filterCounts['Location Changed'] ?? 0));
 
 if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
     $cards = [
@@ -184,6 +185,7 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
 } else {
     $cards = [
         ['TOTAL ON THE WAY', $totalData, ($subType !== '' ? $subType : 'On the Way & Hold') . ' parcels', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
+        ['LOCATION CHANGED', $locationChangedCount, 'Old → New hub updated', 'blue', $buildUrl(['stage' => 'Location Changed']), $stageFilter === 'Location Changed'],
         ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
         ['CALL NOT RECEIVED', $notReceived, $periodLabel . ' · not answered', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
         ['ORDER CANCELLED', $orderCancelled, 'Cancelled parcels', 'red', $buildUrl(['stage' => 'Order Cancelled']), $stageFilter === 'Order Cancelled'],
@@ -191,7 +193,7 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
         ['ALL DONE NO PROBLEM', $allDone, 'Resolved / no issue', 'green', $buildUrl(['stage' => 'All Done']), $stageFilter === 'All Done'],
         ['DELIVERY DONE', $delivered, 'Delivered parcels', 'lime', $buildUrl(['stage' => 'Delivered']), $stageFilter === 'Delivered'],
     ];
-    $gridCls = 'hr-report-grid hr-report-grid-7';
+    $gridCls = 'hr-report-grid hr-report-grid-8';
 }
 
 if ($isFeedback) {
@@ -548,10 +550,17 @@ $boundStatus = (string) ($boundAgentObj['status'] ?? '');
                         <span class="call-log-subvalue">
                             <?= $e((string) ($lead['source'] ?? 'Other Data')) ?><?= !empty($lead['city']) ? ' · ' . $e((string) $lead['city']) : '' ?>
                         </span>
-                        <?php if ($cf !== []): ?>
+                        <?php
+                        $isLocChangedBadge = !empty($cf['location_changed']) && !in_array(strtolower((string) $cf['location_changed']), ['0', 'false', 'no'], true);
+                        $prevLocVal = trim((string) ($cf['previous_location'] ?? ($cf['pickup_location'] ?? '')));
+                        $currLocVal = trim((string) ($cf['current_location'] ?? ($cf['forward_location'] ?? '')));
+                        if ($cf !== []): ?>
                             <div class="call-log-status-pills mt-4">
+                                <?php if ($isLocChangedBadge): ?>
+                                    <span class="badge badge-info">Location Changed: <?= $e($prevLocVal !== '' && $currLocVal !== '' ? ($prevLocVal . ' → ' . $currLocVal) : ($currLocVal !== '' ? $currLocVal : 'Updated')) ?></span>
+                                <?php endif; ?>
                                 <?php foreach (array_intersect_key($cf, array_flip(['order_id', 'interested_product', 'budget', 'customer_requirement', 'tracking_number', 'courier_name', 'current_location', 'expected_delivery_date', 'hold_reason', 'order_status', 'product_name', 'order_amount', 'amount_due', 'payment_status'])) as $ck => $cv):
-                                    if ($ck === 'lead_type' || $cv === '' || $cv === null) { continue; } ?>
+                                    if ($ck === 'lead_type' || ($isLocChangedBadge && $ck === 'current_location') || $cv === '' || $cv === null) { continue; } ?>
                                     <span class="badge badge-neutral"><?= $e(ucwords(str_replace('_', ' ', (string) $ck))) ?>: <?= $e((string) $cv) ?></span>
                                 <?php endforeach; ?>
                             </div>

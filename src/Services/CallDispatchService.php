@@ -385,7 +385,25 @@ final class CallDispatchService
             if (!empty($job['external_id'])) {
                 $metadata['externalId'] = (string) $job['external_id'];
             }
-            $customFields = OrderWorkflow::voiceVariables((string) $job['department_name'], $orderFields);
+            $leadContext = [
+                'name' => (string) ($job['lead_name'] ?? ''),
+                'city' => (string) ($job['lead_city'] ?? ''),
+                'external_id' => (string) ($job['external_id'] ?? ''),
+                'department_stage' => (string) ($job['department_stage'] ?? ''),
+            ];
+            if (strcasecmp((string) ($job['department_name'] ?? ''), 'HR Interview') === 0) {
+                $ivStmt = $this->db->pdo()->prepare('SELECT `scheduled_date`, `scheduled_time`, `branch`, `stage` FROM `interviews` WHERE `lead_id` = ? LIMIT 1');
+                $ivStmt->execute([$leadId]);
+                $ivRow = $ivStmt->fetch(\PDO::FETCH_ASSOC) ?: null;
+                if (is_array($ivRow)) {
+                    foreach (['scheduled_date' => 'interview_date', 'scheduled_time' => 'interview_time', 'branch' => 'branch'] as $srcK => $dstK) {
+                        if (!empty($ivRow[$srcK]) && empty($orderFields[$dstK])) {
+                            $orderFields[$dstK] = (string) $ivRow[$srcK];
+                        }
+                    }
+                }
+            }
+            $customFields = OrderWorkflow::voiceVariables((string) $job['department_name'], $orderFields, $leadContext);
             if (is_array($customFields) && $customFields !== []) {
                 $cleanVars = [];
                 foreach ($customFields as $ck => $cv) {
@@ -703,7 +721,19 @@ final class CallDispatchService
             'source' => (string) $lead['source'],
             'trigger' => 'manual_dashboard',
         ];
-        $customFields = OrderWorkflow::voiceVariables($deptName, $orderFields);
+        if (strcasecmp($deptName, 'HR Interview') === 0) {
+            $ivStmt = $this->db->pdo()->prepare('SELECT `scheduled_date`, `scheduled_time`, `branch`, `stage` FROM `interviews` WHERE `lead_id` = ? LIMIT 1');
+            $ivStmt->execute([$leadId]);
+            $ivRow = $ivStmt->fetch(\PDO::FETCH_ASSOC) ?: null;
+            if (is_array($ivRow)) {
+                foreach (['scheduled_date' => 'interview_date', 'scheduled_time' => 'interview_time', 'branch' => 'branch'] as $srcK => $dstK) {
+                    if (!empty($ivRow[$srcK]) && empty($orderFields[$dstK])) {
+                        $orderFields[$dstK] = (string) $ivRow[$srcK];
+                    }
+                }
+            }
+        }
+        $customFields = OrderWorkflow::voiceVariables($deptName, $orderFields, $lead);
         if (is_array($customFields) && $customFields !== []) {
             $manualMetadata['customFields'] = $customFields;
             $manualMetadata['variables'] = $customFields;

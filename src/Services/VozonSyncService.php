@@ -683,9 +683,21 @@ final class VozonSyncService
         $agentObj = isset($call['agent']) && is_array($call['agent']) ? $call['agent'] : [];
         $agentId = trim((string) ($call['_syncAgentId'] ?? ($call['agentId'] ?? ($call['agent_id'] ?? ($call['assistantId'] ?? ($agentObj['id'] ?? ($agentObj['_id'] ?? ($existingCall['agent_id'] ?? ''))))))));
         $agentName = trim((string) ($call['_syncAgentName'] ?? ($call['agentName'] ?? ($call['agent_name'] ?? ($agentObj['name'] ?? ($agentMap[$agentId] ?? ($existingCall['agent_name'] ?? $agentId)))))));
-        $dept = $deptByAgent[$agentId] ?? $this->inferDepartmentFromAgentName($agentName);
+        $metadata = isset($call['metadata']) && is_array($call['metadata']) && $call['metadata'] !== []
+            ? $call['metadata'] : (is_array($existingAnalysis['metadata'] ?? null) ? $existingAnalysis['metadata'] : []);
+        $structured = isset($call['structuredOutput']) && is_array($call['structuredOutput']) && $call['structuredOutput'] !== []
+            ? $call['structuredOutput'] : (is_array($existingAnalysis['structuredOutput'] ?? null) ? $existingAnalysis['structuredOutput'] : []);
+
+        $dept = null;
         if ($existingCall !== null && !empty($existingCall['department_id'])) {
-            $dept = $this->departments->findById((int) $existingCall['department_id']) ?? $dept;
+            $dept = $this->departments->findById((int) $existingCall['department_id']);
+        }
+        $metaDeptName = trim((string) ($metadata['department'] ?? ''));
+        if ($dept === null && $metaDeptName !== '') {
+            $dept = $this->departments->findByName($metaDeptName);
+        }
+        if ($dept === null) {
+            $dept = $deptByAgent[$agentId] ?? $this->inferDepartmentFromAgentName($agentName);
         }
         $deptId = $dept ? (int) $dept['id'] : null;
         $deptName = $dept ? (string) $dept['name'] : '';
@@ -704,10 +716,20 @@ final class VozonSyncService
 
         $transcript = CallClassifier::transcriptText($call);
         $recording = CallClassifier::extractRecordingUrl($call);
-        $metadata = isset($call['metadata']) && is_array($call['metadata']) && $call['metadata'] !== []
-            ? $call['metadata'] : (is_array($existingAnalysis['metadata'] ?? null) ? $existingAnalysis['metadata'] : []);
-        $structured = isset($call['structuredOutput']) && is_array($call['structuredOutput']) && $call['structuredOutput'] !== []
-            ? $call['structuredOutput'] : (is_array($existingAnalysis['structuredOutput'] ?? null) ? $existingAnalysis['structuredOutput'] : []);
+
+        // If leadId in metadata belongs to a phone-matched lead on a shared agent, preserve that lead's department
+        $preMetaLeadId = isset($metadata['leadId']) && (int) $metadata['leadId'] > 0 ? (int) $metadata['leadId'] : 0;
+        if ($phoneE164 !== null && $preMetaLeadId > 0 && $existingCall === null) {
+            $metaLeadRow = $this->leads->findById($preMetaLeadId);
+            if ($metaLeadRow !== null && PhoneNormalizer::toE164((string) $metaLeadRow['phone_e164']) === $phoneE164) {
+                $metaLeadDept = $this->departments->findById((int) $metaLeadRow['department_id']);
+                if ($metaLeadDept !== null) {
+                    $dept = $metaLeadDept;
+                    $deptId = (int) $dept['id'];
+                    $deptName = (string) $dept['name'];
+                }
+            }
+        }
 
         // Fast no-op exit when this provider call is already persisted with identical data
         if ($existingCall !== null
@@ -822,6 +844,11 @@ final class VozonSyncService
                         $hrIntDept = $this->departments->findByName('HR Interview');
                         if ($hrIntDept !== null) {
                             $searchDepts[] = (int) $hrIntDept['id'];
+                        }
+                    } elseif ($deptName === 'Sales') {
+                        $fpDept = $this->departments->findByName('Field Payment');
+                        if ($fpDept !== null) {
+                            $searchDepts[] = (int) $fpDept['id'];
                         }
                     }
                     $existingLead = $this->leads->findByPhoneInDepartments($phoneE164, $searchDepts);
@@ -1136,11 +1163,28 @@ final class VozonSyncService
      */
     private function departmentAgentMap(): array
     {
+        $priority = [
+            'HR Calling' => 10,
+            'Sales' => 10,
+            'Parcel' => 10,
+            'HR Interview' => 5,
+            'Field Payment' => 5,
+            'Final Customer Sales' => 4,
+            'B2B Order' => 4,
+            'RTO' => 3,
+            'Feedback' => 3,
+        ];
         $map = [];
+        $scores = [];
         foreach ($this->departments->allEnabledWithCounts() as $dept) {
             $aid = trim((string) ($dept['vozon_agent_id'] ?? ''));
-            if ($aid !== '') {
+            if ($aid === '') {
+                continue;
+            }
+            $score = $priority[(string) ($dept['name'] ?? '')] ?? 1;
+            if (!isset($map[$aid]) || $score > ($scores[$aid] ?? 0)) {
                 $map[$aid] = $dept;
+                $scores[$aid] = $score;
             }
         }
         return $map;
@@ -1240,11 +1284,11 @@ final class VozonSyncService
                 default => '',
             };
             $shouldUpgradeWithPhone = $isUsable && $hasPhone && !$curHasPhone
-                && in_array($targetDeptName, ['HR Calling', 'Parcel', 'Sales', 'Accounts', 'Field Payment', 'Feedback', 'Complaints'], true);
-            $shouldUpgradeHrInterview = $targetDeptName === 'HR Interview' && $isUsable && stripos($aname, 'interview') !== false
+                && in_array($targetDeptName, ['HR Calling', 'HR Interview', 'Parcel', 'Sales', 'Accounts', 'Field Payment', 'Feedback', 'Complaints'], true);
+            $shouldUpgradeHrInterview = $targetDeptName === 'HR Interview' && $isUsable && !$curHasPhone && stripos($aname, 'interview') !== false
                 && ($curAgentObj === null || stripos((string) ($curAgentObj['name'] ?? ''), 'interview') === false);
-            if ($curAgent === '' || !isset($liveIds[$curAgent]) || $shouldUpgradeWithPhone || $shouldUpgradeHrInterview
-                || ($isUsable && $explicitRoute === $targetDeptName && $curAgent !== $aid && (!$curHasPhone || $hasPhone))) {
+            $allowExplicitOverride = $isUsable && $explicitRoute === $targetDeptName && $curAgent !== $aid && (!$curHasPhone || $hasPhone);
+            if ($curAgent === '' || !isset($liveIds[$curAgent]) || $shouldUpgradeWithPhone || $shouldUpgradeHrInterview || $allowExplicitOverride) {
                 $this->departments->updateSettings(
                     (int) $deptRow['id'],
                     (string) $deptRow['calling_start'],

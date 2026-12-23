@@ -52,7 +52,7 @@ final class OrderWorkflow
         if (!in_array($department, self::DEPARTMENTS, true)) {
             return $ready;
         }
-        if (in_array($department, ['Parcel', 'Feedback'], true) && trim((string) ($fields['order_id'] ?? '')) === '') {
+        if ($department === 'Feedback' && trim((string) ($fields['order_id'] ?? '')) === '') {
             return ['eligible' => false, 'run_after' => null, 'reason' => 'Awaiting CRM order ID'];
         }
         if ($department === 'Feedback') {
@@ -71,11 +71,8 @@ final class OrderWorkflow
         }
         if ($department === 'Parcel') {
             $status = (string) ($fields['workflow_stage'] ?? $stage);
-            if (!in_array($status, ['On the Way', 'Hold'], true)) {
+            if (!in_array($status, ['On the Way', 'Hold', 'Location Changed'], true)) {
                 return ['eligible' => false, 'run_after' => null, 'reason' => 'Parcel notification closed: ' . $status];
-            }
-            if (trim((string) ($fields['tracking_number'] ?? '')) === '') {
-                return ['eligible' => false, 'run_after' => null, 'reason' => 'Awaiting CRM tracking number'];
             }
         }
         if (in_array($department, ['Sales', 'Field Payment', 'Final Customer Sales', 'B2B Order'], true)
@@ -88,23 +85,96 @@ final class OrderWorkflow
         return $ready;
     }
 
-    public static function voiceVariables(string $department, array $fields): array
+    /** @param array<string, mixed>|null $lead */
+    public static function voiceVariables(string $department, array $fields, ?array $lead = null): array
     {
+        $parcelStage = (string) ($fields['workflow_stage'] ?? ($fields['lead_type'] ?? ($lead['department_stage'] ?? '')));
+        $locChanged = !empty($fields['location_changed']) && !in_array(strtolower(trim((string) $fields['location_changed'])), ['0', 'false', 'no', ''], true);
+
         $fields['call_purpose'] = match ($department) {
-            'Parcel' => ($fields['workflow_stage'] ?? $fields['lead_type'] ?? '') === 'Hold' ? 'parcel_hold_notification' : 'parcel_on_the_way_notification',
+            'Parcel' => $parcelStage === 'Hold'
+                ? 'parcel_hold_notification'
+                : ($locChanged ? 'parcel_location_changed_notification' : 'parcel_on_the_way_notification'),
             'Feedback' => 'post_delivery_feedback',
             'Final Customer Sales' => 'final_customer_laptop_sales',
             'B2B Order' => 'b2b_order_followup',
             'RTO' => 'rto_confirmation',
             'Field Payment' => 'failed_payment_followup',
-            'Sales' => ($fields['lead_type'] ?? '') === 'Failed Payment' ? 'failed_payment_followup' : 'sales_followup',
+            'Sales' => ($fields['lead_type'] ?? ($lead['department_stage'] ?? '')) === 'Failed Payment' ? 'failed_payment_followup' : 'sales_followup',
+            'HR Interview' => 'interview_confirmation',
             default => 'candidate_followup',
         };
+        if (in_array($department, ['HR Calling', 'HR Interview'], true)) {
+            $fields['CallPurpose'] = $fields['call_purpose'];
+            $rawName = trim((string) ($fields['customer_name'] ?? ($fields['candidate_name'] ?? ($lead['name'] ?? ''))));
+            if ($rawName !== '' && !in_array(strtolower($rawName), ['name unavailable', 'unknown', 'customer', 'candidate'], true)) {
+                $fields['customer_name'] = $rawName;
+                $fields['candidate_name'] = $rawName;
+            }
+            if ($department === 'HR Interview') {
+                $ivDate = trim((string) ($fields['interview_date'] ?? ''));
+                $rawIvTime = trim((string) ($fields['interview_time'] ?? ''));
+                $ivTime = preg_match('/^\d{2}:\d{2}(?::\d{2})?$/', $rawIvTime)
+                    ? Clock::formatHm12h(substr($rawIvTime, 0, 5))
+                    : $rawIvTime;
+                if ($ivTime !== '') {
+                    $fields['interview_time'] = $ivTime;
+                }
+                $ivBranch = trim((string) ($fields['branch'] ?? ''));
+                $fields['data_guidance'] = 'INTERVIEW CONFIRMATION CALL: Confirm whether the candidate is coming for the in-person office interview'
+                    . ($ivDate !== '' ? (' on ' . $ivDate) : ' today')
+                    . ($ivTime !== '' ? (' at ' . $ivTime) : ' (between 10:00 AM and 5:00 PM)')
+                    . ($ivBranch !== '' ? (' at ' . $ivBranch . ' branch') : '')
+                    . '. Confirm branch and tell them WhatsApp location and HR number will follow after the call.';
+            } else {
+                $fields['data_guidance'] = 'HR SCREENING CALL: Screen the candidate politely in Bhilwara (city, age/education, computer experience, preferred branch Azad Nagar or Session Court) and ask when they can visit for interview (10:00 AM - 5:00 PM).';
+            }
+            return $fields;
+        }
         if ($department === 'Parcel') {
-            $fields['parcel_status'] = $fields['workflow_stage'] ?? $fields['lead_type'] ?? '';
+            $fields['parcel_status'] = $parcelStage;
+            $rawName = trim((string) ($fields['customer_name'] ?? ($lead['name'] ?? '')));
+            if ($rawName !== '' && !in_array(strtolower($rawName), ['name unavailable', 'unknown', 'customer'], true)) {
+                $fields['customer_name'] = $rawName;
+            }
+            $currentLoc = trim((string) ($fields['current_location'] ?? ($fields['forward_location'] ?? ($fields['new_location'] ?? ($lead['city'] ?? '')))));
+            $prevLoc = trim((string) ($fields['previous_location'] ?? ($fields['pickup_location'] ?? ($fields['pickup_city'] ?? ''))));
+            $arrivingDate = trim((string) ($fields['arriving_date'] ?? ($fields['expected_delivery_date'] ?? '')));
+            $trackingId = trim((string) ($fields['tracking_number'] ?? ($fields['tracking_id'] ?? ($fields['order_id'] ?? ($lead['external_id'] ?? '')))));
+            if ($currentLoc !== '') {
+                $fields['current_location'] = $currentLoc;
+                $fields['forward_location'] = $currentLoc;
+                $fields['delivery_location'] = $currentLoc;
+            }
+            if ($prevLoc !== '') {
+                $fields['previous_location'] = $prevLoc;
+                $fields['pickup_location'] = $prevLoc;
+            }
+            if ($arrivingDate !== '') {
+                $fields['arriving_date'] = $arrivingDate;
+            }
+            if ($trackingId !== '' && empty($fields['tracking_id'])) {
+                $fields['tracking_id'] = $trackingId;
+            }
+            if ($parcelStage === 'Hold') {
+                $fields['CallType'] = 'outbound_out_for_delivery';
+            } else {
+                $fields['location_changed'] = $locChanged ? 'true' : 'false';
+            }
         }
         if (in_array($department, ['Sales', 'Final Customer Sales', 'B2B Order', 'Field Payment'], true)) {
             $fields['data_guidance'] = 'Use only supplied CRM facts (interested_product, budget, customer_requirement, order_id, order_amount, payment_status). Assist the customer with laptop options, pricing, showroom visit, or order confirmation without inventing unverified order details.';
+        } elseif ($department === 'Parcel') {
+            $curr = trim((string) ($fields['current_location'] ?? ''));
+            $prev = trim((string) ($fields['previous_location'] ?? ''));
+            if ($parcelStage === 'Hold') {
+                $holdNote = trim((string) ($fields['hold_reason'] ?? ''));
+                $fields['data_guidance'] = 'Parcel is on Hold / Out for delivery' . ($curr !== '' ? " at {$curr}" : '') . ($holdNote !== '' ? " (Hold reason: {$holdNote})" : '') . '. Confirm availability, tell the customer never to share OTP, and open only on video call.';
+            } elseif ($locChanged && $curr !== '') {
+                $fields['data_guidance'] = 'LOCATION CHANGED: Parcel location changed' . ($prev !== '' ? " from {$prev}" : '') . " to {$curr}. Tell the customer clearly that their parcel location has changed and it will now arrive at / is heading to {$curr}. Never invent missing tracking numbers or dates.";
+            } else {
+                $fields['data_guidance'] = 'Parcel is On the Way' . ($curr !== '' ? " and is currently at {$curr}" : '') . '. Inform the customer where the parcel has reached using only supplied CRM facts; never invent missing tracking numbers, locations, or dates.';
+            }
         } else {
             // The configured voice agent receives CRM facts; missing tracking facts must not be invented.
             $fields['data_guidance'] = 'Use only supplied CRM facts. Read order_id and tracking_number when asked. Use current_location and tracking_updated_at for location questions. If unavailable, say tracking information is unavailable; do not invent a location or delivery date.';

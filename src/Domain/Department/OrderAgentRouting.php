@@ -15,11 +15,45 @@ final class OrderAgentRouting
         if ($type !== 'Hold') {
             return $defaultAgentId;
         }
+        $matchedHold = null;
         foreach ($agents as $agent) {
             if (strcasecmp(trim((string) ($agent['name'] ?? '')), 'HOLD') === 0) {
-                return trim((string) ($agent['id'] ?? ''));
+                $matchedHold = $agent;
+                break;
             }
         }
-        return '';
+        if ($matchedHold === null) {
+            foreach ($agents as $agent) {
+                if (strcasecmp(trim((string) ($agent['name'] ?? '')), 'Parcel hold') === 0) {
+                    $matchedHold = $agent;
+                    break;
+                }
+            }
+        }
+        if ($matchedHold === null) {
+            foreach ($agents as $agent) {
+                $name = trim((string) ($agent['name'] ?? ''));
+                if (stripos($name, 'parcel') !== false && stripos($name, 'hold') !== false) {
+                    $matchedHold = $agent;
+                    break;
+                }
+            }
+        }
+        if ($matchedHold === null) {
+            foreach ($agents as $agent) {
+                if (stripos(trim((string) ($agent['name'] ?? '')), 'hold') !== false) {
+                    $matchedHold = $agent;
+                    break;
+                }
+            }
+        }
+        if ($matchedHold !== null) {
+            $holdId = trim((string) ($matchedHold['id'] ?? ''));
+            $holdPhone = trim((string) ($matchedHold['phone'] ?? ''));
+            if ($holdId !== '' && ($holdPhone !== '' || $defaultAgentId === '')) {
+                return $holdId;
+            }
+        }
+        return $defaultAgentId;
     }
 }

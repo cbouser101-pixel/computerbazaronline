@@ -4684,5 +4684,198 @@ $t->run('Vozon nested call envelope unwrap, retry idempotency keys, and clean Sa
     $t->assertTrue(!str_contains($cleanPage, 'cancelled or superseded') && !str_contains($cleanPage, 'Queue status ('), 'Sales page and cards must never display Queue status or superseded error text');
 });
 
+$t->run('Live Parcel CRM payloads (without order_id/tracking_number) queue daily On the Way & Hold calls, detect Location Changed, and populate Vozon variables', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents = [
+        ['id' => 'ag_way_live', 'name' => 'PARCEL ON THE WEY', 'status' => 'Live', 'phone' => '+918071583010'],
+        ['id' => 'ag_hold_live', 'name' => 'Parcel hold', 'status' => 'Live', 'phone' => '+918071583011'],
+    ];
+    $vozon->phoneNumbers = [
+        ['id' => 'pn_way', 'number' => '+918071583010', 'direction' => 'Both', 'agent_id' => 'ag_way_live', 'agent_name' => 'PARCEL ON THE WEY', 'status' => 'Ready'],
+        ['id' => 'pn_hold', 'number' => '+918071583011', 'direction' => 'Both', 'agent_id' => 'ag_hold_live', 'agent_name' => 'Parcel hold', 'status' => 'Ready'],
+    ];
+    [$c] = makeTestContainer($root, $vozon);
+    $c->dispatchService->configurePacing(0, static function (): void {}, sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'pace_parcel_loc_' . bin2hex(random_bytes(4)) . '.json', 1, 3);
+    $_SESSION = [];
+    $uid = $c->userRepo->create('parcel_loc_admin', 'parcel_loc@test.local', 'Parcel Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('parcel_loc_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+
+    $parcelDept = $c->deptRepo->findByName('Parcel');
+    $parcelId = (int) $parcelDept['id'];
+    $c->deptRepo->updateSettings($parcelId, '00:00', '23:59', 'ag_way_live', true);
+    $parcelKey = $c->apiKeyRepo->create('Parcel Live CRM', $parcelId, 'Client CRM', ['leads:ingest'], 300, $uid);
+
+    // 1. Live On the Way CRM push WITHOUT order_id or tracking_number (matches real payload)
+    $pushWay = static function (array $payload) use ($kernel, $parcelKey): array {
+        $res = $kernel->handle(new Request('POST', '/api/v1/crm/parcel-on-the-way', [], [], [], [
+            'HTTP_AUTHORIZATION' => 'Bearer ' . $parcelKey['raw_key'],
+            'HTTP_ACCEPT' => 'application/json',
+        ], json_encode($payload)));
+        return ['status' => $res->status(), 'json' => json_decode($res->body(), true) ?: []];
+    };
+    $first = $pushWay([
+        'external_id' => 'parcel:lead:27091',
+        'name' => 'MANOJ KUMAR',
+        'phone' => '+917011969399',
+        'parcel_status' => 'On the Way',
+        'current_location' => 'Delhi',
+    ]);
+    $t->assertSame(202, $first['status']);
+    $t->assertSame('queued', $first['json']['automatic_call_status'] ?? '', 'Parcel On the Way must queue even without order_id/tracking_number');
+    $leadId = (int) ($first['json']['lead_id'] ?? 0);
+
+    // Repeated identical snapshot must NOT enqueue a duplicate call or mark Location Changed
+    $repeat = $pushWay([
+        'external_id' => 'parcel:lead:27091',
+        'name' => 'MANOJ KUMAR',
+        'phone' => '+917011969399',
+        'parcel_status' => 'On the Way',
+        'current_location' => 'Delhi',
+    ]);
+    $t->assertSame(200, $repeat['status']);
+    $t->assertSame('skipped', $repeat['json']['automatic_call_status'] ?? '', 'Unchanged daily location must not redial');
+
+    // Dispatch first daily On the Way call -> sends customer_name, forward_location=Delhi, location_changed=false
+    $d1 = $c->dispatchService->dispatchDueJobs(5);
+    $t->assertSame(1, $d1['sent']);
+    $vars1 = $vozon->outboundRequests[0]['metadata']['variables'] ?? [];
+    $t->assertSame('MANOJ KUMAR', $vars1['customer_name'] ?? '');
+    $t->assertSame('Delhi', $vars1['forward_location'] ?? '');
+    $t->assertSame('false', $vars1['location_changed'] ?? '');
+
+    // Complete first call cleanly
+    $c->db->pdo()->exec("UPDATE calls SET status = 'completed', duration_sec = 25 WHERE agent_id = 'ag_way_live'");
+
+    // 2. CRM pushes updated hub location ("Delhi" -> "Jaipur") -> triggers Location Changed + new automatic call!
+    $moved = $pushWay([
+        'external_id' => 'parcel:lead:27091',
+        'name' => 'MANOJ KUMAR',
+        'phone' => '+917011969399',
+        'parcel_status' => 'On the Way',
+        'current_location' => 'Jaipur',
+    ]);
+    $t->assertSame(200, $moved['status']);
+    $t->assertSame('queued', $moved['json']['automatic_call_status'] ?? '', 'Location change must enqueue a new outbound call');
+
+    $movedLead = $c->leadRepo->findById($leadId);
+    $movedCf = json_decode((string) $movedLead['custom_fields_json'], true);
+    $t->assertSame('Delhi', $movedCf['previous_location'] ?? '');
+    $t->assertSame('Jaipur', $movedCf['current_location'] ?? '');
+    $t->assertSame('1', (string) ($movedCf['location_changed'] ?? ''));
+
+    // UI shows LOCATION CHANGED card (1), filter opens lead, and card badge shows Delhi → Jaipur
+    $board = $c->leadRepo->salesParcelBoardCounts(['department_id' => $parcelId, 'department_name' => 'Parcel', 'sub_type' => 'On the Way']);
+    $t->assertSame(1, $board['location_changed']);
+    $wayHtml = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'sub_type' => 'On the Way'], [], [], []))->body();
+    $t->assertTrue(str_contains($wayHtml, 'LOCATION CHANGED') && str_contains($wayHtml, 'Location Changed: Delhi → Jaipur'), 'Parcel On the Way must render LOCATION CHANGED card & badge');
+    $locFilteredHtml = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'sub_type' => 'On the Way', 'stage' => 'Location Changed'], [], [], []))->body();
+    $t->assertTrue(str_contains($locFilteredHtml, '1 matching record(s)') && str_contains($locFilteredHtml, 'MANOJ KUMAR'));
+
+    // Dispatch location-changed call -> Vozon receives pickup_location=Delhi, forward_location=Jaipur, location_changed=true
+    $d2 = $c->dispatchService->dispatchDueJobs(5);
+    $t->assertSame(1, $d2['sent']);
+    $vars2 = $vozon->outboundRequests[1]['metadata']['variables'] ?? [];
+    $t->assertSame('Delhi', $vars2['pickup_location'] ?? '');
+    $t->assertSame('Jaipur', $vars2['forward_location'] ?? '');
+    $t->assertSame('true', $vars2['location_changed'] ?? '');
+
+    // 3. Live Hold CRM push without order_id/tracking_number and empty location -> routes cleanly to 'Parcel hold' agent!
+    $holdRes = $kernel->handle(new Request('POST', '/api/v1/crm/parcel-hold', [], [], [], [
+        'HTTP_AUTHORIZATION' => 'Bearer ' . $parcelKey['raw_key'],
+        'HTTP_ACCEPT' => 'application/json',
+    ], json_encode([
+        'external_id' => 'parcel:lead:26997',
+        'name' => 'MANJUNATHA K',
+        'phone' => '+919743428105',
+        'parcel_status' => 'Hold',
+        'current_location' => '',
+    ])));
+    $t->assertSame(202, $holdRes->status());
+    $holdJson = json_decode($holdRes->body(), true);
+    $t->assertSame('queued', $holdJson['automatic_call_status'] ?? '');
+    $d3 = $c->dispatchService->dispatchDueJobs(5);
+    $t->assertSame(1, $d3['sent']);
+    $t->assertSame('ag_hold_live', $vozon->outboundRequests[2]['agent_id'] ?? '', 'Hold record must route to live "Parcel hold" Vozon agent');
+});
+
+$t->run('Shared single-number dual-purpose agents dial HR+Interview, Parcel+Hold, and Sales+FailedPayment cleanly without mixing departments', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents = [
+        ['id' => 'ag_hr_shared', 'name' => 'AI HR CALLING', 'status' => 'Live', 'phone' => '+918071583001'],
+        ['id' => 'ag_iv_nophone', 'name' => 'Interview call agent', 'status' => 'Live', 'phone' => ''],
+        ['id' => 'ag_parcel_shared', 'name' => 'PARCEL ON THE WEY', 'status' => 'Live', 'phone' => '+918064272250'],
+        ['id' => 'ag_hold_nophone', 'name' => 'Parcel hold', 'status' => 'Live', 'phone' => ''],
+        ['id' => 'ag_sales_shared', 'name' => 'Sales', 'status' => 'Live', 'phone' => '+918064272204'],
+    ];
+    $vozon->phoneNumbers = [
+        ['id' => 'pn_hr_s', 'number' => '+918071583001', 'direction' => 'Both', 'agent_id' => 'ag_hr_shared', 'agent_name' => 'AI HR CALLING', 'status' => 'Ready'],
+        ['id' => 'pn_parcel_s', 'number' => '+918064272250', 'direction' => 'Both', 'agent_id' => 'ag_parcel_shared', 'agent_name' => 'PARCEL ON THE WEY', 'status' => 'Ready'],
+        ['id' => 'pn_sales_s', 'number' => '+918064272204', 'direction' => 'Both', 'agent_id' => 'ag_sales_shared', 'agent_name' => 'Sales', 'status' => 'Ready'],
+    ];
+    [$c] = makeTestContainer($root, $vozon);
+    $c->dispatchService->configurePacing(0, static function (): void {}, sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'pace_shared_dual_' . bin2hex(random_bytes(4)) . '.json', 1, 3);
+
+    $hrDept = $c->deptRepo->findByName('HR Calling');
+    $ivDept = $c->deptRepo->findByName('HR Interview');
+    $parcelDept = $c->deptRepo->findByName('Parcel');
+    $salesDept = $c->deptRepo->findByName('Sales');
+    $fpDept = $c->deptRepo->findByName('Field Payment');
+
+    $c->deptRepo->updateSettings((int) $hrDept['id'], '00:00', '23:59', 'ag_hr_shared', true);
+    $c->deptRepo->updateSettings((int) $ivDept['id'], '00:00', '23:59', 'ag_hr_shared', true);
+    $c->deptRepo->updateSettings((int) $parcelDept['id'], '00:00', '23:59', 'ag_parcel_shared', true);
+    $c->deptRepo->updateSettings((int) $salesDept['id'], '00:00', '23:59', 'ag_sales_shared', true);
+    $c->deptRepo->updateSettings((int) $fpDept['id'], '00:00', '23:59', 'ag_sales_shared', true);
+
+    // bindDiscoveredAgentsToDepartments MUST NOT overwrite HR Interview away from phone-bearing ag_hr_shared onto phoneless ag_iv_nophone
+    $c->syncService->bindDiscoveredAgentsToDepartments($vozon->agents);
+    $t->assertSame('ag_hr_shared', $c->deptRepo->findByName('HR Interview')['vozon_agent_id']);
+
+    // 1. HR Calling + HR Interview share ag_hr_shared (+918071583001) with distinct call_purpose
+    $hrLead = (int) $c->ingestionService->ingest(['name' => 'Asha Screening', 'phone' => '9876700001', 'department' => 'HR Calling'], true)['lead_id'];
+    $ivLead = (int) $c->ingestionService->ingest(['name' => 'Vikram Interview', 'phone' => '9876700002', 'department' => 'HR Interview'], true)['lead_id'];
+    $c->interviewRepo->ensureForLead($ivLead, 'Scheduled');
+    $c->interviewRepo->scheduleFromEvidence($ivLead, Clock::istTodayDate(), '11:30', 'Azad Nagar confirmed');
+    $c->db->pdo()->prepare("UPDATE interviews SET branch = 'Azad Nagar' WHERE lead_id = ?")->execute([$ivLead]);
+
+    // 2. Parcel Hold falls back to ag_parcel_shared (+918064272250) when Parcel hold has no dedicated number
+    $holdLead = (int) $c->ingestionService->ingest(['name' => 'Suresh Hold', 'phone' => '9876700003', 'department' => 'Parcel', 'department_stage' => 'Hold', 'external_id' => 'parcel:lead:hold1'], true)['lead_id'];
+
+    // 3. Failed Payment shares ag_sales_shared (+918064272204) with failed_payment_followup purpose
+    $fpLead = (int) $c->ingestionService->ingest(['name' => 'Ramesh RetryPay', 'phone' => '9876700004', 'department' => 'Field Payment', 'department_stage' => 'Failed Payment'], true)['lead_id'];
+
+    $d = $c->dispatchService->dispatchDueJobs(10);
+    // Max 1 concurrent call per agent: HR Calling dispatches 1 on ag_hr_shared, Parcel dispatches 1 on ag_parcel_shared, Field Payment dispatches 1 on ag_sales_shared -> 3 sent in round 1
+    $t->assertSame(3, $d['sent']);
+    $c->db->pdo()->exec("UPDATE calls SET status = 'completed', duration_sec = 30");
+    // Round 2 dispatches HR Interview on the same ag_hr_shared number!
+    $d2 = $c->dispatchService->dispatchDueJobs(10);
+    $t->assertSame(1, $d2['sent']);
+
+    $reqByLead = [];
+    foreach ($vozon->outboundRequests as $req) {
+        $reqByLead[(int) ($req['metadata']['leadId'] ?? 0)] = $req;
+    }
+    $t->assertSame('candidate_followup', $reqByLead[$hrLead]['metadata']['variables']['call_purpose'] ?? '');
+    $t->assertSame('interview_confirmation', $reqByLead[$ivLead]['metadata']['variables']['call_purpose'] ?? '');
+    $t->assertSame('11:30 AM', $reqByLead[$ivLead]['metadata']['variables']['interview_time'] ?? '');
+    $t->assertSame('ag_parcel_shared', $reqByLead[$holdLead]['agent_id'] ?? '');
+    $t->assertSame('pn_parcel_s', $reqByLead[$holdLead]['phone_number_id'] ?? '');
+    $t->assertSame('parcel_hold_notification', $reqByLead[$holdLead]['metadata']['variables']['call_purpose'] ?? '');
+    $t->assertSame('ag_sales_shared', $reqByLead[$fpLead]['agent_id'] ?? '');
+    $t->assertSame('failed_payment_followup', $reqByLead[$fpLead]['metadata']['variables']['call_purpose'] ?? '');
+
+    // Sync/webhook on shared agents keeps HR Interview call in HR Interview & Failed Payment call in Field Payment
+    $ivCallId = (string) $c->db->pdo()->query("SELECT provider_call_id FROM calls WHERE lead_id = {$ivLead} LIMIT 1")->fetchColumn();
+    $fpCallId = (string) $c->db->pdo()->query("SELECT provider_call_id FROM calls WHERE lead_id = {$fpLead} LIMIT 1")->fetchColumn();
+    $vozon->detailCalls[$ivCallId] = ['id' => $ivCallId, 'agentId' => 'ag_hr_shared', 'status' => 'completed', 'durationSeconds' => 45, 'calledNumber' => '+919876700002', 'metadata' => ['leadId' => (string) $ivLead, 'department' => 'HR Interview']];
+    $vozon->detailCalls[$fpCallId] = ['id' => $fpCallId, 'agentId' => 'ag_sales_shared', 'status' => 'completed', 'durationSeconds' => 40, 'calledNumber' => '+919876700004', 'metadata' => ['leadId' => (string) $fpLead, 'department' => 'Field Payment']];
+    $c->syncService->refreshSingleCallById($ivCallId);
+    $c->syncService->refreshSingleCallById($fpCallId);
+    $t->assertSame((int) $ivDept['id'], (int) $c->callRepo->findByProviderCallId($ivCallId)['department_id']);
+    $t->assertSame((int) $fpDept['id'], (int) $c->callRepo->findByProviderCallId($fpCallId)['department_id']);
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

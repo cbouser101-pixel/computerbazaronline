@@ -244,9 +244,11 @@ final class LeadIngestionService
             if ($existing === null) {
                 $phoneMatch = $this->leads->findByPhoneInDepartments($phoneE164, [$deptId]);
                 $orderWithoutId = $isOrder && empty($customFields['order_id']) && !in_array($resolvedDeptName, ['Parcel', 'Feedback'], true);
+                $parcelWithoutIds = $resolvedDeptName === 'Parcel' && empty($customFields['order_id']) && $externalId === '';
                 if ($phoneMatch !== null && (
                     $isPaymentDoneUpdate
                     || $orderWithoutId
+                    || $parcelWithoutIds
                     || (!$isOrder && (
                         $origin !== 'crm'
                         || !$hasExplicitName
@@ -261,13 +263,39 @@ final class LeadIngestionService
                 $existingId = (int) $existing['id'];
                 $pdo = $this->db->pdo();
                 $oldFields = json_decode((string) ($existing['custom_fields_json'] ?? '{}'), true) ?: [];
+                $preservedNonEmptyKeys = ['current_location', 'previous_location', 'tracking_number', 'order_id', 'courier_name', 'expected_delivery_date', 'pickup_location', 'forward_location', 'arriving_date'];
+                foreach ($preservedNonEmptyKeys as $pk) {
+                    if (array_key_exists($pk, $customFields) && trim((string) ($customFields[$pk] ?? '')) === '' && trim((string) ($oldFields[$pk] ?? '')) !== '') {
+                        unset($customFields[$pk]);
+                    }
+                }
+                $oldLoc = trim((string) ($oldFields['current_location'] ?? ''));
+                $incomingLoc = trim((string) ($customFields['current_location'] ?? ''));
+                $explicitLocChanged = isset($customFields['location_changed']) && self::inputFlag($customFields['location_changed']);
+                $nextOrderStage = $requestedStage !== '' ? $initialStage : (string) ($oldFields['workflow_stage'] ?? $existing['department_stage']);
+                $locationChangedNow = $resolvedDeptName === 'Parcel' && $nextOrderStage !== 'Hold' && (
+                    ($oldLoc !== '' && $incomingLoc !== '' && strcasecmp($oldLoc, $incomingLoc) !== 0)
+                    || ($explicitLocChanged && $incomingLoc !== '')
+                );
                 $alreadyCalledOrAnswered = trim((string) ($existing['vozon_call_id'] ?? '')) !== ''
                     || in_array((string) ($existing['department_stage'] ?? ''), ['Interested', 'Not Interested', 'Final Customer Order', 'Final Customer Next Day', 'Today Final Order', 'Today Final', 'Order Done', 'Wrong Number'], true);
                 $stageChangedMeaningfully = $requestedStage !== '' && strcasecmp($initialStage, (string) ($existing['department_stage'] ?? '')) !== 0;
-                if ($alreadyCalledOrAnswered && empty($customFields['order_id']) && !$stageChangedMeaningfully) {
+                if ($alreadyCalledOrAnswered && empty($customFields['order_id']) && !$stageChangedMeaningfully && !$locationChangedNow) {
                     $enqueueAutoCall = false;
                 }
                 $customFields = array_merge($oldFields, $customFields);
+                if ($locationChangedNow) {
+                    if ($oldLoc !== '' && strcasecmp($oldLoc, $incomingLoc) !== 0) {
+                        $customFields['previous_location'] = $oldLoc;
+                        $customFields['pickup_location'] = $oldLoc;
+                    }
+                    $customFields['current_location'] = $incomingLoc;
+                    $customFields['forward_location'] = $incomingLoc;
+                    $customFields['location_changed'] = '1';
+                    $customFields['location_changed_at'] = Clock::utcNow();
+                } elseif (isset($customFields['location_changed']) && !self::inputFlag($customFields['location_changed']) && empty($oldFields['location_changed'])) {
+                    unset($customFields['location_changed']);
+                }
                 if ($isPaymentDoneUpdate) {
                     $customFields['payment_status'] = 'paid';
                     $customFields['order_status'] = 'paid';
@@ -275,7 +303,7 @@ final class LeadIngestionService
                     $customFields['automation_enabled'] = false;
                 }
                 if ($isOrder) {
-                    $this->prepareOrderFields($customFields, $requestedStage !== '' ? $initialStage : (string) ($oldFields['workflow_stage'] ?? $existing['department_stage']), $oldFields);
+                    $this->prepareOrderFields($customFields, $nextOrderStage, $oldFields);
                     if ($enqueueAutoCall && ($oldFields['automation_enabled'] ?? true) === false) {
                         $customFields['workflow_revision']++;
                     }
@@ -291,10 +319,18 @@ final class LeadIngestionService
                     $preservedName = $hasExplicitName || in_array(trim((string) $existing['name']), ['', 'Name unavailable'], true)
                         ? $name
                         : (string) $existing['name'];
-                    $upd = $pdo->prepare(
-                        'UPDATE `leads` SET `name` = ?, `phone_raw` = ?, `phone_e164` = ?, `email` = ?, `city` = ?, `custom_fields_json` = ?, `updated_at` = ? WHERE `id` = ?'
-                    );
-                    $upd->execute([$preservedName, $phoneRaw, $phoneE164, $email, $city, $customFieldsJson, Clock::utcNow(), $existingId]);
+                    if ($locationChangedNow && $oldLoc !== '') {
+                        $upd = $pdo->prepare(
+                            'UPDATE `leads` SET `name` = ?, `phone_raw` = ?, `phone_e164` = ?, `email` = ?, `city` = ?, `custom_fields_json` = ?, `ai_notes` = ?, `updated_at` = ? WHERE `id` = ?'
+                        );
+                        $locNote = 'Location changed: ' . $oldLoc . ' -> ' . $incomingLoc;
+                        $upd->execute([$preservedName, $phoneRaw, $phoneE164, $email, $city, $customFieldsJson, $locNote, Clock::utcNow(), $existingId]);
+                    } else {
+                        $upd = $pdo->prepare(
+                            'UPDATE `leads` SET `name` = ?, `phone_raw` = ?, `phone_e164` = ?, `email` = ?, `city` = ?, `custom_fields_json` = ?, `updated_at` = ? WHERE `id` = ?'
+                        );
+                        $upd->execute([$preservedName, $phoneRaw, $phoneE164, $email, $city, $customFieldsJson, Clock::utcNow(), $existingId]);
+                    }
                     if ($requestedStage !== '' && (int) $existing['department_id'] === $deptId) {
                         $this->leads->updateStage($existingId, (int) $existing['department_id'], $resolvedDeptName, $initialStage);
                     }
@@ -344,6 +380,17 @@ final class LeadIngestionService
 
             if ($isOrder) {
                 $this->prepareOrderFields($customFields, $initialStage, []);
+                if ($resolvedDeptName === 'Parcel' && $initialStage !== 'Hold') {
+                    $newPrev = trim((string) ($customFields['previous_location'] ?? ''));
+                    $newCurr = trim((string) ($customFields['current_location'] ?? ''));
+                    $newFlag = isset($customFields['location_changed']) && self::inputFlag($customFields['location_changed']);
+                    if (($newFlag && $newCurr !== '') || ($newPrev !== '' && $newCurr !== '' && strcasecmp($newPrev, $newCurr) !== 0)) {
+                        $customFields['location_changed'] = '1';
+                        $customFields['location_changed_at'] = Clock::utcNow();
+                    } else {
+                        unset($customFields['location_changed']);
+                    }
+                }
                 $customFields['automation_enabled'] = $enqueueAutoCall;
                 if ($resolvedDeptName === 'Feedback') {
                     $customFields['feedback_automation_override'] = $enqueueAutoCall;
@@ -432,7 +479,13 @@ final class LeadIngestionService
 
     private function prepareOrderFields(array &$fields, string $stage, array $old): void
     {
-        $changed = (string) ($old['workflow_stage'] ?? '') !== $stage || (string) ($old['order_status'] ?? '') !== (string) ($fields['order_status'] ?? '');
+        $oldLoc = trim((string) ($old['current_location'] ?? ''));
+        $newLoc = trim((string) ($fields['current_location'] ?? ''));
+        $locationMoved = $oldLoc !== '' && $newLoc !== '' && strcasecmp($oldLoc, $newLoc) !== 0;
+        $changed = (string) ($old['workflow_stage'] ?? '') !== $stage
+            || (string) ($old['order_status'] ?? '') !== (string) ($fields['order_status'] ?? '')
+            || ($locationMoved && $stage !== 'Hold')
+            || ((string) ($old['location_changed_at'] ?? '') !== (string) ($fields['location_changed_at'] ?? '') && !empty($fields['location_changed']));
         $fields['workflow_stage'] = $stage;
         $fields['workflow_revision'] = max(1, (int) ($old['workflow_revision'] ?? 0) + ($changed ? 1 : 0));
         $fields['crm_synced_at'] = Clock::utcNow();

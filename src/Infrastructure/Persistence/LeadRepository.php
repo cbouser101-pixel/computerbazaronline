@@ -510,6 +510,8 @@ final class LeadRepository
             $clauses[] = $isSalesPartition
                 ? "l.department_stage IN ('Final Customer Order', 'Final Customer Next Day')"
                 : "(l.department_stage IN ('Final Customer Order', 'Final Customer Next Day') OR l.call_status = 'Final Customer Order')";
+        } elseif ($stage === 'Location Changed' && $hrCallingDeptId === 0) {
+            $clauses[] = $this->locationChangedConditionSql();
         } elseif ($stage !== '') {
             $clauses[] = '(l.department_stage = ? OR l.call_status = ?)';
             $params[] = $stage;
@@ -1189,7 +1191,8 @@ final class LeadRepository
                     SUM(CASE WHEN l.department_stage = 'All Done' THEN 1 ELSE 0 END) AS all_done,
                     SUM(CASE WHEN l.department_stage = 'Delivered' THEN 1 ELSE 0 END) AS delivered,
                     SUM(CASE WHEN l.department_stage = 'Failed Payment' OR l.custom_fields_json LIKE '%\"lead_type\":\"Failed Payment\"%' THEN 1 ELSE 0 END) AS failed_payment_count,
-                    SUM(CASE WHEN l.department_stage = 'Hold' OR l.custom_fields_json LIKE '%\"lead_type\":\"Hold\"%' THEN 1 ELSE 0 END) AS hold_count
+                    SUM(CASE WHEN l.department_stage = 'Hold' OR l.custom_fields_json LIKE '%\"lead_type\":\"Hold\"%' THEN 1 ELSE 0 END) AS hold_count,
+                    SUM(CASE WHEN " . $this->locationChangedConditionSql() . " THEN 1 ELSE 0 END) AS location_changed
              FROM `leads` l
              INNER JOIN `departments` d ON d.id = l.department_id
              $whereSql";
@@ -1218,7 +1221,13 @@ final class LeadRepository
             'sales_customer_count' => max(0, $total - $failedPaymentCount),
             'hold_count' => $holdCount,
             'on_the_way_count' => max(0, $total - $holdCount),
+            'location_changed' => (int) ($row['location_changed'] ?? 0),
         ];
+    }
+
+    private function locationChangedConditionSql(): string
+    {
+        return "(l.department_stage = 'Location Changed' OR l.custom_fields_json LIKE '%\"location_changed\":\"1\"%' OR l.custom_fields_json LIKE '%\"location_changed\":true%' OR l.custom_fields_json LIKE '%\"location_changed\":\"true\"%')";
     }
 
     /** Matches every non-HR lead whose call was answered or reached an answered post-call stage. */

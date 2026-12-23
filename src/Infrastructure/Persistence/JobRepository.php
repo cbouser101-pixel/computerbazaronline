@@ -63,7 +63,7 @@ final class JobRepository
     {
         $now = Clock::utcNow();
         $campaignFilter = $campaignId !== null ? ' AND j.campaign_id = ?' : '';
-        $sql = "SELECT j.*, l.name AS lead_name, l.phone_e164, l.source, l.do_not_call, l.external_id, l.custom_fields_json, l.department_stage, l.created_at AS lead_created_at,
+        $sql = "SELECT j.*, l.name AS lead_name, l.city AS lead_city, l.phone_e164, l.source, l.do_not_call, l.external_id, l.custom_fields_json, l.department_stage, l.created_at AS lead_created_at,
                        d.name AS department_name, d.vozon_agent_id AS dept_agent_id, d.calling_start, d.calling_end, d.auto_call_enabled,
                        d.auto_retry_attempts, d.auto_retry_delay_minutes, d.enabled AS dept_enabled,
                        c.status AS campaign_status, c.name AS camp_name, c.vozon_agent_id AS camp_agent_id, c.daily_limit AS camp_daily_limit, c.concurrency AS camp_concurrency,
