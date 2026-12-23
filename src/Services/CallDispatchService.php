@@ -432,6 +432,11 @@ final class CallDispatchService
                     $cleanVars[$ck] = is_string($cv) ? mb_substr($cv, 0, 500) : $cv;
                 }
                 if ($cleanVars !== []) {
+                    foreach ($cleanVars as $ck => $cv) {
+                        if (!array_key_exists($ck, $metadata)) {
+                            $metadata[$ck] = $cv;
+                        }
+                    }
                     $metadata['customFields'] = $cleanVars;
                     $metadata['variables'] = $cleanVars;
                 }
@@ -754,6 +759,11 @@ final class CallDispatchService
         }
         $customFields = OrderWorkflow::voiceVariables($deptName, $orderFields, $lead);
         if (is_array($customFields) && $customFields !== []) {
+            foreach ($customFields as $ck => $cv) {
+                if (($cv !== null && (is_scalar($cv) || is_bool($cv))) && !array_key_exists($ck, $manualMetadata)) {
+                    $manualMetadata[$ck] = is_string($cv) ? mb_substr($cv, 0, 500) : $cv;
+                }
+            }
             $manualMetadata['customFields'] = $customFields;
             $manualMetadata['variables'] = $customFields;
         }

@@ -4932,6 +4932,7 @@ $t->run('Queue fairness prevents backlog starvation and Failed Payment sends ded
     $t->assertTrue(isset($reqByDept['Field Payment']), 'Field Payment must also dispatch');
 
     $fpVars = $reqByDept['Field Payment']['metadata']['variables'] ?? [];
+    $t->assertSame('failed_payment_followup', $reqByDept['Field Payment']['metadata']['call_purpose'] ?? '');
     $t->assertSame('failed_payment_followup', $fpVars['call_purpose'] ?? '');
     $t->assertSame('failed_payment', $fpVars['payment_status'] ?? '');
     $t->assertTrue(str_contains((string) ($fpVars['data_guidance'] ?? ''), 'FAILED PAYMENT FOLLOW-UP MODE'), 'Field Payment guidance must instruct Failed Payment mode');
