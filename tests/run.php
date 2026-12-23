@@ -4877,5 +4877,280 @@ $t->run('Shared single-number dual-purpose agents dial HR+Interview, Parcel+Hold
     $t->assertSame((int) $fpDept['id'], (int) $c->callRepo->findByProviderCallId($fpCallId)['department_id']);
 });
 
+$t->run('Queue fairness prevents backlog starvation and Failed Payment sends dedicated guidance without laptop pitch', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents = [
+        ['id' => 'ag_sales_live', 'name' => 'Sales', 'status' => 'Live', 'phone' => '+918064272204'],
+        ['id' => 'ag_parcel_live', 'name' => 'PARCEL ON THE WEY', 'status' => 'Live', 'phone' => '+918064272250'],
+    ];
+    $vozon->phoneNumbers = [
+        ['id' => 'pn_sales_f', 'number' => '+918064272204', 'direction' => 'Both', 'agent_id' => 'ag_sales_live', 'agent_name' => 'Sales', 'status' => 'Ready'],
+        ['id' => 'pn_parcel_f', 'number' => '+918064272250', 'direction' => 'Both', 'agent_id' => 'ag_parcel_live', 'agent_name' => 'PARCEL ON THE WEY', 'status' => 'Ready'],
+    ];
+    [$c] = makeTestContainer($root, $vozon);
+    $c->dispatchService->configurePacing(0, static function (): void {}, sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'pace_fair_' . bin2hex(random_bytes(4)) . '.json', 1, 3);
+
+    $fpDept = $c->deptRepo->findByName('Field Payment');
+    $parcelDept = $c->deptRepo->findByName('Parcel');
+    $c->deptRepo->updateSettings((int) $fpDept['id'], '00:00', '23:59', 'ag_sales_live', true);
+    $c->deptRepo->updateSettings((int) $parcelDept['id'], '00:00', '23:59', 'ag_parcel_live', true);
+
+    // Enqueue 220 older Field Payment jobs ahead of Parcel to reproduce >200 queue backlog
+    for ($i = 1; $i <= 220; $i++) {
+        $phone = '+9198765' . str_pad((string) $i, 5, '0', STR_PAD_LEFT);
+        $lid = $c->leadRepo->create([
+            'department_id' => (int) $fpDept['id'],
+            'source' => 'CRM API',
+            'name' => 'Customer ' . $i,
+            'phone_raw' => $phone,
+            'phone_e164' => $phone,
+            'call_status' => 'Pending Call',
+            'department_stage' => 'Failed Payment',
+            'custom_fields_json' => json_encode(['lead_type' => 'Failed Payment']),
+        ]);
+        $c->jobRepo->enqueue($lid, (int) $fpDept['id'], null, 'auto:lead:' . $lid, 'auto_new_lead', 1, '2026-12-23 01:00:00');
+    }
+
+    // Ingest newer Parcel On the Way lead
+    $parcelLeadId = (int) $c->ingestionService->ingest([
+        'name' => 'Priya Parcel',
+        'phone' => '9876600999',
+        'department' => 'Parcel',
+        'department_stage' => 'On the Way',
+        'current_location' => 'Jaipur',
+        'external_id' => 'parcel:lead:fair-1',
+    ], true)['lead_id'];
+
+    $d = $c->dispatchService->dispatchDueJobs(10);
+    $t->assertSame(2, $d['sent'], 'Both Field Payment and newer Parcel job must dispatch without backlog starvation');
+
+    $reqByDept = [];
+    foreach ($vozon->outboundRequests as $req) {
+        $reqByDept[(string) ($req['metadata']['department'] ?? '')] = $req;
+    }
+    $t->assertTrue(isset($reqByDept['Parcel']), 'Parcel must not be starved by 220 older Field Payment jobs');
+    $t->assertTrue(isset($reqByDept['Field Payment']), 'Field Payment must also dispatch');
+
+    $fpVars = $reqByDept['Field Payment']['metadata']['variables'] ?? [];
+    $t->assertSame('failed_payment_followup', $fpVars['call_purpose'] ?? '');
+    $t->assertSame('failed_payment', $fpVars['payment_status'] ?? '');
+    $t->assertTrue(str_contains((string) ($fpVars['data_guidance'] ?? ''), 'FAILED PAYMENT FOLLOW-UP MODE'), 'Field Payment guidance must instruct Failed Payment mode');
+    $t->assertTrue(!str_contains((string) ($fpVars['data_guidance'] ?? ''), 'Assist the customer with laptop options'), 'Field Payment guidance must not pitch new laptops');
+
+    $t->assertSame('outbound', $fpVars['CallDirection'] ?? '');
+    $t->assertSame('', $fpVars['name'] ?? '', 'Generic "Customer N" placeholder must become empty string');
+});
+
+$t->run('HR Calling scheduled interview auto-queues confirmation call on scheduled date and updates Today Final Confirmed metric', function () use ($root, $t): void {
+    Clock::setTestNowUtc('2026-12-23 06:00:00');
+    try {
+        $vozon = new FakeVozonClient();
+        $vozon->agents = [
+            ['id' => 'ag_hr_c', 'name' => 'AI HR CALLING', 'status' => 'Live', 'phone' => '+918071583001'],
+        ];
+        $vozon->phoneNumbers = [
+            ['id' => 'pn_hr_c', 'number' => '+918071583001', 'direction' => 'Both', 'agent_id' => 'ag_hr_c', 'agent_name' => 'AI HR CALLING', 'status' => 'Ready'],
+        ];
+        [$c] = makeTestContainer($root, $vozon);
+        $c->dispatchService->configurePacing(0, static function (): void {}, sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'pace_iv_day_' . bin2hex(random_bytes(4)) . '.json', 1, 3);
+
+        $hrDept = $c->deptRepo->findByName('HR Calling');
+        $ivDept = $c->deptRepo->findByName('HR Interview');
+        $c->deptRepo->updateSettings((int) $hrDept['id'], '09:00', '18:00', 'ag_hr_c', true);
+        $c->deptRepo->updateSettings((int) $ivDept['id'], '09:00', '18:00', 'ag_hr_c', true);
+
+        // 1. Candidate screened on HR Calling agrees to interview tomorrow (2026-12-24 11:00 AM Azad Nagar)
+        $leadId = (int) $c->ingestionService->ingest([
+            'name' => 'Rohit Sharma',
+            'phone' => '9876123450',
+            'department' => 'HR Calling',
+            'source' => 'Work India',
+        ], false)['lead_id'];
+        $screenCallId = 'vz_screen_1';
+        $c->callRepo->upsertByProviderCallId([
+            'provider_call_id' => $screenCallId,
+            'lead_id' => $leadId,
+            'department_id' => (int) $hrDept['id'],
+            'agent_id' => 'ag_hr_c',
+            'agent_name' => 'AI HR CALLING',
+            'from_number' => '+918071583001',
+            'to_number' => '+919876123450',
+            'direction' => 'outbound',
+            'status' => 'completed',
+            'duration_sec' => 95,
+            'transcription' => "Agent: Interview kab denge?\nCustomer: Kal 24 Dec ko subah 11 baje Azad Nagar branch aa jaunga.",
+            'started_at' => '2026-12-23 05:55:00',
+        ]);
+
+        $openAiScreen = new \LeadOps\Services\OpenAiCallAnalysisService(
+            $c->db->pdo(),
+            $c->logger,
+            'test-openai-key',
+            'gpt-4.1-mini',
+            static function (array $body): array {
+                return [
+                    'status' => 'completed',
+                    'output' => [[
+                        'content' => [[
+                            'type' => 'output_text',
+                            'text' => json_encode([
+                                'summary' => 'Candidate interested; confirmed 24 Dec 11 AM at Azad Nagar.',
+                                'interest' => 'interested',
+                                'interview_ready' => 'yes',
+                                'reason' => 'Candidate confirmed tomorrow morning visit.',
+                                'candidate_name' => 'Rohit Sharma',
+                                'city' => 'Bhilwara',
+                                'branch' => 'Azad Nagar',
+                                'interview_notes' => 'Scheduled for 2026-12-24 11:00 AM Azad Nagar.',
+                                'slot_agreed' => true,
+                                'interview_date' => '2026-12-24',
+                                'interview_time' => '11:00',
+                                'recommended_stage' => 'Interview Interested',
+                            ]),
+                        ]],
+                    ]],
+                ];
+            },
+            $c->interviewRepo
+        );
+        $t->assertSame(1, $openAiScreen->processPending(5));
+
+        $leadAfterScreen = $c->leadRepo->findById($leadId);
+        $t->assertSame((int) $ivDept['id'], (int) $leadAfterScreen['department_id']);
+        $ivRow = $c->db->pdo()->query("SELECT * FROM interviews WHERE lead_id = {$leadId} LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+        $t->assertSame('Scheduled', $ivRow['stage'] ?? '');
+        $t->assertSame('2026-12-24', $ivRow['scheduled_date'] ?? '');
+
+        // Future interview-day confirmation job must exist and NOT dispatch early on 2026-12-23
+        $jobRow = $c->db->pdo()->query("SELECT * FROM outbound_call_jobs WHERE lead_id = {$leadId} AND trigger_type = 'interview_day_confirmation' LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+        $t->assertTrue(is_array($jobRow), 'HR Interview day confirmation job must be queued automatically');
+        $t->assertSame('2026-12-24 03:30:00', $jobRow['run_after'] ?? '', 'Must schedule for 09:00 AM IST on scheduled date');
+        $earlyDispatch = $c->dispatchService->dispatchDueJobs(10);
+        $t->assertSame(0, $earlyDispatch['sent'], 'Must not dial before scheduled interview date');
+
+        // 2. Advance clock to morning of scheduled interview (2026-12-24 09:30 IST = 04:00 UTC) -> automatically dispatches HR Interview confirmation call
+        Clock::setTestNowUtc('2026-12-24 04:00:00');
+        $dayDispatch = $c->dispatchService->dispatchDueJobs(10);
+        $t->assertSame(1, $dayDispatch['sent'], 'Scheduled interview confirmation call must fire on interview morning');
+        $t->assertSame('interview_confirmation', $vozon->outboundRequests[0]['metadata']['variables']['call_purpose'] ?? '');
+        $t->assertSame('Azad Nagar', $vozon->outboundRequests[0]['metadata']['variables']['branch'] ?? '');
+
+        // 3. Confirmation call completes ("Haan aaj 11 baje aa raha hoon") -> OpenAI updates Today Final Confirmed + metrics
+        $confirmCallId = $vozon->outboundRequests[0]['metadata']['leadId'] === (string) $leadId
+            ? (string) $c->db->pdo()->query("SELECT provider_call_id FROM calls WHERE lead_id = {$leadId} ORDER BY id DESC LIMIT 1")->fetchColumn()
+            : '';
+        $t->assertTrue($confirmCallId !== '');
+        $c->db->pdo()->prepare("UPDATE calls SET status = 'completed', duration_sec = 42, transcription = ? WHERE provider_call_id = ?")
+            ->execute(["Agent: Aaj aapka interview confirm karna tha, kitne baje aa payenge?\nCustomer: Haan aaj 11 baje Azad Nagar aa raha hoon.", $confirmCallId]);
+
+        $seenSystemPrompt = '';
+        $openAiConfirm = new \LeadOps\Services\OpenAiCallAnalysisService(
+            $c->db->pdo(),
+            $c->logger,
+            'test-openai-key',
+            'gpt-4.1-mini',
+            static function (array $body) use (&$seenSystemPrompt): array {
+                $seenSystemPrompt = (string) ($body['input'][0]['content'] ?? '');
+                return [
+                    'status' => 'completed',
+                    'output' => [[
+                        'content' => [[
+                            'type' => 'output_text',
+                            'text' => json_encode([
+                                'summary' => 'Candidate confirmed coming today at 11 AM at Azad Nagar.',
+                                'interest' => 'interested',
+                                'interview_ready' => 'yes',
+                                'reason' => 'Confirmed same-day attendance.',
+                                'candidate_name' => 'Rohit Sharma',
+                                'city' => 'Bhilwara',
+                                'branch' => 'Azad Nagar',
+                                'interview_notes' => 'Confirmed coming today at 11:00 AM.',
+                                'slot_agreed' => true,
+                                'interview_date' => '2026-12-24',
+                                'interview_time' => '11:00',
+                                'recommended_stage' => 'Today Final Confirmed',
+                            ]),
+                        ]],
+                    ]],
+                ];
+            },
+            $c->interviewRepo
+        );
+        $t->assertSame(1, $openAiConfirm->processPending(5));
+        $t->assertTrue(str_contains($seenSystemPrompt, 'HR Interview Confirmation phone call'), 'HR Interview must use confirmation-specific OpenAI prompt');
+
+        $ivConfirmed = $c->db->pdo()->query("SELECT * FROM interviews WHERE lead_id = {$leadId} LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+        $t->assertSame('Today Final Confirmed', $ivConfirmed['stage'] ?? '');
+        $leadConfirmed = $c->leadRepo->findById($leadId);
+        $t->assertSame('Today Final Confirmed', $leadConfirmed['department_stage'] ?? '');
+
+        $summary = $c->interviewRepo->summaryCounts();
+        $t->assertSame(1, $summary['Today Final Confirmed'], 'Today Final Confirmation Interview metric must show confirmed candidate');
+        $t->assertSame(1, $c->interviewRepo->hrCallingFunnel()['confirmed_candidates']);
+
+        // 4. Another candidate reschedules to 2026-12-26 -> moves to Next Followup and queues reminder for 2026-12-26 09:00 IST
+        $leadId2 = (int) $c->ingestionService->ingest([
+            'name' => 'Amit Verma',
+            'phone' => '9876123451',
+            'department' => 'HR Interview',
+            'custom_fields' => ['interview_date' => '2026-12-24', 'interview_time' => '12:00'],
+        ], false)['lead_id'];
+        $reschedCallId = 'vz_resched_1';
+        $c->callRepo->upsertByProviderCallId([
+            'provider_call_id' => $reschedCallId,
+            'lead_id' => $leadId2,
+            'department_id' => (int) $ivDept['id'],
+            'agent_id' => 'ag_hr_c',
+            'agent_name' => 'AI HR CALLING',
+            'from_number' => '+918071583001',
+            'to_number' => '+919876123451',
+            'direction' => 'outbound',
+            'status' => 'completed',
+            'duration_sec' => 38,
+            'transcription' => "Agent: Aaj interview hai, aa rahe hain?\nCustomer: Aaj nahi aa paunga, 26 Dec ko aaunga.",
+            'started_at' => '2026-12-24 04:10:00',
+        ]);
+        $openAiResched = new \LeadOps\Services\OpenAiCallAnalysisService(
+            $c->db->pdo(),
+            $c->logger,
+            'test-openai-key',
+            'gpt-4.1-mini',
+            static function (array $body): array {
+                return [
+                    'status' => 'completed',
+                    'output' => [[
+                        'content' => [[
+                            'type' => 'output_text',
+                            'text' => json_encode([
+                                'summary' => 'Rescheduled to 26 Dec.',
+                                'interest' => 'interested',
+                                'interview_ready' => 'unclear',
+                                'reason' => 'Busy today, requested 26 Dec.',
+                                'candidate_name' => 'Amit Verma',
+                                'city' => '',
+                                'branch' => '',
+                                'interview_notes' => 'Follow up on 2026-12-26.',
+                                'slot_agreed' => false,
+                                'interview_date' => '2026-12-26',
+                                'interview_time' => '',
+                                'recommended_stage' => 'Next Follow-up Interview',
+                            ]),
+                        ]],
+                    ]],
+                ];
+            },
+            $c->interviewRepo
+        );
+        $t->assertSame(1, $openAiResched->processPending(5));
+        $iv2 = $c->db->pdo()->query("SELECT * FROM interviews WHERE lead_id = {$leadId2} LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+        $t->assertSame('Next Followup', $iv2['stage'] ?? '');
+        $t->assertSame('2026-12-26', $iv2['scheduled_date'] ?? '');
+        $jobRow2 = $c->db->pdo()->query("SELECT * FROM outbound_call_jobs WHERE lead_id = {$leadId2} AND trigger_type = 'interview_day_confirmation' AND status = 'queued' LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+        $t->assertTrue(is_array($jobRow2) && ($jobRow2['run_after'] ?? '') === '2026-12-26 03:30:00', 'Rescheduled follow-up date must auto-queue call for 2026-12-26 09:00 IST');
+    } finally {
+        Clock::setTestNowUtc(null);
+    }
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

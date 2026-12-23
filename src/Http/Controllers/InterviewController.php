@@ -139,6 +139,12 @@ final class InterviewController
         $notes = Sanitizer::cleanMultiline($req->postString('interview_notes'), 2000);
 
         if ($id > 0 && $this->c->interviewRepo->updateInterview($id, $stage, $date !== '' ? $date : null, $time !== '' ? $time : null, $notes, $branch)) {
+            $leadIdRow = $this->c->db->pdo()->prepare('SELECT `lead_id` FROM `interviews` WHERE `id` = ? LIMIT 1');
+            $leadIdRow->execute([$id]);
+            $ivLeadId = (int) ($leadIdRow->fetchColumn() ?: 0);
+            if ($ivLeadId > 0) {
+                $this->c->orderAutomationService->synchronizeInterviewConfirmation($ivLeadId);
+            }
             $this->c->auditRepo->log((int) ($user['id'] ?? 0), (string) ($user['username'] ?? ''), 'interview_updated', 'interview', (string) $id, ['stage' => $stage, 'branch' => $branch, 'date' => $date], $req->ip());
             $_SESSION['flash_msg'] = "Interview #{$id} updated to '{$stage}'.";
         } else {

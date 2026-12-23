@@ -366,6 +366,16 @@ final class VozonClient implements VozonClientInterface
             'phoneNumber' => $phoneE164,
             'metadata' => $metadata,
         ];
+        $vars = [];
+        if (isset($metadata['variables']) && is_array($metadata['variables'])) {
+            $vars = $metadata['variables'];
+        } elseif (isset($metadata['customFields']) && is_array($metadata['customFields'])) {
+            $vars = $metadata['customFields'];
+        }
+        if ($vars !== []) {
+            $payload['variables'] = $vars;
+            $payload['customFields'] = $vars;
+        }
         if (trim($phoneNumberId) !== '') {
             $payload['phoneNumberId'] = trim($phoneNumberId);
         }

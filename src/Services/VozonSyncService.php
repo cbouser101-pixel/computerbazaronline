@@ -1276,10 +1276,10 @@ final class VozonSyncService
             $curAgentObj = $curAgent !== '' ? ($agentById[$curAgent] ?? null) : null;
             $curHasPhone = $curAgentObj !== null && trim((string) ($curAgentObj['phone'] ?? '')) !== '';
             $explicitRoute = match (strtolower($aname)) {
-                'ai hr calling' => 'HR Calling',
+                'ai hr calling', 'ai hr calling/interview' => 'HR Calling',
                 'hr interview calling' => 'HR Interview',
-                'parcel on the wey', 'parcel on the way' => 'Parcel',
-                'sales +order failed', 'sales +failed payment', 'sales customer' => 'Sales',
+                'parcel on the wey', 'parcel on the way', 'parcel on wey/hold', 'parcel on the wey/hold' => 'Parcel',
+                'sales +order failed', 'sales +failed payment', 'sales customer', 'sales/failed payment' => 'Sales',
                 'final customer sales', 'final customer' => 'Final Customer Sales',
                 default => '',
             };
@@ -1321,6 +1321,7 @@ final class VozonSyncService
             'payment' => 'Field Payment',
             'feedback' => 'Feedback',
             'complaint' => 'Complaints',
+            'hr calling' => 'HR Calling',
             'interview' => 'HR Interview',
             'hbo' => 'HR Calling',
             'hr-cbo' => 'HR Calling',

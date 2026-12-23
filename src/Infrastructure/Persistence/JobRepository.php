@@ -62,8 +62,8 @@ final class JobRepository
     public function fetchDueCandidates(int $limit = 10, ?int $campaignId = null): array
     {
         $now = Clock::utcNow();
-        $campaignFilter = $campaignId !== null ? ' AND j.campaign_id = ?' : '';
-        $sql = "SELECT j.*, l.name AS lead_name, l.city AS lead_city, l.phone_e164, l.source, l.do_not_call, l.external_id, l.custom_fields_json, l.department_stage, l.created_at AS lead_created_at,
+        $target = max(1, min(200, $limit));
+        $baseSelect = "SELECT j.*, l.name AS lead_name, l.city AS lead_city, l.phone_e164, l.source, l.do_not_call, l.external_id, l.custom_fields_json, l.department_stage, l.created_at AS lead_created_at,
                        d.name AS department_name, d.vozon_agent_id AS dept_agent_id, d.calling_start, d.calling_end, d.auto_call_enabled,
                        d.auto_retry_attempts, d.auto_retry_delay_minutes, d.enabled AS dept_enabled,
                        c.status AS campaign_status, c.name AS camp_name, c.vozon_agent_id AS camp_agent_id, c.daily_limit AS camp_daily_limit, c.concurrency AS camp_concurrency,
@@ -71,35 +71,72 @@ final class JobRepository
                 FROM `outbound_call_jobs` j
                 INNER JOIN `leads` l ON l.id = j.lead_id AND l.deleted_at IS NULL
                 INNER JOIN `departments` d ON d.id = j.department_id
-                LEFT JOIN `campaigns` c ON c.id = j.campaign_id
+                LEFT JOIN `campaigns` c ON c.id = j.campaign_id";
+
+        if ($campaignId !== null) {
+            $sql = $baseSelect . "
                 WHERE j.status = 'queued' AND j.run_after <= ? AND d.enabled = 1
-                  AND (j.campaign_id IS NOT NULL OR d.auto_call_enabled = 1)
-                  AND (j.campaign_id IS NULL OR c.status = 'active'){$campaignFilter}
+                  AND c.status = 'active' AND j.campaign_id = ?
                 ORDER BY j.run_after ASC, j.id ASC
                 LIMIT ?";
-        $stmt = $this->pdo->prepare($sql);
-        $paramIndex = 1;
-        $stmt->bindValue($paramIndex++, $now);
-        if ($campaignId !== null) {
-            $stmt->bindValue($paramIndex++, $campaignId, PDO::PARAM_INT);
-        }
-        $fetchLimit = $campaignId !== null ? max(1, min(200, $limit)) : max(100, min(400, $limit * 4));
-        $stmt->bindValue($paramIndex, $fetchLimit, PDO::PARAM_INT);
-        $stmt->execute();
-        $rows = $stmt->fetchAll();
-        if ($campaignId !== null || count($rows) <= 1) {
-            return array_slice($rows, 0, max(1, min(200, $limit)));
+            $stmt = $this->pdo->prepare($sql);
+            $stmt->bindValue(1, $now);
+            $stmt->bindValue(2, $campaignId, PDO::PARAM_INT);
+            $stmt->bindValue(3, $target, PDO::PARAM_INT);
+            $stmt->execute();
+            return $stmt->fetchAll();
         }
 
-        // Round-robin interleave by department so a backlog in one department never starves others (e.g. Sales).
+        // Fetch per enabled department (plus active campaigns) so a backlog in one queue never starves Parcel, Hold, Failed Payment, or HR Interview.
+        $deptIds = array_map('intval', $this->pdo->query('SELECT `id` FROM `departments` WHERE `enabled` = 1 AND `auto_call_enabled` = 1 ORDER BY `id` ASC')->fetchAll(PDO::FETCH_COLUMN) ?: []);
+        $perDeptCap = max(8, min(40, (int) ceil($target / max(1, count($deptIds))) + 5));
+
         $byDept = [];
-        foreach ($rows as $row) {
-            $byDept[(int) ($row['department_id'] ?? 0)][] = $row;
+        $seenJobIds = [];
+        $deptStmt = $this->pdo->prepare(
+            $baseSelect . "
+            WHERE j.status = 'queued' AND j.run_after <= ? AND d.enabled = 1 AND d.auto_call_enabled = 1
+              AND j.campaign_id IS NULL AND j.department_id = ?
+            ORDER BY j.run_after ASC, j.id ASC
+            LIMIT ?"
+        );
+        foreach ($deptIds as $dId) {
+            $deptStmt->bindValue(1, $now);
+            $deptStmt->bindValue(2, $dId, PDO::PARAM_INT);
+            $deptStmt->bindValue(3, $perDeptCap, PDO::PARAM_INT);
+            $deptStmt->execute();
+            foreach ($deptStmt->fetchAll() as $row) {
+                $jid = (int) $row['id'];
+                if (isset($seenJobIds[$jid])) {
+                    continue;
+                }
+                $seenJobIds[$jid] = true;
+                $byDept[$dId][] = $row;
+            }
         }
+
+        $campStmt = $this->pdo->prepare(
+            $baseSelect . "
+            WHERE j.status = 'queued' AND j.run_after <= ? AND d.enabled = 1
+              AND j.campaign_id IS NOT NULL AND c.status = 'active'
+            ORDER BY j.run_after ASC, j.id ASC
+            LIMIT ?"
+        );
+        $campStmt->bindValue(1, $now);
+        $campStmt->bindValue(2, $perDeptCap * 2, PDO::PARAM_INT);
+        $campStmt->execute();
+        foreach ($campStmt->fetchAll() as $row) {
+            $jid = (int) $row['id'];
+            if (isset($seenJobIds[$jid])) {
+                continue;
+            }
+            $seenJobIds[$jid] = true;
+            $byDept['camp:' . (int) $row['campaign_id']][] = $row;
+        }
+
         $interleaved = [];
-        $target = max(1, min(200, $limit));
         while (count($interleaved) < $target && $byDept !== []) {
-            foreach ($byDept as $deptId => &$queue) {
+            foreach ($byDept as $bucketKey => &$queue) {
                 $next = array_shift($queue);
                 if ($next !== null) {
                     $interleaved[] = $next;
@@ -108,7 +145,7 @@ final class JobRepository
                     }
                 }
                 if ($queue === []) {
-                    unset($byDept[$deptId]);
+                    unset($byDept[$bucketKey]);
                 }
             }
             unset($queue);

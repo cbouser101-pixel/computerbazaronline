@@ -474,6 +474,7 @@ final class LeadIngestionService
         );
         if ($slot !== null) {
             $repo->scheduleFromEvidence($leadId, $slot['date'], $slot['time'], 'Interview slot supplied by HR Interview CRM API.');
+            (new OrderAutomationService($this->db->pdo(), $this->leads, $this->departments, $this->jobs))->synchronizeInterviewConfirmation($leadId);
         }
     }
 

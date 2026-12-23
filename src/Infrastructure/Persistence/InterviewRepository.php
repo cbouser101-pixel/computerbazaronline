@@ -119,6 +119,109 @@ final class InterviewRepository
         }
     }
 
+    /**
+     * Marks an interview as Today Final Confirmed from an analyzed HR Interview confirmation call.
+     */
+    public function confirmFromCallAnalysis(int $leadId, string $notes, string $confirmedDate, ?string $confirmedTime = null, ?string $branch = null): void
+    {
+        $this->ensureBranchColumn();
+        $this->ensureForLead($leadId, 'Today Final Confirmed', $notes !== '' ? $notes : null);
+        $validDate = preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $confirmedDate, $p) && checkdate((int) $p[2], (int) $p[3], (int) $p[1])
+            ? $confirmedDate
+            : Clock::istTodayDate();
+        $existingStmt = $this->pdo->prepare('SELECT `scheduled_time`, `branch`, `interview_notes` FROM `interviews` WHERE `lead_id` = ? LIMIT 1');
+        $existingStmt->execute([$leadId]);
+        $existing = $existingStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+        $slot = ScheduleEvidence::validate($validDate, (string) ($confirmedTime ?: ($existing['scheduled_time'] ?? '10:00')));
+        $finalTime = $slot !== null ? $slot['time'] : '10:00';
+        $cleanNotes = trim($notes);
+        $nextNotes = $cleanNotes !== '' ? mb_substr($cleanNotes, 0, 1500) : (string) ($existing['interview_notes'] ?? '');
+        $cleanBranch = trim((string) $branch);
+        $nextBranch = in_array($cleanBranch, StageCatalog::INTERVIEW_BRANCHES, true) ? $cleanBranch : (string) ($existing['branch'] ?? '');
+
+        $now = Clock::utcNow();
+        $this->pdo->prepare(
+            "UPDATE `interviews`
+             SET `stage` = 'Today Final Confirmed', `branch` = ?, `scheduled_date` = ?, `scheduled_time` = ?, `interview_notes` = ?, `updated_at` = ?
+             WHERE `lead_id` = ?"
+        )->execute([$nextBranch, $validDate, $finalTime, $nextNotes, $now, $leadId]);
+
+        $hrIvId = (int) ($this->pdo->query("SELECT `id` FROM `departments` WHERE `name` = 'HR Interview' LIMIT 1")->fetchColumn() ?: 0);
+        if ($hrIvId > 0) {
+            $this->pdo->prepare(
+                "UPDATE `leads` SET `department_stage` = 'Today Final Confirmed', `call_status` = 'Interview Interested', `updated_at` = ?
+                 WHERE `id` = ? AND `department_id` = ? AND `deleted_at` IS NULL"
+            )->execute([$now, $leadId, $hrIvId]);
+        }
+    }
+
+    /**
+     * Moves an interview to Next Followup from an analyzed HR Interview call (with optional new follow-up date).
+     */
+    public function rescheduleFollowupFromCallAnalysis(int $leadId, string $notes, ?string $followupDate = null, ?string $branch = null): void
+    {
+        $this->ensureBranchColumn();
+        $this->ensureForLead($leadId, 'Next Followup', $notes !== '' ? $notes : null);
+        $validDate = $followupDate !== null && preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $followupDate, $p) && checkdate((int) $p[2], (int) $p[3], (int) $p[1])
+            ? $followupDate
+            : null;
+        $existingStmt = $this->pdo->prepare('SELECT `branch`, `interview_notes` FROM `interviews` WHERE `lead_id` = ? LIMIT 1');
+        $existingStmt->execute([$leadId]);
+        $existing = $existingStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+        $cleanNotes = trim($notes);
+        $nextNotes = $cleanNotes !== '' ? mb_substr($cleanNotes, 0, 1500) : (string) ($existing['interview_notes'] ?? '');
+        $cleanBranch = trim((string) $branch);
+        $nextBranch = in_array($cleanBranch, StageCatalog::INTERVIEW_BRANCHES, true) ? $cleanBranch : (string) ($existing['branch'] ?? '');
+
+        $now = Clock::utcNow();
+        $this->pdo->prepare(
+            "UPDATE `interviews`
+             SET `stage` = 'Next Followup', `branch` = ?, `scheduled_date` = ?, `scheduled_time` = NULL, `interview_notes` = ?, `updated_at` = ?
+             WHERE `lead_id` = ?"
+        )->execute([$nextBranch, $validDate, $nextNotes, $now, $leadId]);
+
+        $hrIvId = (int) ($this->pdo->query("SELECT `id` FROM `departments` WHERE `name` = 'HR Interview' LIMIT 1")->fetchColumn() ?: 0);
+        if ($hrIvId > 0) {
+            if ($validDate !== null) {
+                $this->pdo->prepare(
+                    "UPDATE `leads` SET `department_stage` = 'Next Follow-up Interview', `follow_up_date` = ?, `updated_at` = ?
+                     WHERE `id` = ? AND `department_id` = ? AND `deleted_at` IS NULL"
+                )->execute([$validDate, $now, $leadId, $hrIvId]);
+            } else {
+                $this->pdo->prepare(
+                    "UPDATE `leads` SET `department_stage` = 'Next Follow-up Interview', `updated_at` = ?
+                     WHERE `id` = ? AND `department_id` = ? AND `deleted_at` IS NULL"
+                )->execute([$now, $leadId, $hrIvId]);
+            }
+        }
+    }
+
+    /**
+     * Marks an interview as Cancelled from an analyzed HR Interview call.
+     */
+    public function cancelFromCallAnalysis(int $leadId, string $notes): void
+    {
+        $this->ensureForLead($leadId, 'Cancelled', $notes !== '' ? $notes : null);
+        $cleanNotes = trim($notes);
+        $now = Clock::utcNow();
+        if ($cleanNotes !== '') {
+            $this->pdo->prepare(
+                "UPDATE `interviews` SET `stage` = 'Cancelled', `interview_notes` = ?, `updated_at` = ? WHERE `lead_id` = ?"
+            )->execute([mb_substr($cleanNotes, 0, 1500), $now, $leadId]);
+        } else {
+            $this->pdo->prepare(
+                "UPDATE `interviews` SET `stage` = 'Cancelled', `updated_at` = ? WHERE `lead_id` = ?"
+            )->execute([$now, $leadId]);
+        }
+        $hrIvId = (int) ($this->pdo->query("SELECT `id` FROM `departments` WHERE `name` = 'HR Interview' LIMIT 1")->fetchColumn() ?: 0);
+        if ($hrIvId > 0) {
+            $this->pdo->prepare(
+                "UPDATE `leads` SET `department_stage` = 'Cancelled', `call_status` = 'Not Interested', `updated_at` = ?
+                 WHERE `id` = ? AND `department_id` = ? AND `deleted_at` IS NULL"
+            )->execute([$now, $leadId, $hrIvId]);
+        }
+    }
+
     public function syncStageFromLead(int $leadId, string $hrInterviewDeptStage): void
     {
         $boardStage = StageCatalog::mapHrInterviewStageToInterviewBoard($hrInterviewDeptStage);

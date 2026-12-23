@@ -173,6 +173,25 @@ final class CallDispatchService
                 $result['waiting']++;
                 continue;
             }
+            if ($campaignId === null
+                && strcasecmp((string) ($job['department_name'] ?? ''), 'HR Interview') === 0
+                && (string) ($job['trigger_type'] ?? '') === 'interview_day_confirmation') {
+                $ivChkStmt = $this->db->pdo()->prepare('SELECT `stage`, `scheduled_date`, `updated_at` FROM `interviews` WHERE `lead_id` = ? LIMIT 1');
+                $ivChkStmt->execute([$leadId]);
+                $ivChk = $ivChkStmt->fetch(\PDO::FETCH_ASSOC) ?: null;
+                if (!$ivChk || !in_array((string) ($ivChk['stage'] ?? ''), ['Scheduled', 'Next Followup'], true)) {
+                    $stLabel = $ivChk ? (string) $ivChk['stage'] : 'missing';
+                    $this->jobs->markFailedOrRetry($jobId, 'cancelled', "Skipped interview confirmation call: stage is {$stLabel}.");
+                    continue;
+                }
+                $schedD = trim((string) ($ivChk['scheduled_date'] ?? ''));
+                if ($schedD !== '' && $schedD > Clock::istTodayDate()) {
+                    $ivWinStart = trim((string) ($job['calling_start'] ?? '09:00')) ?: '09:00';
+                    $this->jobs->markWaiting($jobId, "Scheduled for interview day {$schedD} {$ivWinStart} IST", Clock::istDateTimeToUtc($schedD . ' ' . $ivWinStart . ':00'));
+                    $result['waiting']++;
+                    continue;
+                }
+            }
             if ((string) $job['department_name'] === 'Feedback' && $orderPlan['run_after'] > Clock::utcNow()) {
                 $this->jobs->markWaiting($jobId, (string) $orderPlan['reason'], $orderPlan['run_after']);
                 $result['waiting']++;

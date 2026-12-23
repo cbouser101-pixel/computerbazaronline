@@ -104,6 +104,21 @@ final class OrderWorkflow
             'HR Interview' => 'interview_confirmation',
             default => 'candidate_followup',
         };
+        if (empty($fields['CallDirection'])) {
+            $fields['CallDirection'] = 'outbound';
+        }
+        $rawGenericName = trim((string) ($fields['customer_name'] ?? ($fields['name'] ?? ($lead['name'] ?? ''))));
+        if ($rawGenericName !== ''
+            && !preg_match('/^(customer(\s+\d+)?|name unavailable|unknown|test|null)$/i', $rawGenericName)) {
+            if (empty($fields['name'])) {
+                $fields['name'] = $rawGenericName;
+            }
+            if (empty($fields['customer_name'])) {
+                $fields['customer_name'] = $rawGenericName;
+            }
+        } else {
+            $fields['name'] = '';
+        }
         if (in_array($department, ['HR Calling', 'HR Interview'], true)) {
             $fields['CallPurpose'] = $fields['call_purpose'];
             $rawName = trim((string) ($fields['customer_name'] ?? ($fields['candidate_name'] ?? ($lead['name'] ?? ''))));
@@ -162,7 +177,12 @@ final class OrderWorkflow
                 $fields['location_changed'] = $locChanged ? 'true' : 'false';
             }
         }
-        if (in_array($department, ['Sales', 'Final Customer Sales', 'B2B Order', 'Field Payment'], true)) {
+        if ($fields['call_purpose'] === 'failed_payment_followup') {
+            if (empty($fields['payment_status'])) {
+                $fields['payment_status'] = 'failed_payment';
+            }
+            $fields['data_guidance'] = 'FAILED PAYMENT FOLLOW-UP MODE: Use the FAILED PAYMENT opening and flow. Politely inform the customer their order booking payment failed/stayed incomplete, ask what issue occurred during payment, and tell them a BOOK ORDER / WhatsApp payment link will be sent right after the call. Do NOT start with generic laptop sales questions unless the customer asks.';
+        } elseif (in_array($department, ['Sales', 'Final Customer Sales', 'B2B Order'], true)) {
             $fields['data_guidance'] = 'Use only supplied CRM facts (interested_product, budget, customer_requirement, order_id, order_amount, payment_status). Assist the customer with laptop options, pricing, showroom visit, or order confirmation without inventing unverified order details.';
         } elseif ($department === 'Parcel') {
             $curr = trim((string) ($fields['current_location'] ?? ''));

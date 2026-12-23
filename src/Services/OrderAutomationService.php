@@ -161,7 +161,150 @@ final class OrderAutomationService
         if ($this->settings !== null) {
             $this->settings->set('order_automation_cursor', count($ids) < $limit ? '0' : (string) end($ids));
         }
+        $queued += $this->reconcileScheduledInterviews($limit);
         return $queued;
+    }
+
+    /**
+     * Schedules an HR Interview day-of confirmation call on the candidate's scheduled interview date
+     * (or follow-up date), and cancels stale confirmation jobs if confirmed/completed/cancelled/rescheduled.
+     */
+    public function synchronizeInterviewConfirmation(int $leadId): bool
+    {
+        if ($leadId <= 0) {
+            return false;
+        }
+        $dept = $this->departments->findByName('HR Interview');
+        if ($dept === null || (int) ($dept['enabled'] ?? 0) !== 1) {
+            return false;
+        }
+        $hrIvId = (int) $dept['id'];
+        $stmt = $this->pdo->prepare(
+            "SELECT i.stage, i.scheduled_date, l.department_id, l.do_not_call, l.follow_up_date
+             FROM `interviews` i
+             INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL
+             WHERE i.lead_id = ? LIMIT 1"
+        );
+        $stmt->execute([$leadId]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        $now = Clock::utcNow();
+        if (!$row || (int) ($row['department_id'] ?? 0) !== $hrIvId || (int) ($row['do_not_call'] ?? 0) === 1) {
+            $this->cancelQueuedInterviewConfirmations($leadId, '', $now);
+            return false;
+        }
+
+        $stage = (string) ($row['stage'] ?? '');
+        $targetDate = '';
+        if ($stage === 'Scheduled') {
+            $candDate = trim((string) ($row['scheduled_date'] ?? ''));
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $candDate)) {
+                $targetDate = $candDate;
+            }
+        } elseif ($stage === 'Next Followup') {
+            $candDate = trim((string) ($row['scheduled_date'] ?: ($row['follow_up_date'] ?? '')));
+            if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $candDate)) {
+                $targetDate = $candDate;
+            }
+        }
+
+        $todayIst = Clock::istTodayDate();
+        if ($targetDate === '' || $targetDate < $todayIst) {
+            $this->cancelQueuedInterviewConfirmations($leadId, '', $now);
+            return false;
+        }
+
+        $key = 'iv-confirm:' . $leadId . ':' . $targetDate;
+        $this->cancelQueuedInterviewConfirmations($leadId, $key, $now);
+
+        if ((int) ($dept['auto_call_enabled'] ?? 0) !== 1 || trim((string) ($dept['vozon_agent_id'] ?? '')) === '') {
+            return false;
+        }
+
+        $callingStart = trim((string) ($dept['calling_start'] ?? '09:00'));
+        if (!preg_match('/^\d{2}:\d{2}$/', $callingStart)) {
+            $callingStart = '09:00';
+        }
+        $runAfterUtc = Clock::istDateTimeToUtc($targetDate . ' ' . $callingStart . ':00');
+
+        // Avoid immediately double-calling a candidate on the same day within 2 hours of their screening call.
+        if ($targetDate === $todayIst) {
+            $recentCut = Clock::utcAfterSeconds(-7200);
+            $recentStmt = $this->pdo->prepare(
+                "SELECT MAX(`started_at`) FROM `calls`
+                 WHERE `lead_id` = ? AND `deleted_at` IS NULL
+                   AND LOWER(`status`) IN ('completed','ended','user-ended','agent-ended','success')
+                   AND `started_at` >= ?"
+            );
+            $recentStmt->execute([$leadId, $recentCut]);
+            $lastCallUtc = (string) ($recentStmt->fetchColumn() ?: '');
+            if ($lastCallUtc !== '') {
+                $ts = strtotime($lastCallUtc . ' UTC');
+                if ($ts !== false) {
+                    $twoHoursAfter = gmdate('Y-m-d H:i:s', $ts + 7200);
+                    if ($twoHoursAfter > $runAfterUtc) {
+                        $runAfterUtc = $twoHoursAfter;
+                    }
+                }
+            }
+        }
+
+        $maxAttempts = 1 + max(0, (int) ($dept['auto_retry_attempts'] ?? 1));
+        return $this->jobs->enqueue($leadId, $hrIvId, null, $key, 'interview_day_confirmation', $maxAttempts, $runAfterUtc);
+    }
+
+    public function reconcileScheduledInterviews(int $limit = 100): int
+    {
+        $dept = $this->departments->findByName('HR Interview');
+        if ($dept === null || (int) ($dept['enabled'] ?? 0) !== 1 || (int) ($dept['auto_call_enabled'] ?? 0) !== 1 || trim((string) ($dept['vozon_agent_id'] ?? '')) === '') {
+            return 0;
+        }
+        $todayIst = Clock::istTodayDate();
+        $stmt = $this->pdo->prepare(
+            "SELECT i.lead_id
+             FROM `interviews` i
+             INNER JOIN `leads` l ON l.id = i.lead_id AND l.deleted_at IS NULL
+             WHERE l.department_id = ? AND l.do_not_call = 0
+               AND i.stage IN ('Scheduled', 'Next Followup')
+               AND (
+                   (i.scheduled_date IS NOT NULL AND i.scheduled_date >= ?)
+                   OR (i.stage = 'Next Followup' AND l.follow_up_date IS NOT NULL AND l.follow_up_date >= ?)
+               )
+             ORDER BY COALESCE(NULLIF(i.scheduled_date, ''), l.follow_up_date) ASC, i.id ASC
+             LIMIT ?"
+        );
+        $stmt->bindValue(1, (int) $dept['id'], PDO::PARAM_INT);
+        $stmt->bindValue(2, $todayIst);
+        $stmt->bindValue(3, $todayIst);
+        $stmt->bindValue(4, max(1, min(200, $limit)), PDO::PARAM_INT);
+        $stmt->execute();
+        $queued = 0;
+        foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $lid) {
+            if ($this->synchronizeInterviewConfirmation((int) $lid)) {
+                $queued++;
+            }
+        }
+        return $queued;
+    }
+
+    private function cancelQueuedInterviewConfirmations(int $leadId, string $keepKey, string $now): void
+    {
+        if ($keepKey !== '') {
+            $stmt = $this->pdo->prepare(
+                "UPDATE `outbound_call_jobs`
+                 SET `status` = 'cancelled', `last_error` = 'Superseded by updated interview schedule or status.', `updated_at` = ?
+                 WHERE `lead_id` = ? AND `campaign_id` IS NULL AND `trigger_type` = 'interview_day_confirmation'
+                   AND `status` = 'queued' AND `idempotency_key` <> ?"
+            );
+            $stmt->execute([$now, $leadId, $keepKey]);
+            return;
+        }
+        $stmt = $this->pdo->prepare(
+            "UPDATE `outbound_call_jobs`
+             SET `status` = 'cancelled', `last_error` = 'Interview confirmation call no longer needed.', `updated_at` = ?
+             WHERE `lead_id` = ? AND `campaign_id` IS NULL AND `trigger_type` = 'interview_day_confirmation'
+               AND `status` = 'queued'"
+        );
+        $stmt->execute([$now, $leadId]);
     }
 
     public function stageChanged(int $leadId, string $stage): void
