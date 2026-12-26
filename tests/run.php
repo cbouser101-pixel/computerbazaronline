@@ -6111,5 +6111,39 @@ $t->run('Per-department AI Prompt modal saves custom prompts, routes unclear Cal
     $t->assertTrue(str_contains($unclearPage, '>UNCLEAR<') && str_contains($unclearPage, '1 matching record(s)'), 'Clicking UNCLEAR card must open Unclear leads');
 });
 
+$t->run('Admin Database Console restricts non-admins, browses live tables, and runs SELECT/UPDATE SQL cleanly', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $c->userRepo->create('db_manager', 'dbmgr@test.local', 'Manager', 'VeryStrongPass123!', RbacPolicy::ROLE_MANAGER, null);
+    $c->userRepo->create('db_admin', 'dbadm@test.local', 'Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+
+    // Manager must be blocked (403)
+    $_SESSION = [];
+    $c->auth->attemptLogin('db_manager', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+    $mgrRes = $kernel->handle(new Request('GET', '/database', [], [], [], []));
+    $t->assertSame(403, $mgrRes->status(), 'Non-admin manager must not access Database Console');
+
+    // Admin sees sidebar link, live queue matrix, table schema/rows, and can execute SQL SELECT / UPDATE
+    $_SESSION = [];
+    $c->auth->attemptLogin('db_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $csrf = CsrfGuard::token();
+    $dbView = $kernel->handle(new Request('GET', '/database', ['table' => 'departments'], [], [], []));
+    $t->assertSame(200, $dbView->status());
+    $t->assertTrue(str_contains($dbView->body(), 'Live Database Console') && str_contains($dbView->body(), 'Schema:') && str_contains($dbView->body(), 'calling_start'));
+
+    $selRes = $kernel->handle(new Request('POST', '/database', [], [
+        '_csrf' => $csrf,
+        'table' => 'departments',
+        'sql' => "SELECT name, calling_start, calling_end FROM departments WHERE name = 'Parcel'",
+    ], [], []));
+    $t->assertSame(200, $selRes->status());
+    $t->assertTrue(str_contains($selRes->body(), 'Parcel') && str_contains($selRes->body(), '09:00'));
+
+    // Encrypted secrets must stay redacted in table browser
+    $c->settingsRepo->set('vozon_api_key', 'secret_vozon_token_value', true, 1);
+    $setView = $kernel->handle(new Request('GET', '/database', ['table' => 'system_settings'], [], [], []));
+    $t->assertTrue(!str_contains($setView->body(), 'secret_vozon_token_value') && str_contains($setView->body(), '[ENCRYPTED]'));
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

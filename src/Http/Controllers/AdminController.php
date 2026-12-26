@@ -256,4 +256,185 @@ final class AdminController
             'cspNonce' => $this->c->cspNonce,
         ]));
     }
+
+    public function database(Request $req): Response
+    {
+        $user = $this->c->auth->user();
+        if ($user === null || !RbacPolicy::isAdmin($user)) {
+            return Response::html('<h1>403 Forbidden</h1><p>Admin access required.</p>', 403);
+        }
+
+        $pdo = $this->c->db->pdo();
+        $driver = $this->c->db->driver();
+        $dbNameLabel = $driver === 'mysql' ? (string) ($this->c->dbConfig->get('mysql.database', '') ?? '') : 'sqlite';
+
+        $tableNames = [];
+        if ($driver === 'sqlite') {
+            $tableNames = $pdo->query("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name ASC")->fetchAll(\PDO::FETCH_COLUMN) ?: [];
+        } else {
+            $tableNames = $pdo->query('SHOW TABLES')->fetchAll(\PDO::FETCH_COLUMN) ?: [];
+        }
+        $tables = [];
+        foreach ($tableNames as $tName) {
+            $tStr = (string) $tName;
+            if (!preg_match('/^[A-Za-z0-9_]+$/', $tStr)) {
+                continue;
+            }
+            $cnt = 0;
+            try {
+                $cnt = (int) $pdo->query('SELECT COUNT(*) FROM `' . $tStr . '`')->fetchColumn();
+            } catch (\Throwable $e) {
+                $cnt = 0;
+            }
+            $tables[] = ['name' => $tStr, 'count' => $cnt];
+        }
+        $allowedTableSet = array_column($tables, 'name');
+
+        $queueMatrix = $pdo->query(
+            "SELECT d.`name`, d.`calling_start`, d.`calling_end`, d.`auto_call_enabled`,
+                    SUM(CASE WHEN j.`status` = 'queued' THEN 1 ELSE 0 END) AS queued,
+                    SUM(CASE WHEN j.`status` = 'sending' THEN 1 ELSE 0 END) AS sending,
+                    SUM(CASE WHEN j.`status` = 'uncertain' THEN 1 ELSE 0 END) AS uncertain,
+                    SUM(CASE WHEN j.`status` = 'accepted' THEN 1 ELSE 0 END) AS accepted,
+                    SUM(CASE WHEN j.`status` = 'failed' THEN 1 ELSE 0 END) AS failed,
+                    SUM(CASE WHEN j.`status` = 'cancelled' THEN 1 ELSE 0 END) AS cancelled
+             FROM `departments` d
+             LEFT JOIN `outbound_call_jobs` j ON j.`department_id` = d.`id`
+             WHERE d.`enabled` = 1
+             GROUP BY d.`id`, d.`name`, d.`calling_start`, d.`calling_end`, d.`auto_call_enabled`
+             ORDER BY d.`id` ASC"
+        )->fetchAll(\PDO::FETCH_ASSOC) ?: [];
+
+        $presetMap = [
+            'queue' => "SELECT j.id, d.name AS department, j.lead_id, j.trigger_type, j.status, j.attempts, j.max_attempts, j.run_after, j.last_error, j.updated_at\nFROM outbound_call_jobs j\nJOIN departments d ON d.id = j.department_id\nORDER BY j.id DESC LIMIT 100",
+            'calls' => "SELECT c.id, d.name AS department, c.lead_id, c.provider_call_id, c.to_number, c.status, c.duration_sec, c.ai_analysis_status, c.started_at\nFROM calls c\nLEFT JOIN departments d ON d.id = c.department_id\nWHERE c.deleted_at IS NULL\nORDER BY c.id DESC LIMIT 100",
+            'crm_logs' => "SELECT l.id, d.name AS department, l.direction, l.trigger_type, l.status, l.fetched_count, l.created_count, l.dedup_count, l.failed_count, l.message, l.created_at\nFROM crm_sync_logs l\nLEFT JOIN departments d ON d.id = l.department_id\nORDER BY l.id DESC LIMIT 100",
+            'parcel' => "SELECT id, name, phone_e164, call_status, department_stage, vozon_call_id, created_at, updated_at, custom_fields_json\nFROM leads\nWHERE deleted_at IS NULL AND department_id = (SELECT id FROM departments WHERE name = 'Parcel' LIMIT 1)\nORDER BY id DESC LIMIT 100",
+            'sales' => "SELECT l.id, d.name AS department, l.name, l.phone_e164, l.call_status, l.department_stage, l.created_at, l.updated_at\nFROM leads l\nJOIN departments d ON d.id = l.department_id\nWHERE l.deleted_at IS NULL AND d.name IN ('Sales', 'Field Payment', 'Final Customer Sales')\nORDER BY l.id DESC LIMIT 100",
+        ];
+
+        $selectedTable = trim($req->query('table', $req->postString('table', '')));
+        if (!in_array($selectedTable, $allowedTableSet, true)) {
+            $selectedTable = '';
+        }
+        $preset = trim($req->query('preset', ''));
+        $sqlText = '';
+        $sqlError = '';
+        $sqlResult = null;
+        $tableSchema = [];
+
+        if ($selectedTable !== '') {
+            if ($driver === 'sqlite') {
+                $colsRaw = $pdo->query('PRAGMA table_info(`' . $selectedTable . '`)')->fetchAll(\PDO::FETCH_ASSOC) ?: [];
+                foreach ($colsRaw as $cr) {
+                    $tableSchema[] = [
+                        'name' => (string) ($cr['name'] ?? ''),
+                        'type' => (string) ($cr['type'] ?? ''),
+                        'nullable' => !empty($cr['notnull']) ? 'NO' : 'YES',
+                        'key' => !empty($cr['pk']) ? 'PRI' : '',
+                        'default' => $cr['dflt_value'] === null ? 'NULL' : (string) $cr['dflt_value'],
+                    ];
+                }
+            } else {
+                $colsRaw = $pdo->query('SHOW COLUMNS FROM `' . $selectedTable . '`')->fetchAll(\PDO::FETCH_ASSOC) ?: [];
+                foreach ($colsRaw as $cr) {
+                    $tableSchema[] = [
+                        'name' => (string) ($cr['Field'] ?? ''),
+                        'type' => (string) ($cr['Type'] ?? ''),
+                        'nullable' => (string) ($cr['Null'] ?? ''),
+                        'key' => (string) ($cr['Key'] ?? ''),
+                        'default' => $cr['Default'] === null ? 'NULL' : (string) $cr['Default'],
+                    ];
+                }
+            }
+        }
+
+        if ($req->isPost()) {
+            $sqlText = trim($req->postString('sql', ''));
+        } elseif ($preset !== '' && isset($presetMap[$preset])) {
+            $sqlText = $presetMap[$preset];
+        } elseif ($selectedTable !== '') {
+            $sqlText = $selectedTable === 'system_settings'
+                ? "SELECT setting_key, CASE WHEN is_encrypted = 1 THEN '[ENCRYPTED]' ELSE setting_value END AS setting_value, is_encrypted, updated_at FROM `system_settings` ORDER BY updated_at DESC LIMIT 100"
+                : 'SELECT * FROM `' . $selectedTable . '` ORDER BY 1 DESC LIMIT 100';
+        } else {
+            $sqlText = $presetMap['queue'];
+        }
+
+        $shouldExecute = $req->isPost() || $selectedTable !== '' || $preset !== '' || $sqlText !== '';
+        if ($shouldExecute && $sqlText !== '') {
+            $normalizedSql = trim(rtrim($sqlText, "; \t\n\r\0\x0B"));
+            // Guard against stacked statements while allowing single SQL queries cleanly
+            $withoutStrings = (string) preg_replace(["/'(?:\\\\.|[^'\\\\])*'/", '/"(?:\\\\.|[^"\\\\])*"/'], ['', ''], $normalizedSql);
+            if ($normalizedSql === '') {
+                $sqlError = 'Please enter a SQL statement.';
+            } elseif (str_contains($withoutStrings, ';')) {
+                $sqlError = 'Only one SQL statement can be executed at a time.';
+            } elseif (preg_match('/^\s*(DROP\s+DATABASE|TRUNCATE\s+DATABASE)/i', $normalizedSql)) {
+                $sqlError = 'Blocked dangerous database-wide statement.';
+            } else {
+                $t0 = microtime(true);
+                try {
+                    $isSelectLike = (bool) preg_match('/^\s*(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN|PRAGMA|WITH)\b/i', $normalizedSql);
+                    if ($req->isPost()) {
+                        $this->c->auditRepo->log((int) ($user['id'] ?? 0), (string) ($user['username'] ?? ''), 'admin_sql_query', 'database', $selectedTable, [
+                            'sql' => mb_substr($normalizedSql, 0, 500),
+                            'read_only' => $isSelectLike,
+                        ], $req->ip());
+                    }
+                    if ($isSelectLike) {
+                        $stmt = $pdo->query($normalizedSql);
+                        $rows = [];
+                        $truncated = false;
+                        while (($r = $stmt->fetch(\PDO::FETCH_ASSOC)) !== false) {
+                            if (isset($r['is_encrypted'], $r['setting_value']) && (int) $r['is_encrypted'] === 1) {
+                                $r['setting_value'] = '[ENCRYPTED]';
+                            }
+                            if (count($rows) >= 500) {
+                                $truncated = true;
+                                break;
+                            }
+                            $rows[] = $r;
+                        }
+                        $cols = $rows !== [] ? array_keys($rows[0]) : [];
+                        $sqlResult = [
+                            'title' => $selectedTable !== '' && !$req->isPost() ? ('Rows: ' . $selectedTable) : 'Query Result',
+                            'is_select' => true,
+                            'columns' => $cols,
+                            'rows' => $rows,
+                            'truncated' => $truncated,
+                            'elapsed_ms' => number_format((microtime(true) - $t0) * 1000, 1),
+                        ];
+                    } else {
+                        $affected = $pdo->exec($normalizedSql);
+                        $sqlResult = [
+                            'title' => 'Execution Complete',
+                            'is_select' => false,
+                            'affected' => $affected === false ? 0 : (int) $affected,
+                            'elapsed_ms' => number_format((microtime(true) - $t0) * 1000, 1),
+                        ];
+                    }
+                } catch (\Throwable $e) {
+                    $sqlError = $e->getMessage();
+                }
+            }
+        }
+
+        return Response::html($this->c->view->render('admin/database', [
+            'pageTitle' => 'Live Database Console',
+            'activeNav' => 'database',
+            'tables' => $tables,
+            'selectedTable' => $selectedTable,
+            'tableSchema' => $tableSchema,
+            'queueMatrix' => $queueMatrix,
+            'sqlText' => $sqlText,
+            'sqlError' => $sqlError,
+            'sqlResult' => $sqlResult,
+            'dbDriver' => $driver,
+            'dbNameLabel' => $dbNameLabel,
+            'user' => $user,
+            'departments' => $this->c->deptRepo->allEnabledWithCounts(),
+            'cspNonce' => $this->c->cspNonce,
+        ]));
+    }
 }
