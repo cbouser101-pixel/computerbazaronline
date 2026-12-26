@@ -5627,5 +5627,68 @@ $t->run('Final Customer Sales aggregates Interested leads from Sales and Failed 
     $t->assertSame('Interested', $c->leadRepo->findById($sExistingLead)['department_stage'], 'Source Sales lead stage must stay Interested for Sales KPI parity');
 });
 
+$t->run('Migration 020 clears pre-26-Dec historical Parcel data while keeping 26-Dec Parcel leads, other departments, and blocking pre-reset Vozon calls', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents[] = ['id' => 'ag_parcel_mig', 'name' => 'PARCEL ON WEY/HOLD', 'status' => 'Live', 'phone' => '+918064272250'];
+    $vozon->phoneNumbers[] = ['id' => 'pn_pmig', 'number' => '+918064272250', 'direction' => 'Both', 'agent_id' => 'ag_parcel_mig', 'agent_name' => 'PARCEL ON WEY/HOLD', 'status' => 'Ready'];
+    [$c] = makeTestContainer($root, $vozon);
+    $pdo = $c->db->pdo();
+
+    $parcelDept = $c->deptRepo->findByName('Parcel');
+    $parcelId = (int) $parcelDept['id'];
+    $c->deptRepo->updateSettings($parcelId, '09:00', '18:00', 'ag_parcel_mig', true);
+    $hrId = (int) $c->deptRepo->findByName('HR Calling')['id'];
+
+    // Old Parcel lead + call + job before 2026-12-26 00:00 IST (2026-12-25 18:30:00 UTC)
+    $oldParcelId = $c->leadRepo->create([
+        'department_id' => $parcelId, 'source' => 'Client CRM', 'name' => 'Old Dec23 Parcel',
+        'phone_raw' => '9876544101', 'phone_e164' => '+919876544101', 'department_stage' => 'Hold',
+        'created_at' => '2026-12-23 06:00:00',
+    ]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'old_parcel_call_1', 'lead_id' => $oldParcelId, 'department_id' => $parcelId,
+        'agent_id' => 'ag_parcel_mig', 'status' => 'completed', 'started_at' => '2026-12-23 06:10:00',
+    ]);
+    $pdo->prepare("INSERT INTO outbound_call_jobs (lead_id, department_id, campaign_id, idempotency_key, trigger_type, status, attempts, max_attempts, run_after, created_at, updated_at)
+                   VALUES (?, ?, NULL, 'old_parcel_job_1', 'auto_new_lead', 'queued', 0, 2, '2026-12-23 06:00:00', '2026-12-23 06:00:00', '2026-12-23 06:00:00')")
+        ->execute([$oldParcelId, $parcelId]);
+
+    // Today's (2026-12-26 IST) Parcel lead + Non-Parcel HR lead must BOTH survive
+    $todayParcelId = $c->leadRepo->create([
+        'department_id' => $parcelId, 'source' => 'Client CRM', 'name' => 'Today Dec26 Hold',
+        'phone_raw' => '9876544102', 'phone_e164' => '+919876544102', 'department_stage' => 'Hold',
+        'custom_fields_json' => json_encode(['lead_type' => 'Hold', 'parcel_status' => 'Hold']),
+        'created_at' => '2026-12-26 04:00:00',
+    ]);
+    $hrOldId = $c->leadRepo->create([
+        'department_id' => $hrId, 'source' => 'Job FB Data', 'name' => 'Old HR Keep',
+        'phone_raw' => '9876544103', 'phone_e164' => '+919876544103', 'department_stage' => 'Pending Call',
+        'created_at' => '2026-12-20 06:00:00',
+    ]);
+
+    $pdo->exec("DELETE FROM schema_migrations WHERE version = '020_clear_old_parcel_data'");
+    $c->db->migrate($root . '/database/migrations');
+
+    $t->assertSame(0, (int) $pdo->query("SELECT COUNT(*) FROM leads WHERE id = {$oldParcelId}")->fetchColumn(), 'Old pre-26-Dec Parcel lead must be deleted');
+    $t->assertSame(0, (int) $pdo->query("SELECT COUNT(*) FROM calls WHERE provider_call_id = 'old_parcel_call_1'")->fetchColumn(), 'Old pre-26-Dec Parcel call must be deleted');
+    $t->assertSame(0, (int) $pdo->query("SELECT COUNT(*) FROM outbound_call_jobs WHERE idempotency_key = 'old_parcel_job_1'")->fetchColumn(), 'Old pre-26-Dec Parcel job must be deleted');
+    $t->assertSame(1, (int) $pdo->query("SELECT COUNT(*) FROM leads WHERE id = {$todayParcelId}")->fetchColumn(), 'Today 26-Dec Parcel lead must be preserved');
+    $t->assertSame(1, (int) $pdo->query("SELECT COUNT(*) FROM leads WHERE id = {$hrOldId}")->fetchColumn(), 'Other departments must remain untouched');
+    $t->assertSame('2026-12-25 18:30:00', (string) $pdo->query("SELECT setting_value FROM system_settings WHERE setting_key = 'parcel_reset_after_utc'")->fetchColumn());
+
+    // Historical pre-reset Vozon call for Parcel must NOT resurrect a lead
+    $vozon->listedCallsByAgent['ag_parcel_mig'] = [[
+        'id' => 'old_parcel_vozon_resurrect',
+        'agentId' => 'ag_parcel_mig',
+        'status' => 'completed',
+        'durationSeconds' => 22,
+        'callerNumber' => '+918064272250',
+        'calledNumber' => '+919876544109',
+        'startedAt' => '2026-12-24T10:00:00Z',
+    ]];
+    $c->syncService->syncIncremental(true);
+    $t->assertSame(1, (int) $pdo->query("SELECT COUNT(*) FROM leads WHERE department_id = {$parcelId}")->fetchColumn(), 'Pre-reset Parcel Vozon call must not resurrect lead');
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

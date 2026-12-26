@@ -960,6 +960,12 @@ final class VozonSyncService
                     if (!Clock::isWithinWindowHm(Clock::formatUtcToIst($startedUtc, 'H:i'), $salesStart, $salesEnd)) {
                         return ['created' => false, 'updated' => false];
                     }
+                } elseif (strcasecmp($deptName, 'Parcel') === 0) {
+                    $pResetStmt = $this->db->pdo()->query("SELECT `setting_value` FROM `system_settings` WHERE `setting_key` = 'parcel_reset_after_utc' LIMIT 1");
+                    $parcelResetAfter = $pResetStmt ? trim((string) ($pResetStmt->fetchColumn() ?: '')) : '';
+                    if ($parcelResetAfter !== '' && $startedUtc < $parcelResetAfter) {
+                        return ['created' => false, 'updated' => false];
+                    }
                 }
                 $displayName = $contactName !== '' ? $contactName : 'Name unavailable';
                 $rawMetaSource = trim((string) ($metadata['source'] ?? ''));
