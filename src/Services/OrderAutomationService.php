@@ -184,7 +184,7 @@ final class OrderAutomationService
         if (!in_array($srcDeptName, ['Sales', 'Field Payment'], true)) {
             return null;
         }
-        if (strcasecmp((string) ($source['department_stage'] ?? ''), 'Interested') !== 0) {
+        if (!$this->leads->isSalesOrPaymentInterestedLead($sourceLeadId)) {
             return null;
         }
 
@@ -214,9 +214,6 @@ final class OrderAutomationService
         );
         $extStmt->execute([$fcDeptId, $originKey, $originKey]);
         $existing = $extStmt->fetch(PDO::FETCH_ASSOC) ?: null;
-        if ($existing === null && !empty($source['phone_e164'])) {
-            $existing = $this->leads->findByPhoneInDepartments((string) $source['phone_e164'], [$fcDeptId]);
-        }
 
         $carryFields = [];
         foreach (['interested_product', 'budget', 'customer_requirement', 'order_id', 'order_amount', 'payment_status', 'product_name'] as $k) {
@@ -305,57 +302,36 @@ final class OrderAutomationService
     }
 
     /**
-     * Backfills Interested leads from Sales and Field Payment into Final Customer Sales cleanly.
+     * Backfills ALL Interested leads from Sales and Field Payment into Final Customer Sales cleanly.
      */
-    public function reconcileFinalCustomerSales(int $limit = 200): int
+    public function reconcileFinalCustomerSales(int $limit = 2000): int
     {
         $fcDept = $this->departments->findByName('Final Customer Sales');
         if ($fcDept === null || (int) ($fcDept['enabled'] ?? 0) !== 1) {
             return 0;
         }
         $fcDeptId = (int) $fcDept['id'];
-        $salesResetStmt = $this->pdo->query("SELECT `setting_value` FROM `system_settings` WHERE `setting_key` = 'sales_reset_after_utc' LIMIT 1");
-        $salesResetAfter = $salesResetStmt ? trim((string) ($salesResetStmt->fetchColumn() ?: '')) : '';
-
-        $isSqlite = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite';
-        $extConcatExpr = $isSqlite
-            ? "('final-sales:source-lead:' || l.id)"
-            : "CONCAT('final-sales:source-lead:', l.id)";
-        $sql = "SELECT l.id
-                FROM `leads` l
-                INNER JOIN `departments` d ON d.id = l.department_id
-                WHERE l.deleted_at IS NULL
-                  AND d.name IN ('Sales', 'Field Payment')
-                  AND l.department_stage = 'Interested'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM `leads` fc
-                      WHERE fc.department_id = ?
-                        AND fc.deleted_at IS NULL
-                        AND (
-                            fc.external_id = {$extConcatExpr}
-                            OR fc.phone_e164 = l.phone_e164
-                        )
-                  )";
-        $params = [$fcDeptId];
-        if ($salesResetAfter !== '') {
-            $sql .= " AND (d.name <> 'Sales' OR l.created_at >= ?)";
-            $params[] = $salesResetAfter;
+        $ids = $this->leads->unroutedInterestedLeadIdsForFinalSales($fcDeptId, $limit);
+        if ($ids === []) {
+            return 0;
         }
-        $sql .= ' ORDER BY l.id DESC LIMIT ?';
-
-        $stmt = $this->pdo->prepare($sql);
-        $idx = 1;
-        foreach ($params as $p) {
-            $stmt->bindValue($idx++, $p);
-        }
-        $stmt->bindValue($idx, max(1, min(500, $limit)), PDO::PARAM_INT);
-        $stmt->execute();
 
         $routed = 0;
-        foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $srcId) {
-            if ($this->routeInterestedToFinalCustomerSales((int) $srcId, true) !== null) {
-                $routed++;
+        $startedTx = !$this->pdo->inTransaction() && $this->pdo->beginTransaction();
+        try {
+            foreach ($ids as $srcId) {
+                if ($this->routeInterestedToFinalCustomerSales((int) $srcId, true) !== null) {
+                    $routed++;
+                }
             }
+            if ($startedTx) {
+                $this->pdo->commit();
+            }
+        } catch (\Throwable $e) {
+            if ($startedTx && $this->pdo->inTransaction()) {
+                $this->pdo->rollBack();
+            }
+            throw $e;
         }
         return $routed;
     }

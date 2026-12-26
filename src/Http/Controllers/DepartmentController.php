@@ -226,7 +226,7 @@ final class DepartmentController
         }
 
         if ($deptName === 'Final Customer Sales') {
-            $this->c->orderAutomationService->reconcileFinalCustomerSales(500);
+            $this->c->orderAutomationService->reconcileFinalCustomerSales(2000);
         }
 
         $vozonAgentResult = null;

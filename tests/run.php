@@ -5557,11 +5557,14 @@ $t->run('Final Customer Sales aggregates Interested leads from Sales and Failed 
     $c->deptRepo->updateSettings($fpId, '00:00', '23:59', 'ag_sales_fc', true);
     $c->deptRepo->updateSettings($fcId, '00:00', '23:59', '', true);
 
-    // 1. Existing Interested lead in Sales + newly OpenAI-classified Interested lead in Field Payment
+    // 1. Existing Interested lead in Sales + Call Received stage in Sales + Field Payment lead with SAME PHONE as Rohan
     $sExistingLead = (int) $c->ingestionService->ingest(['name' => 'Rohan Sales Int', 'phone' => '9876600001', 'source' => 'Client CRM', 'department' => 'Sales'], false)['lead_id'];
     $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Interested', call_status = 'Call Received' WHERE id = ?")->execute([$sExistingLead]);
 
-    $fpCallLead = (int) $c->ingestionService->ingest(['name' => 'Meena FailedPay Int', 'phone' => '9876600002', 'source' => 'Client CRM', 'department' => 'Field Payment'], false)['lead_id'];
+    $sCallRecvLead = (int) $c->ingestionService->ingest(['name' => 'Vikram Sales CallRecv', 'phone' => '9876600003', 'source' => 'Client CRM', 'department' => 'Sales'], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Call Received', call_status = 'Call Received', call_duration = 40 WHERE id = ?")->execute([$sCallRecvLead]);
+
+    $fpCallLead = (int) $c->ingestionService->ingest(['name' => 'Meena FailedPay Int', 'phone' => '9876600001', 'source' => 'Client CRM', 'department' => 'Field Payment'], false)['lead_id'];
     $c->db->pdo()->prepare("UPDATE leads SET vozon_call_id = 'fp_int_route_1' WHERE id = ?")->execute([$fpCallLead]);
     $c->callRepo->upsertByProviderCallId([
         'provider_call_id' => 'fp_int_route_1', 'lead_id' => $fpCallLead, 'department_id' => $fpId, 'status' => 'completed', 'duration_seconds' => 45,
@@ -5578,19 +5581,24 @@ $t->run('Final Customer Sales aggregates Interested leads from Sales and Failed 
     $t->assertSame(1, $aiSvc->processPending(5));
     $t->assertSame('Interested', $c->leadRepo->findById($fpCallLead)['department_stage']);
 
-    // 2. Render Final Customer Sales: auto-backfills Rohan Sales Int + keeps Meena FailedPay Int, NO B2B/B2C, shows shared Sales +918064272204 number
+    $salesBoard = $c->leadRepo->salesParcelBoardCounts(['department_id' => $salesId, 'department_name' => 'Sales']);
+    $fpBoard = $c->leadRepo->salesParcelBoardCounts(['department_id' => $fpId, 'department_name' => 'Field Payment']);
+    $expectedTotalFinal = $salesBoard['interested'] + $fpBoard['interested'];
+    $t->assertSame(3, $expectedTotalFinal, 'Sales (2) + Field Payment (1) interested must equal 3');
+
+    // 2. Render Final Customer Sales: must match Sales INTERESTED + Failed Payment INTERESTED 1:1 (even same phone & Call Received stage)
     $fcPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Final Customer Sales'], [], [], []));
     $t->assertSame(200, $fcPage->status());
     $fcMain = explode('<main class="content-area">', $fcPage->body(), 2)[1] ?? $fcPage->body();
     $t->assertTrue(!str_contains($fcMain, 'B2B') && !str_contains($fcMain, 'B2C'), 'Final Customer Sales must NOT contain B2B or B2C');
     $t->assertTrue(str_contains($fcMain, '+918064272204'), 'Final Customer Sales must display shared Sales/Failed Payment outbound number');
-    $t->assertTrue(str_contains($fcMain, 'TOTAL FINAL') && str_contains($fcMain, '2 matching record(s)'), 'TOTAL FINAL must aggregate both Sales and Failed Payment interested leads');
-    $t->assertTrue(str_contains($fcMain, 'Rohan Sales Int') && str_contains($fcMain, 'From Sales'), 'Lead from Sales must display From Sales badge');
-    $t->assertTrue(str_contains($fcMain, 'Meena FailedPay Int') && str_contains($fcMain, 'From Failed Payment'), 'Lead from Failed Payment must display From Failed Payment badge');
+    $t->assertTrue(str_contains($fcMain, 'TOTAL FINAL') && str_contains($fcMain, $expectedTotalFinal . ' matching record(s)'), 'TOTAL FINAL must equal Sales INTERESTED + Failed Payment INTERESTED exactly');
+    $t->assertTrue(str_contains($fcMain, 'Rohan Sales Int') && str_contains($fcMain, 'Vikram Sales CallRecv') && str_contains($fcMain, 'From Sales'), 'All Sales interested leads must show From Sales badge');
+    $t->assertTrue(str_contains($fcMain, 'Meena FailedPay Int') && str_contains($fcMain, 'From Failed Payment'), 'Failed Payment interested lead must show From Failed Payment badge even if sharing phone with Sales');
 
-    // Filter tabs: From Sales (1) vs From Failed Payment (1)
+    // Filter tabs: From Sales (2) vs From Failed Payment (1)
     $fcSalesOnly = $kernel->handle(new Request('GET', '/department', ['name' => 'Final Customer Sales', 'sub_type' => 'Sales'], [], [], []));
-    $t->assertTrue(str_contains($fcSalesOnly->body(), 'Rohan Sales Int') && !str_contains($fcSalesOnly->body(), 'Meena FailedPay Int') && str_contains($fcSalesOnly->body(), '1 matching record(s)'));
+    $t->assertTrue(str_contains($fcSalesOnly->body(), 'Rohan Sales Int') && str_contains($fcSalesOnly->body(), 'Vikram Sales CallRecv') && !str_contains($fcSalesOnly->body(), 'Meena FailedPay Int') && str_contains($fcSalesOnly->body(), '2 matching record(s)'));
     $fcFpOnly = $kernel->handle(new Request('GET', '/department', ['name' => 'Final Customer Sales', 'sub_type' => 'Failed Payment'], [], [], []));
     $t->assertTrue(str_contains($fcFpOnly->body(), 'Meena FailedPay Int') && !str_contains($fcFpOnly->body(), 'Rohan Sales Int') && str_contains($fcFpOnly->body(), '1 matching record(s)'));
 
@@ -5613,9 +5621,9 @@ $t->run('Final Customer Sales aggregates Interested leads from Sales and Failed 
 
     $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Today Final Order', call_status = 'Call Received', call_duration = 60 WHERE id = ?")->execute([$rohanFcId]);
     $fcBoard = $c->leadRepo->salesParcelBoardCounts(['department_id' => $fcId, 'department_name' => 'Final Customer Sales']);
-    $t->assertSame(2, $fcBoard['total_data']);
+    $t->assertSame(3, $fcBoard['total_data']);
     $t->assertSame(1, $fcBoard['call_received']);
-    $t->assertSame(1, $fcBoard['not_received']);
+    $t->assertSame(2, $fcBoard['not_received']);
     $t->assertSame('Interested', $c->leadRepo->findById($sExistingLead)['department_stage'], 'Source Sales lead stage must stay Interested for Sales KPI parity');
 });
 

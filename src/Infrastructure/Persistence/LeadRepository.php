@@ -1311,6 +1311,67 @@ final class LeadRepository
         ))";
     }
 
+    public function isSalesOrPaymentInterestedLead(int $leadId): bool
+    {
+        if ($leadId <= 0) {
+            return false;
+        }
+        $salesWin = $this->salesWindowSqlForDepartmentId(0, 'Sales');
+        $winCond = $salesWin['sql'] !== '' ? (' AND (d.name <> \'Sales\' OR (' . preg_replace('/^\s*AND\s+/i', '', $salesWin['sql']) . '))') : '';
+        $sql = "SELECT 1 FROM `leads` l
+                INNER JOIN `departments` d ON d.id = l.department_id
+                WHERE l.id = ? AND l.deleted_at IS NULL
+                  AND d.name IN ('Sales', 'Field Payment')"
+            . $winCond
+            . ' AND ' . $this->salesPartitionInterestedSql()
+            . ' LIMIT 1';
+        $stmt = $this->pdo->prepare($sql);
+        $stmt->execute(array_merge([$leadId], $salesWin['params']));
+        return $stmt->fetchColumn() !== false;
+    }
+
+    /**
+     * Returns source lead IDs counted inside Sales INTERESTED + Field Payment INTERESTED
+     * that have not yet been mirrored into Final Customer Sales.
+     *
+     * @return list<int>
+     */
+    public function unroutedInterestedLeadIdsForFinalSales(int $fcDeptId, int $limit = 2000): array
+    {
+        $isSqlite = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite';
+        $extConcatExpr = $isSqlite
+            ? "('final-sales:source-lead:' || l.id)"
+            : "CONCAT('final-sales:source-lead:', l.id)";
+        $salesWin = $this->salesWindowSqlForDepartmentId(0, 'Sales');
+        $winCond = $salesWin['sql'] !== '' ? (' AND (d.name <> \'Sales\' OR (' . preg_replace('/^\s*AND\s+/i', '', $salesWin['sql']) . '))') : '';
+
+        $sql = "SELECT l.id
+                FROM `leads` l
+                INNER JOIN `departments` d ON d.id = l.department_id
+                WHERE l.deleted_at IS NULL
+                  AND d.name IN ('Sales', 'Field Payment')"
+            . $winCond
+            . ' AND ' . $this->salesPartitionInterestedSql()
+            . " AND NOT EXISTS (
+                      SELECT 1 FROM `leads` fc
+                      WHERE fc.department_id = ?
+                        AND fc.deleted_at IS NULL
+                        AND fc.external_id = {$extConcatExpr}
+                  )
+                ORDER BY l.id DESC
+                LIMIT ?";
+
+        $params = array_merge($salesWin['params'], [$fcDeptId]);
+        $stmt = $this->pdo->prepare($sql);
+        $idx = 1;
+        foreach ($params as $p) {
+            $stmt->bindValue($idx++, $p);
+        }
+        $stmt->bindValue($idx, max(1, min(5000, $limit)), PDO::PARAM_INT);
+        $stmt->execute();
+        return array_map('intval', $stmt->fetchAll(PDO::FETCH_COLUMN) ?: []);
+    }
+
     private function salesPartitionNotInterestedSql(): string
     {
         return '(' . $this->nonHrReceivedCondition() . " AND (l.department_stage = 'Not Interested' OR (COALESCE(l.department_stage, '') NOT IN ('Order Done','Final Customer Order','Final Customer Next Day','Today Final','Today Final Order','Next Follow-up','Interested') AND l.call_status = 'Not Interested')))";
