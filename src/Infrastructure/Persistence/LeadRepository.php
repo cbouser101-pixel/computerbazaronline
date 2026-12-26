@@ -451,6 +451,8 @@ final class LeadRepository
             $dStmt->execute([(int) $filters['department_id']]);
             $resolvedFilterDeptName = (string) ($dStmt->fetchColumn() ?: '');
         }
+        $isParcelPartition = $hrCallingDeptId === 0
+            && strcasecmp($resolvedFilterDeptName, 'Parcel') === 0;
         $isSalesPartition = $hrCallingDeptId === 0
             && in_array($resolvedFilterDeptName, ['Sales', 'Field Payment', 'Final Customer Sales', 'B2B Order'], true);
 
@@ -498,8 +500,13 @@ final class LeadRepository
             [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
             $clauses[] = "(l.call_status = 'Not Received' OR l.department_stage = 'Not Received') AND " . $this->latestDepartmentCallAtSql() . ' BETWEEN ? AND ?';
             array_push($params, $todayStartUtc, $todayEndUtc);
-        } elseif ($isSalesPartition && $stage === 'Not Received') {
+        } elseif (($isSalesPartition || $isParcelPartition) && $stage === 'Not Received') {
             $clauses[] = '(NOT ' . $this->nonHrReceivedCondition() . ')';
+        } elseif ($isParcelPartition && $stage === 'All Done') {
+            $clauses[] = $this->parcelAllDoneSql();
+        } elseif ($isParcelPartition && in_array($stage, ['Order Cancelled', 'Other Problem', 'Delivered'], true)) {
+            $clauses[] = '(' . $this->nonHrReceivedCondition() . ' AND l.department_stage = ?)';
+            $params[] = $stage;
         } elseif ($isSalesPartition && $stage === 'Order Done') {
             $clauses[] = "l.department_stage = 'Order Done'";
         } elseif ($isSalesPartition && $stage === 'Not Interested') {
@@ -526,14 +533,14 @@ final class LeadRepository
         } elseif ($subType === 'Sales Customer') {
             $clauses[] = "(l.department_stage != 'Failed Payment' AND (l.custom_fields_json IS NULL OR l.custom_fields_json NOT LIKE '%\"lead_type\":\"Failed Payment\"%'))";
         } elseif ($subType === 'Hold') {
-            $clauses[] = "(l.department_stage = 'Hold' OR l.custom_fields_json LIKE '%\"lead_type\":\"Hold\"%')";
+            $clauses[] = $this->parcelHoldConditionSql();
         } elseif ($subType === 'On the Way') {
             if (($filters['department_name'] ?? '') === 'B2B Order') {
                 [$todayStartUtc] = Clock::istDayRangeUtc();
                 $clauses[] = "l.department_stage != 'Old' AND l.created_at >= ? AND (l.custom_fields_json IS NULL OR l.custom_fields_json NOT LIKE '%\"lead_type\":\"Old\"%')";
                 $params[] = $todayStartUtc;
             } else {
-                $clauses[] = "(l.department_stage != 'Hold' AND l.department_stage != 'Old' AND (l.custom_fields_json IS NULL OR (l.custom_fields_json NOT LIKE '%\"lead_type\":\"Hold\"%' AND l.custom_fields_json NOT LIKE '%\"lead_type\":\"Old\"%')))";
+                $clauses[] = '(NOT ' . $this->parcelHoldConditionSql() . " AND l.department_stage != 'Old' AND (l.custom_fields_json IS NULL OR l.custom_fields_json NOT LIKE '%\"lead_type\":\"Old\"%'))";
             }
         } elseif ($subType === 'Old') {
             [$todayStartUtc] = Clock::istDayRangeUtc();
@@ -1164,8 +1171,9 @@ final class LeadRepository
             $dStmt->execute([(int) $scopeFilters['department_id']]);
             $scopeDeptName = (string) ($dStmt->fetchColumn() ?: '');
         }
+        $isParcelPartition = strcasecmp($scopeDeptName, 'Parcel') === 0;
         $isSalesPartition = in_array($scopeDeptName, ['Sales', 'Field Payment', 'Final Customer Sales', 'B2B Order'], true);
-        $notReceivedExpr = $isSalesPartition
+        $notReceivedExpr = ($isSalesPartition || $isParcelPartition)
             ? ('NOT ' . $this->nonHrReceivedCondition())
             : "(l.call_status = 'Not Received' OR l.department_stage = 'Not Received')";
         $interestedExpr = $isSalesPartition
@@ -1174,6 +1182,16 @@ final class LeadRepository
         $notInterestedExpr = $isSalesPartition
             ? $this->salesPartitionNotInterestedSql()
             : "(l.call_status = 'Not Interested' OR l.department_stage = 'Not Interested')";
+        $allDoneExpr = $isParcelPartition ? $this->parcelAllDoneSql() : "l.department_stage = 'All Done'";
+        $orderCancelledExpr = $isParcelPartition
+            ? ('(' . $this->nonHrReceivedCondition() . " AND l.department_stage = 'Order Cancelled')")
+            : "l.department_stage = 'Order Cancelled'";
+        $otherProblemExpr = $isParcelPartition
+            ? ('(' . $this->nonHrReceivedCondition() . " AND l.department_stage = 'Other Problem')")
+            : "l.department_stage = 'Other Problem'";
+        $deliveredExpr = $isParcelPartition
+            ? ('(' . $this->nonHrReceivedCondition() . " AND l.department_stage = 'Delivered')")
+            : "l.department_stage = 'Delivered'";
 
         $sql =
             "SELECT COUNT(*) AS total_data,
@@ -1186,12 +1204,12 @@ final class LeadRepository
                     SUM(CASE WHEN l.department_stage = 'Order Done' THEN 1 ELSE 0 END) AS order_done,
                     SUM(CASE WHEN l.department_stage IN ('Final Customer Order', 'Final Customer Next Day') THEN 1 ELSE 0 END) AS next_day_followup,
                     SUM(CASE WHEN l.department_stage = 'Old Pending Followup' OR (l.created_at < ? AND l.department_stage IN ('Sales Customer','Failed Payment','Pending Call','Not Received','Call Failed','On the Way','Hold')) THEN 1 ELSE 0 END) AS old_pending,
-                    SUM(CASE WHEN l.department_stage = 'Order Cancelled' THEN 1 ELSE 0 END) AS order_cancelled,
-                    SUM(CASE WHEN l.department_stage = 'Other Problem' THEN 1 ELSE 0 END) AS other_problem,
-                    SUM(CASE WHEN l.department_stage = 'All Done' THEN 1 ELSE 0 END) AS all_done,
-                    SUM(CASE WHEN l.department_stage = 'Delivered' THEN 1 ELSE 0 END) AS delivered,
+                    SUM(CASE WHEN {$orderCancelledExpr} THEN 1 ELSE 0 END) AS order_cancelled,
+                    SUM(CASE WHEN {$otherProblemExpr} THEN 1 ELSE 0 END) AS other_problem,
+                    SUM(CASE WHEN {$allDoneExpr} THEN 1 ELSE 0 END) AS all_done,
+                    SUM(CASE WHEN {$deliveredExpr} THEN 1 ELSE 0 END) AS delivered,
                     SUM(CASE WHEN l.department_stage = 'Failed Payment' OR l.custom_fields_json LIKE '%\"lead_type\":\"Failed Payment\"%' THEN 1 ELSE 0 END) AS failed_payment_count,
-                    SUM(CASE WHEN l.department_stage = 'Hold' OR l.custom_fields_json LIKE '%\"lead_type\":\"Hold\"%' THEN 1 ELSE 0 END) AS hold_count,
+                    SUM(CASE WHEN " . $this->parcelHoldConditionSql() . " THEN 1 ELSE 0 END) AS hold_count,
                     SUM(CASE WHEN " . $this->locationChangedConditionSql() . " THEN 1 ELSE 0 END) AS location_changed
              FROM `leads` l
              INNER JOIN `departments` d ON d.id = l.department_id
@@ -1225,17 +1243,27 @@ final class LeadRepository
         ];
     }
 
+    private function parcelHoldConditionSql(): string
+    {
+        return "(COALESCE(l.department_stage, '') = 'Hold' OR COALESCE(l.custom_fields_json, '') LIKE '%\"lead_type\":\"Hold\"%' OR COALESCE(l.custom_fields_json, '') LIKE '%\"parcel_status\":\"Hold\"%' OR COALESCE(l.custom_fields_json, '') LIKE '%\"workflow_stage\":\"Hold\"%')";
+    }
+
+    private function parcelAllDoneSql(): string
+    {
+        return '(' . $this->nonHrReceivedCondition() . " AND COALESCE(l.department_stage, '') NOT IN ('Order Cancelled', 'Other Problem', 'Delivered'))";
+    }
+
     private function locationChangedConditionSql(): string
     {
-        return "(l.department_stage = 'Location Changed' OR l.custom_fields_json LIKE '%\"location_changed\":\"1\"%' OR l.custom_fields_json LIKE '%\"location_changed\":true%' OR l.custom_fields_json LIKE '%\"location_changed\":\"true\"%')";
+        return "(COALESCE(l.department_stage, '') = 'Location Changed' OR COALESCE(l.custom_fields_json, '') LIKE '%\"location_changed\":\"1\"%' OR COALESCE(l.custom_fields_json, '') LIKE '%\"location_changed\":true%' OR COALESCE(l.custom_fields_json, '') LIKE '%\"location_changed\":\"true\"%')";
     }
 
     /** Matches every non-HR lead whose call was answered or reached an answered post-call stage. */
     private function nonHrReceivedCondition(): string
     {
         return "(COALESCE(l.department_stage, '') <> 'Wrong Number' AND (
-            (l.call_status IN ('Call Received', 'Interview Interested', 'Not Interested') AND COALESCE(l.department_stage, '') <> 'Wrong Number')
-            OR l.department_stage IN (
+            (COALESCE(l.call_status, '') IN ('Call Received', 'Interview Interested', 'Not Interested') AND COALESCE(l.department_stage, '') <> 'Wrong Number')
+            OR COALESCE(l.department_stage, '') IN (
                 'Call Received', 'Interested', 'Order Done', 'Delivered', 'Order Cancelled',
                 'Final Customer Order', 'Final Customer Next Day', 'Today Final Order',
                 'Today Final', 'Next Follow-up', 'Agree to Order Receive',
@@ -1244,14 +1272,16 @@ final class LeadRepository
                 'Parcel Related Problem', 'Product Related Problem',
                 'All Done', 'Other Problem', 'Not Interested'
             )
-            OR EXISTS (
+            OR (COALESCE(l.call_status, '') NOT IN ('Not Received', 'Call Failed', 'Wrong Number')
+                AND COALESCE(l.department_stage, '') NOT IN ('Not Received', 'Call Failed', 'Wrong Number')
+                AND EXISTS (
                 SELECT 1 FROM `calls` cr_sp
                 WHERE cr_sp.lead_id = l.id
                   AND cr_sp.department_id = l.department_id
                   AND cr_sp.deleted_at IS NULL
                   AND LOWER(cr_sp.status) IN ('completed', 'ended', 'user-ended', 'agent-ended', 'success')
                   AND COALESCE((SELECT cl_sp.status_assigned FROM `call_logs` cl_sp WHERE cl_sp.call_id = cr_sp.id ORDER BY cl_sp.id DESC LIMIT 1), '') NOT IN ('Pending Call', 'Call Failed', 'Not Received', 'Wrong Number')
-            )
+            ))
         ))";
     }
 

@@ -902,6 +902,19 @@ final class VozonSyncService
                     if ($existingDeptName === 'Feedback' && $deptId === $existingDeptId) {
                         $newStage = \LeadOps\Domain\Department\OrderWorkflow::feedbackStage($structured) ?? $newStage;
                     }
+                    if ($existingDeptName === 'Parcel' && !$awaitingOpenAi) {
+                        $parcelStatusRaw = strtoupper(trim((string) ($structured['parcel_call_status'] ?? '')));
+                        $mappedParcel = match ($parcelStatusRaw) {
+                            'ALL DONE NO ANY PROBLEM', 'ALL DONE' => 'All Done',
+                            'OTHER PROBLEM' => 'Other Problem',
+                            'ORDER CANCEL', 'ORDER CANCELLED' => 'Order Cancelled',
+                            'DELIVERY DONE', 'DELIVERED' => 'Delivered',
+                            default => '',
+                        };
+                        if ($mappedParcel !== '') {
+                            $newStage = $mappedParcel;
+                        }
+                    }
                     $callSummary = isset($structured['summary']) && is_string($structured['summary']) ? $structured['summary'] : $notes;
 
                     $stmt = $this->db->pdo()->prepare(

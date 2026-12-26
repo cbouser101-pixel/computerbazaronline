@@ -5153,5 +5153,322 @@ $t->run('HR Calling scheduled interview auto-queues confirmation call on schedul
     }
 });
 
+$t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equations and 1:1 card filtration', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $_SESSION = [];
+    $c->userRepo->create('parcel_iso_admin', 'parceliso@test.local', 'Parcel ISO Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('parcel_iso_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+    $parcelDept = $c->deptRepo->findByName('Parcel');
+    $parcelDeptId = (int) $parcelDept['id'];
+    $agentId = trim((string) ($parcelDept['vozon_agent_id'] ?? ''));
+
+    // --- Parcel On the Way fixtures (4 leads total: 2 Not Received + 2 Call Received) ---
+    // 1) Location Changed + older completed call + latest call failed ('Not Received') => MUST be CALL NOT RECEIVED, NOT CALL RECEIVED
+    $otwLocFailedId = (int) $c->ingestionService->ingest([
+        'name' => 'Mukesh Jaiswal Test',
+        'phone' => '9893369612',
+        'source' => 'Client CRM',
+        'department' => 'Parcel',
+        'department_stage' => 'On the Way',
+        'custom_fields' => [
+            'parcel_status' => 'On the Way',
+            'lead_type' => 'On the Way',
+            'current_location' => 'Banswara',
+            'previous_location' => 'Dahod',
+            'location_changed' => true,
+        ],
+        'external_id' => 'crm_otw_1',
+    ], false, null, 'crm', '', null, 'crm', 1)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'On the Way', call_status = 'Not Received', created_at = '2026-12-26 02:00:00' WHERE id = ?")->execute([$otwLocFailedId]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'otw_old_done',
+        'lead_id' => $otwLocFailedId,
+        'department_id' => $parcelDeptId,
+        'agent_id' => $agentId,
+        'to_number' => '+919893369612',
+        'status' => 'completed',
+        'duration_seconds' => 32,
+        'started_at' => '2026-12-25 06:00:00',
+    ]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'otw_latest_failed',
+        'lead_id' => $otwLocFailedId,
+        'department_id' => $parcelDeptId,
+        'agent_id' => $agentId,
+        'to_number' => '+919893369612',
+        'status' => 'failed',
+        'duration_seconds' => 10,
+        'started_at' => '2026-12-26 04:18:00',
+    ]);
+
+    // 2) Pure uncalled On the Way lead (non-CRM) => CALL NOT RECEIVED
+    $otwUncalledId = (int) $c->ingestionService->ingest([
+        'name' => 'Ramesh OTW Uncalled',
+        'phone' => '9893369613',
+        'source' => 'Other Data',
+        'department' => 'Parcel',
+        'department_stage' => 'On the Way',
+        'custom_fields' => [
+            'parcel_status' => 'On the Way',
+            'lead_type' => 'On the Way',
+        ],
+    ], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'On the Way', call_status = 'Not Called', created_at = '2026-12-26 02:10:00' WHERE id = ?")->execute([$otwUncalledId]);
+
+    // 3) Answered On the Way -> Other Problem (Location Changed, CRM)
+    $otwProblemId = (int) $c->ingestionService->ingest([
+        'name' => 'Suresh OTW Problem',
+        'phone' => '9893369614',
+        'source' => 'Client CRM',
+        'department' => 'Parcel',
+        'department_stage' => 'On the Way',
+        'custom_fields' => [
+            'parcel_status' => 'On the Way',
+            'lead_type' => 'On the Way',
+            'current_location' => 'Jaipur',
+            'previous_location' => 'Delhi',
+            'location_changed' => true,
+        ],
+        'external_id' => 'crm_otw_3',
+    ], false, null, 'crm', '', null, 'crm', 1)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Other Problem', call_status = 'Call Received', call_duration = 40, created_at = '2026-12-26 02:20:00' WHERE id = ?")->execute([$otwProblemId]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'otw_prob_call',
+        'lead_id' => $otwProblemId,
+        'department_id' => $parcelDeptId,
+        'agent_id' => $agentId,
+        'to_number' => '+919893369614',
+        'status' => 'completed',
+        'duration_seconds' => 40,
+        'started_at' => '2026-12-26 04:30:00',
+    ]);
+
+    // 4) Answered On the Way -> Call Received (unresolved stage yet => counts under ALL DONE NO PROBLEM)
+    $otwAllDoneId = (int) $c->ingestionService->ingest([
+        'name' => 'Dinesh OTW AllDone',
+        'phone' => '9893369615',
+        'source' => 'Other Data',
+        'department' => 'Parcel',
+        'department_stage' => 'On the Way',
+        'custom_fields' => [
+            'parcel_status' => 'On the Way',
+            'lead_type' => 'On the Way',
+        ],
+    ], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Call Received', call_status = 'Call Received', call_duration = 52, created_at = '2026-12-26 02:30:00' WHERE id = ?")->execute([$otwAllDoneId]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'otw_done_call',
+        'lead_id' => $otwAllDoneId,
+        'department_id' => $parcelDeptId,
+        'agent_id' => $agentId,
+        'to_number' => '+919893369615',
+        'status' => 'completed',
+        'duration_seconds' => 52,
+        'started_at' => '2026-12-26 04:40:00',
+    ]);
+
+    // 4b) Answered On the Way -> Delivered (DELIVERY DONE)
+    $otwDeliveredId = (int) $c->ingestionService->ingest([
+        'name' => 'Vikas OTW Delivered',
+        'phone' => '9893369616',
+        'source' => 'Other Data',
+        'department' => 'Parcel',
+        'department_stage' => 'Delivered',
+        'custom_fields' => [
+            'parcel_status' => 'Delivered',
+            'lead_type' => 'On the Way',
+        ],
+    ], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Delivered', call_status = 'Call Received', call_duration = 41, created_at = '2026-12-26 02:35:00' WHERE id = ?")->execute([$otwDeliveredId]);
+
+    // 4c) NULL custom_fields_json & NULL call_status with Call Failed stage -> MUST remain in OTW + CALL NOT RECEIVED (no SQL UNKNOWN drop)
+    $otwNullId = (int) $c->ingestionService->ingest([
+        'name' => 'Nitin OTW NullFailed',
+        'phone' => '9893369617',
+        'source' => 'Other Data',
+        'department' => 'Parcel',
+        'department_stage' => 'On the Way',
+    ], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Call Failed', call_status = '', custom_fields_json = NULL, created_at = '2026-12-26 02:36:00' WHERE id = ?")->execute([$otwNullId]);
+
+    // --- Parcel Hold fixtures (4 leads total: 1 Not Received + 3 Call Received, incl. Delivered) ---
+    // 5) Hold uncalled CRM lead
+    $holdUncalledId = (int) $c->ingestionService->ingest([
+        'name' => 'Manjunatha Hold Uncalled',
+        'phone' => '9743428105',
+        'source' => 'Client CRM',
+        'department' => 'Parcel',
+        'department_stage' => 'Hold',
+        'custom_fields' => [
+            'parcel_status' => 'Hold',
+            'lead_type' => 'Hold',
+        ],
+        'external_id' => 'crm_hold_1',
+    ], false, null, 'crm', '', null, 'crm', 1)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Hold', call_status = 'Not Called', created_at = '2026-12-26 02:40:00' WHERE id = ?")->execute([$holdUncalledId]);
+
+    // 6) Hold CRM lead that got answered and classified as Order Cancelled
+    $holdCancelledId = (int) $c->ingestionService->ingest([
+        'name' => 'Satish Hold Cancelled',
+        'phone' => '8421474201',
+        'source' => 'Client CRM',
+        'department' => 'Parcel',
+        'department_stage' => 'Hold',
+        'custom_fields' => [
+            'parcel_status' => 'Hold',
+            'lead_type' => 'Hold',
+        ],
+        'external_id' => 'crm_hold_2',
+    ], false, null, 'crm', '', null, 'crm', 1)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Order Cancelled', call_status = 'Call Received', call_duration = 35, created_at = '2026-12-26 02:50:00' WHERE id = ?")->execute([$holdCancelledId]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'hold_cancel_call',
+        'lead_id' => $holdCancelledId,
+        'department_id' => $parcelDeptId,
+        'agent_id' => $agentId,
+        'to_number' => '+918421474201',
+        'status' => 'completed',
+        'duration_seconds' => 35,
+        'started_at' => '2026-12-26 04:50:00',
+    ]);
+
+    // 7) Hold non-CRM lead that got answered and classified as All Done
+    $holdAllDoneId = (int) $c->ingestionService->ingest([
+        'name' => 'Kamlesh Hold AllDone',
+        'phone' => '8421474202',
+        'source' => 'Other Data',
+        'department' => 'Parcel',
+        'department_stage' => 'Hold',
+        'custom_fields' => [
+            'parcel_status' => 'Hold',
+            'lead_type' => 'Hold',
+        ],
+    ], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'All Done', call_status = 'Call Received', call_duration = 48, created_at = '2026-12-26 03:00:00' WHERE id = ?")->execute([$holdAllDoneId]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'hold_done_call',
+        'lead_id' => $holdAllDoneId,
+        'department_id' => $parcelDeptId,
+        'agent_id' => $agentId,
+        'to_number' => '+918421474202',
+        'status' => 'completed',
+        'duration_seconds' => 48,
+        'started_at' => '2026-12-26 05:00:00',
+    ]);
+
+    // 7b) Hold lead marked Delivered -> stays inside Parcel Hold under DELIVERY DONE
+    $holdDeliveredId = (int) $c->ingestionService->ingest([
+        'name' => 'Pankaj Hold Delivered',
+        'phone' => '8421474203',
+        'source' => 'Other Data',
+        'department' => 'Parcel',
+        'department_stage' => 'Hold',
+        'custom_fields' => [
+            'parcel_status' => 'Hold',
+            'lead_type' => 'Hold',
+        ],
+    ], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Delivered', call_status = 'Call Received', call_duration = 39, created_at = '2026-12-26 03:05:00' WHERE id = ?")->execute([$holdDeliveredId]);
+
+    // Verify Parcel On the Way default page (/department?name=Parcel)
+    $otwPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel'], [], [], []));
+    $t->assertSame(200, $otwPage->status());
+    $otwHtml = $otwPage->body();
+    $otwMain = explode('<main class="content-area">', $otwHtml, 2)[1] ?? $otwHtml;
+    $t->assertTrue(!str_contains($otwMain, 'All Parcel'), 'Parcel On the Way must NOT show All Parcel tab');
+    $t->assertTrue(!str_contains($otwMain, 'sub_type=Hold'), 'Parcel On the Way main workspace must NOT link Hold switcher tab');
+    preg_match('/<span>From CRM<\/span>\s*<span class="la-pill-cnt">(\d+)<\/span>/', $otwMain, $otwCrmM);
+    $t->assertSame(2, (int) ($otwCrmM[1] ?? -1), 'Parcel On the Way From CRM pill must count only On the Way CRM leads (2, not 4)');
+    $t->assertTrue(!str_contains($otwMain, '>Hold ('), 'Parcel On the Way dropdown must NOT include Hold stage');
+    $t->assertTrue(str_contains($otwHtml, 'Mukesh Jaiswal Test') && !str_contains($otwHtml, 'Manjunatha Hold Uncalled'), 'Parcel On the Way list must exclude Hold leads');
+
+    preg_match_all('/<a class="hr-report-metric[^"]*" href="([^"]+)">\s*<div class="hr-report-label[^"]*">([^<]+)<\/div>\s*<div class="hr-report-value">(\d+)<\/div>/s', $otwHtml, $otwCards, PREG_SET_ORDER);
+    $otwMap = [];
+    foreach ($otwCards as $card) {
+        $label = trim($card[2]);
+        $val = (int) $card[3];
+        $otwMap[$label] = $val;
+        parse_str((string) parse_url(html_entity_decode($card[1], ENT_QUOTES), PHP_URL_QUERY), $q);
+        $subPage = $kernel->handle(new Request('GET', '/department', $q, [], [], []));
+        $t->assertSame(200, $subPage->status());
+        $t->assertTrue(str_contains($subPage->body(), $val . ' matching record(s)'), "OTW card '{$label}' ({$val}) must match opened list count");
+    }
+    $t->assertSame(6, $otwMap['TOTAL ON THE WAY'] ?? -1);
+    $t->assertSame(2, $otwMap['LOCATION CHANGED'] ?? -1);
+    $t->assertSame(3, $otwMap['CALL RECEIVED'] ?? -1);
+    $t->assertSame(3, $otwMap['CALL NOT RECEIVED'] ?? -1);
+    $t->assertSame(0, $otwMap['ORDER CANCELLED'] ?? -1);
+    $t->assertSame(1, $otwMap['OTHER PROBLEM'] ?? -1);
+    $t->assertSame(1, $otwMap['ALL DONE NO PROBLEM'] ?? -1);
+    $t->assertSame(1, $otwMap['DELIVERY DONE'] ?? -1);
+    $t->assertTrue(str_contains($otwMain, '>All Done (1)<') && str_contains($otwMain, '>Delivered (1)<') && str_contains($otwMain, '>Other Problem (1)<'), 'OTW dropdown counts must match card counts');
+    $t->assertSame(
+        $otwMap['TOTAL ON THE WAY'],
+        ($otwMap['CALL RECEIVED'] ?? 0) + ($otwMap['CALL NOT RECEIVED'] ?? 0),
+        'OTW Total must equal Call Received + Call Not Received'
+    );
+    $t->assertSame(
+        $otwMap['CALL RECEIVED'],
+        ($otwMap['ORDER CANCELLED'] ?? 0) + ($otwMap['OTHER PROBLEM'] ?? 0) + ($otwMap['ALL DONE NO PROBLEM'] ?? 0) + ($otwMap['DELIVERY DONE'] ?? 0),
+        'OTW Call Received must equal sum of outcome cards'
+    );
+
+    // Verify Parcel Hold page (/department?name=Parcel&sub_type=Hold)
+    $holdPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'sub_type' => 'Hold'], [], [], []));
+    $t->assertSame(200, $holdPage->status());
+    $holdHtml = $holdPage->body();
+    $holdMain = explode('<main class="content-area">', $holdHtml, 2)[1] ?? $holdHtml;
+    $t->assertTrue(!str_contains($holdMain, 'All Parcel'), 'Parcel Hold must NOT show All Parcel tab');
+    $t->assertTrue(!str_contains($holdMain, 'sub_type=On'), 'Parcel Hold main workspace must NOT link On the Way switcher tab');
+    preg_match('/<span>From CRM<\/span>\s*<span class="la-pill-cnt">(\d+)<\/span>/', $holdMain, $holdCrmM);
+    $t->assertSame(2, (int) ($holdCrmM[1] ?? -1), 'Parcel Hold From CRM pill must count only Hold CRM leads (2)');
+    $t->assertTrue(!str_contains($holdMain, '>On the Way ('), 'Parcel Hold dropdown must NOT include On the Way stage');
+    $t->assertTrue(
+        str_contains($holdHtml, 'Manjunatha Hold Uncalled') && str_contains($holdHtml, 'Satish Hold Cancelled') && str_contains($holdHtml, 'Kamlesh Hold AllDone') && !str_contains($holdHtml, 'Mukesh Jaiswal Test'),
+        'Parcel Hold must include all Hold leads (even after post-call stage transitions) and exclude On the Way leads'
+    );
+
+    preg_match_all('/<a class="hr-report-metric[^"]*" href="([^"]+)">\s*<div class="hr-report-label[^"]*">([^<]+)<\/div>\s*<div class="hr-report-value">(\d+)<\/div>/s', $holdHtml, $holdCards, PREG_SET_ORDER);
+    $holdMap = [];
+    foreach ($holdCards as $card) {
+        $label = trim($card[2]);
+        $val = (int) $card[3];
+        $holdMap[$label] = $val;
+        parse_str((string) parse_url(html_entity_decode($card[1], ENT_QUOTES), PHP_URL_QUERY), $q);
+        $subPage = $kernel->handle(new Request('GET', '/department', $q, [], [], []));
+        $t->assertSame(200, $subPage->status());
+        $t->assertTrue(str_contains($subPage->body(), $val . ' matching record(s)'), "Hold card '{$label}' ({$val}) must match opened list count");
+    }
+    $t->assertSame(4, $holdMap['TOTAL HOLD'] ?? -1);
+    $t->assertSame(3, $holdMap['CALL RECEIVED'] ?? -1);
+    $t->assertSame(1, $holdMap['CALL NOT RECEIVED'] ?? -1);
+    $t->assertSame(1, $holdMap['ORDER CANCELLED'] ?? -1);
+    $t->assertSame(0, $holdMap['OTHER PROBLEM'] ?? -1);
+    $t->assertSame(1, $holdMap['ALL DONE NO PROBLEM'] ?? -1);
+    $t->assertSame(1, $holdMap['DELIVERY DONE'] ?? -1);
+    $t->assertTrue(str_contains($holdMain, '>Delivered (1)<') && str_contains($holdMain, '>Order Cancelled (1)<'), 'Hold dropdown counts must match card counts');
+
+    // Verify date-filtered OTW view keeps equations exact and CSV export matches filtered count
+    $otwDatePage = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'date_from' => '2026-12-26', 'date_to' => '2026-12-26'], [], [], []));
+    $t->assertSame(200, $otwDatePage->status());
+    $t->assertTrue(str_contains($otwDatePage->body(), '6 matching record(s)'), 'Date-filtered OTW total must remain exact');
+    $otwDelCsv = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'stage' => 'Delivered', 'export' => 'csv'], [], [], []));
+    ob_start();
+    $otwDelCsv->send();
+    $otwDelCsvBody = (string) ob_get_clean();
+    $t->assertTrue(str_contains($otwDelCsvBody, 'Vikas OTW Delivered') && !str_contains($otwDelCsvBody, 'Pankaj Hold Delivered'), 'OTW Delivered CSV must stay strictly isolated from Hold Delivered');
+    $t->assertSame(
+        $holdMap['TOTAL HOLD'],
+        ($holdMap['CALL RECEIVED'] ?? 0) + ($holdMap['CALL NOT RECEIVED'] ?? 0),
+        'Hold Total must equal Call Received + Call Not Received'
+    );
+    $t->assertSame(
+        $holdMap['CALL RECEIVED'],
+        ($holdMap['ORDER CANCELLED'] ?? 0) + ($holdMap['OTHER PROBLEM'] ?? 0) + ($holdMap['ALL DONE NO PROBLEM'] ?? 0) + ($holdMap['DELIVERY DONE'] ?? 0),
+        'Hold Call Received must equal sum of outcome cards'
+    );
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

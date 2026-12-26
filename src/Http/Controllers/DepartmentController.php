@@ -250,7 +250,7 @@ final class DepartmentController
         if ($deptName === 'Sales' && !in_array($subType, StageCatalog::SALES_TYPES, true)) {
             $subType = '';
         } elseif ($deptName === 'Parcel' && !in_array($subType, StageCatalog::PARCEL_TYPES, true)) {
-            $subType = '';
+            $subType = 'On the Way';
         } elseif ($deptName === 'Feedback' && !in_array($subType, StageCatalog::FEEDBACK_TYPES, true)) {
             $subType = '';
         } elseif ($deptName === 'Final Customer Sales' && !in_array($subType, StageCatalog::FINAL_SALES_TYPES, true)) {
@@ -467,7 +467,14 @@ final class DepartmentController
         );
         $crmLeadsCount = $deptName === 'HR Calling'
             ? $this->c->leadRepo->countForFilter(['hr_calling_activity' => $deptId, 'origin' => 'crm'])
-            : $this->c->leadRepo->countCrmLeads($deptId);
+            : $this->c->leadRepo->countForFilter(array_merge($filters, [
+                'stage' => '',
+                'origin' => 'crm',
+                'crm_only' => true,
+                'date_preset' => '',
+                'date_from' => '',
+                'date_to' => '',
+            ]));
         $crmSummary = $crmOnly
             ? $this->c->leadRepo->crmSummaryCounts($deptId, $filters, $deptName === 'HR Calling')
             : [];
@@ -492,7 +499,6 @@ final class DepartmentController
             : [];
         $typeCounts = [];
         $typeList = match ($deptName) {
-            'Parcel' => ['', 'On the Way', 'Hold'],
             'Sales' => ['', 'Sales Customer', 'Failed Payment'],
             'Feedback' => ['', 'Feedback', 'Complaints'],
             'Final Customer Sales' => ['', 'B2B', 'B2C'],

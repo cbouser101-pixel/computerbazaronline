@@ -173,9 +173,9 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
     $gridCls = 'hr-report-grid hr-report-grid-7';
 } elseif ($subType === 'Hold') {
     $cards = [
-        ['TOTAL HOLD', $totalData, 'Hold parcel orders', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
-        ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
-        ['CALL NOT RECEIVED', $notReceived, $periodLabel . ' · not answered', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
+        ['TOTAL HOLD', $totalData, 'Received + Not Received', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
+        ['CALL RECEIVED', $callReceived, 'Cancelled + Problem + All Done + Delivered', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
+        ['CALL NOT RECEIVED', $notReceived, $periodLabel . ' · unanswered / failed / pending', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
         ['ORDER CANCELLED', $orderCancelled, 'Cancelled parcels', 'red', $buildUrl(['stage' => 'Order Cancelled']), $stageFilter === 'Order Cancelled'],
         ['OTHER PROBLEM', $otherProblem, 'Delivery / courier issue', 'rose', $buildUrl(['stage' => 'Other Problem']), $stageFilter === 'Other Problem'],
         ['ALL DONE NO PROBLEM', $allDone, 'Resolved / no issue', 'green', $buildUrl(['stage' => 'All Done']), $stageFilter === 'All Done'],
@@ -184,10 +184,10 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
     $gridCls = 'hr-report-grid hr-report-grid-7';
 } else {
     $cards = [
-        ['TOTAL ON THE WAY', $totalData, ($subType !== '' ? $subType : 'On the Way & Hold') . ' parcels', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
+        ['TOTAL ON THE WAY', $totalData, 'Received + Not Received', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
         ['LOCATION CHANGED', $locationChangedCount, 'Old → New hub updated', 'blue', $buildUrl(['stage' => 'Location Changed']), $stageFilter === 'Location Changed'],
-        ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
-        ['CALL NOT RECEIVED', $notReceived, $periodLabel . ' · not answered', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
+        ['CALL RECEIVED', $callReceived, 'Cancelled + Problem + All Done + Delivered', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
+        ['CALL NOT RECEIVED', $notReceived, $periodLabel . ' · unanswered / failed / pending', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
         ['ORDER CANCELLED', $orderCancelled, 'Cancelled parcels', 'red', $buildUrl(['stage' => 'Order Cancelled']), $stageFilter === 'Order Cancelled'],
         ['OTHER PROBLEM', $otherProblem, 'Delivery / courier issue', 'rose', $buildUrl(['stage' => 'Other Problem']), $stageFilter === 'Other Problem'],
         ['ALL DONE NO PROBLEM', $allDone, 'Resolved / no issue', 'green', $buildUrl(['stage' => 'All Done']), $stageFilter === 'All Done'],
@@ -225,17 +225,13 @@ $typeTabs = match (true) {
         'On the Way' => ['label' => 'On the Way', 'cnt' => (int) ($typeCounts['On the Way'] ?? 0)],
         'Old' => ['label' => 'Old', 'cnt' => (int) ($typeCounts['Old'] ?? 0)],
     ],
-    $isFailedPayment || $isRto => [],
+    $isFailedPayment || $isRto || $deptName === 'Parcel' => [],
     $isSales => [
         '' => ['label' => 'All Sales', 'cnt' => (int) ($typeCounts[''] ?? 0)],
         'Sales Customer' => ['label' => 'Sales Customer', 'cnt' => (int) ($typeCounts['Sales Customer'] ?? 0)],
         'Failed Payment' => ['label' => 'Failed Payment', 'cnt' => (int) ($typeCounts['Failed Payment'] ?? 0)],
     ],
-    default => [
-        '' => ['label' => 'All Parcel', 'cnt' => (int) ($typeCounts[''] ?? 0)],
-        'On the Way' => ['label' => 'On the Way', 'cnt' => (int) ($typeCounts['On the Way'] ?? 0)],
-        'Hold' => ['label' => 'Hold', 'cnt' => (int) ($typeCounts['Hold'] ?? 0)],
-    ],
+    default => [],
 };
 foreach ($typeTabs as $typeKey => &$typeMeta) {
     $typeMeta['cnt'] = (int) ($typeCounts[$typeKey] ?? 0);
@@ -243,6 +239,11 @@ foreach ($typeTabs as $typeKey => &$typeMeta) {
 unset($typeMeta);
 
 $stageOptions = StageCatalog::stagesFor($deptName);
+if ($deptName === 'Parcel') {
+    $stageOptions = $subType === 'Hold'
+        ? array_values(array_diff($stageOptions, ['On the Way', 'Location Changed']))
+        : array_values(array_diff($stageOptions, ['Hold']));
+}
 ?>
 <div class="la-workspace" data-live-calls-root="1" data-dept="<?= $e($deptName) ?>" data-department="<?= $e($deptName) ?>" data-agent-id="<?= $e($boundAgentId) ?>" data-version="<?= $e((string) ($liveSig['version'] ?? '')) ?>" data-can-sync="<?= $canLaunch ? '1' : '0' ?>">
 
@@ -304,7 +305,8 @@ $stageOptions = StageCatalog::stagesFor($deptName);
                 </optgroup>
                 <optgroup label="Queue &amp; Call Filters">
                     <?php foreach ($filterCounts as $filterStage => $filterCount):
-                        if ($filterStage === 'total' || in_array($filterStage, $stageOptions, true)) { continue; } ?>
+                        if ($filterStage === 'total' || in_array($filterStage, $stageOptions, true)) { continue; }
+                        if ($deptName === 'Parcel' && (($subType === 'Hold' && in_array($filterStage, ['On the Way', 'Location Changed'], true)) || ($subType !== 'Hold' && $filterStage === 'Hold'))) { continue; } ?>
                         <option value="<?= $e($filterStage) ?>" <?= $stageFilter === $filterStage ? 'selected' : '' ?>><?= $e($filterStage) ?> (<?= (int) $filterCount ?>)</option>
                     <?php endforeach; ?>
                 </optgroup>
@@ -337,8 +339,8 @@ $stageOptions = StageCatalog::stagesFor($deptName);
             </select>
             <button type="submit" class="btn btn-primary btn-sm">Filter</button>
             <a href="<?= $e($buildUrl(['export' => 'csv'])) ?>" class="btn btn-secondary btn-sm" data-no-spa download>Export CSV</a>
-            <?php if ($subType !== '' || $stageFilter !== '' || $sourceFilter !== '' || $originFilter !== '' || $datePreset !== '' || $dateFrom !== '' || $dateTo !== '' || $search !== ''): ?>
-                <a href="/department?name=<?= rawurlencode($deptName) ?>" class="btn btn-secondary btn-sm">Reset</a>
+            <?php if (($deptName !== 'Parcel' && $subType !== '') || $stageFilter !== '' || $sourceFilter !== '' || $originFilter !== '' || $datePreset !== '' || $dateFrom !== '' || $dateTo !== '' || $search !== ''): ?>
+                <a href="/department?name=<?= rawurlencode($deptName) ?><?= $deptName === 'Parcel' && $subType !== '' ? '&sub_type=' . rawurlencode($subType) : '' ?>" class="btn btn-secondary btn-sm">Reset</a>
             <?php endif; ?>
         </form>
     </search>
