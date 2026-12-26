@@ -820,14 +820,35 @@ final class VozonSyncService
         $leadId = null;
 
         if ($phoneE164 !== null) {
+            if ($existingCall === null && $deptName !== '') {
+                if (strcasecmp($deptName, 'Sales') === 0) {
+                    $resetStmt = $this->db->pdo()->query("SELECT `setting_value` FROM `system_settings` WHERE `setting_key` = 'sales_reset_after_utc' LIMIT 1");
+                    $salesResetAfter = $resetStmt ? trim((string) ($resetStmt->fetchColumn() ?: '')) : '';
+                    if ($salesResetAfter !== '' && $startedUtc < $salesResetAfter) {
+                        return ['created' => false, 'updated' => false];
+                    }
+                } elseif (strcasecmp($deptName, 'Parcel') === 0) {
+                    $pResetStmt = $this->db->pdo()->query("SELECT `setting_value` FROM `system_settings` WHERE `setting_key` = 'parcel_reset_after_utc' LIMIT 1");
+                    $parcelResetAfter = $pResetStmt ? trim((string) ($pResetStmt->fetchColumn() ?: '')) : '';
+                    if ($parcelResetAfter !== '' && $startedUtc < $parcelResetAfter) {
+                        return ['created' => false, 'updated' => false];
+                    }
+                }
+            }
+
             $metaLeadId = isset($metadata['leadId']) && (int) $metadata['leadId'] > 0
                 ? (int) $metadata['leadId']
                 : (int) ($existingCall['lead_id'] ?? 0);
+            $matchedByMeta = false;
             $existingLead = $metaLeadId > 0 ? $this->leads->findById($metaLeadId) : null;
+            if ($existingLead !== null) {
+                $matchedByMeta = true;
+            }
             // A stale provider lead ID must never attach a call to another number.
             if ($existingLead !== null
                 && PhoneNormalizer::toE164((string) $existingLead['phone_e164']) !== $phoneE164) {
                 $existingLead = null;
+                $matchedByMeta = false;
             }
             if ($existingLead !== null && $deptId !== null && (int) $existingLead['department_id'] !== $deptId) {
                 // Only keep cross-dept match if HR Calling lead moved into HR Interview
@@ -835,6 +856,7 @@ final class VozonSyncService
                 $isHrInterview = $hrIntDept !== null && (int) $existingLead['department_id'] === (int) $hrIntDept['id'];
                 if (!$isHrInterview) {
                     $existingLead = null;
+                    $matchedByMeta = false;
                 }
             }
             if ($existingLead === null) {
@@ -868,6 +890,20 @@ final class VozonSyncService
                 }
                 $existingDept = $this->departments->findById($existingDeptId);
                 $existingDeptName = $existingDept ? (string) $existingDept['name'] : '';
+
+                // Never attach an older Vozon call onto a newer Parcel order created after that call ran.
+                if ($existingCall === null && !$matchedByMeta && strcasecmp($existingDeptName, 'Parcel') === 0) {
+                    $pResetStmt2 = $this->db->pdo()->query("SELECT `setting_value` FROM `system_settings` WHERE `setting_key` = 'parcel_reset_after_utc' LIMIT 1");
+                    $parcelResetAfter2 = $pResetStmt2 ? trim((string) ($pResetStmt2->fetchColumn() ?: '')) : '';
+                    if ($parcelResetAfter2 !== '' && $startedUtc < $parcelResetAfter2) {
+                        return ['created' => false, 'updated' => false];
+                    }
+                    $startedTs = strtotime($startedUtc);
+                    $leadCreatedTs = strtotime((string) ($existingLead['created_at'] ?? ''));
+                    if ($startedTs !== false && $leadCreatedTs !== false && $startedTs < ($leadCreatedTs - 60)) {
+                        return ['created' => false, 'updated' => false];
+                    }
+                }
 
                 $existingName = trim((string) $existingLead['name']);
                 $isPlaceholder = CallClassifier::validContactName($existingName) === '';

@@ -5771,5 +5771,96 @@ $t->run('Migration 021 removes orphan Vozon ghost Parcel leads while keeping CRM
     $t->assertSame(2, (int) $pdo->query("SELECT COUNT(*) FROM leads WHERE department_id = {$parcelId}")->fetchColumn(), 'Morning pre-cleanup Parcel Vozon call must not resurrect ghost lead');
 });
 
+$t->run('VozonSyncService and Migration 022 prevent old Vozon calls from attaching to new Parcel Hold/On the Way orders', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents[] = ['id' => 'ag_parcel_22', 'name' => 'PARCEL ON WEY/HOLD', 'status' => 'Live', 'phone' => '+918064272250'];
+    $vozon->phoneNumbers[] = ['id' => 'pn_p22', 'number' => '+918064272250', 'direction' => 'Both', 'agent_id' => 'ag_parcel_22', 'agent_name' => 'PARCEL ON WEY/HOLD', 'status' => 'Ready'];
+    [$c] = makeTestContainer($root, $vozon);
+    $pdo = $c->db->pdo();
+
+    $parcelId = (int) $c->deptRepo->findByName('Parcel')['id'];
+    $c->deptRepo->updateSettings($parcelId, '09:00', '18:00', 'ag_parcel_22', true);
+
+    $uid = $c->userRepo->create('mig22_admin', 'mig22@test.local', 'Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $apiKey = $c->apiKeyRepo->create('Parcel PreCall Test', $parcelId, 'Client CRM', ['leads:ingest'], 120, $uid);
+
+    // 1. New Parcel Hold order created just now; Vozon already has 5 morning failed calls (8h earlier) for same phone
+    $holdRes = $c->ingestionService->ingest([
+        'name' => 'SHASHIKANT PATIL',
+        'phone' => '8275591577',
+        'department' => 'Parcel',
+        'external_id' => 'parcel:hold:4449',
+        'custom_fields' => ['parcel_status' => 'Hold', 'order_id' => 'HOLD-4449'],
+    ], false, null, 'crm', '', (int) $apiKey['id'], 'crm');
+    $t->assertTrue($holdRes['ok']);
+    $holdLeadId = (int) $holdRes['lead_id'];
+
+    $oldMorningIso = gmdate('Y-m-d\TH:i:s\Z', time() - 28800);
+    $vozon->listedCallsByAgent['ag_parcel_22'] = [
+        [
+            'id' => 'old_morning_fail_1',
+            'agentId' => 'ag_parcel_22',
+            'status' => 'failed',
+            'durationSeconds' => 6,
+            'callerNumber' => '+918064272250',
+            'calledNumber' => '+918275591577',
+            'startedAt' => $oldMorningIso,
+        ],
+    ];
+    $c->syncService->syncIncremental(true);
+
+    $afterSync = $c->leadRepo->findById($holdLeadId);
+    $t->assertSame('Pending Call', (string) ($afterSync['call_status'] ?? ''), 'Old morning Vozon call must not overwrite brand-new Parcel Hold lead status');
+    $t->assertSame(0, (int) $pdo->query("SELECT COUNT(*) FROM calls WHERE lead_id = {$holdLeadId}")->fetchColumn(), 'Old morning Vozon call must not attach to new Parcel Hold lead');
+
+    // 2. Simulate pre-022 polluted lead + legitimate post-creation lead and run Migration 022
+    $oldMorningUtc = gmdate('Y-m-d H:i:s', time() - 28800);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'old_morning_fail_polluted',
+        'lead_id' => $holdLeadId,
+        'department_id' => $parcelId,
+        'agent_id' => 'ag_parcel_22',
+        'to_number' => '+918275591577',
+        'status' => 'failed',
+        'duration_sec' => 6,
+        'started_at' => $oldMorningUtc,
+    ]);
+    $pdo->prepare("UPDATE leads SET call_status = 'Not Received', vozon_call_id = 'old_morning_fail_polluted', call_duration = 6 WHERE id = ?")
+        ->execute([$holdLeadId]);
+
+    $legitRes = $c->ingestionService->ingest([
+        'name' => 'SANDIP LEGIT',
+        'phone' => '7698026822',
+        'department' => 'Parcel',
+        'external_id' => 'parcel:way:3915',
+        'custom_fields' => ['parcel_status' => 'On the Way', 'order_id' => 'WAY-3915'],
+    ], false, null, 'crm', '', (int) $apiKey['id'], 'crm');
+    $legitId = (int) $legitRes['lead_id'];
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'legit_parcel_call_1',
+        'lead_id' => $legitId,
+        'department_id' => $parcelId,
+        'agent_id' => 'ag_parcel_22',
+        'to_number' => '+917698026822',
+        'status' => 'completed',
+        'duration_sec' => 25,
+        'started_at' => gmdate('Y-m-d H:i:s', time() + 60),
+    ]);
+    $pdo->prepare("UPDATE leads SET call_status = 'Call Received', department_stage = 'All Done', vozon_call_id = 'legit_parcel_call_1' WHERE id = ?")
+        ->execute([$legitId]);
+
+    $pdo->exec("DELETE FROM schema_migrations WHERE version = '022_strip_pre_reset_parcel_calls'");
+    $c->db->migrate($root . '/database/migrations');
+
+    $repairedHold = $c->leadRepo->findById($holdLeadId);
+    $t->assertSame('Pending Call', (string) ($repairedHold['call_status'] ?? ''), 'Migration 022 must reset polluted Hold lead back to Pending Call');
+    $t->assertSame('', (string) ($repairedHold['vozon_call_id'] ?? ''), 'Migration 022 must clear old vozon_call_id on polluted Hold lead');
+    $t->assertSame(0, (int) $pdo->query("SELECT COUNT(*) FROM calls WHERE lead_id = {$holdLeadId}")->fetchColumn(), 'Migration 022 must remove pre-creation calls');
+
+    $preservedLegit = $c->leadRepo->findById($legitId);
+    $t->assertSame('All Done', (string) ($preservedLegit['department_stage'] ?? ''), 'Migration 022 must preserve legitimate post-creation Parcel calls');
+    $t->assertSame(1, (int) $pdo->query("SELECT COUNT(*) FROM calls WHERE lead_id = {$legitId}")->fetchColumn());
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);
