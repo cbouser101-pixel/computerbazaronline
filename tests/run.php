@@ -5690,5 +5690,86 @@ $t->run('Migration 020 clears pre-26-Dec historical Parcel data while keeping 26
     $t->assertSame(1, (int) $pdo->query("SELECT COUNT(*) FROM leads WHERE department_id = {$parcelId}")->fetchColumn(), 'Pre-reset Parcel Vozon call must not resurrect lead');
 });
 
+$t->run('Migration 021 removes orphan Vozon ghost Parcel leads while keeping CRM/manual leads and blocking morning Vozon re-import', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents[] = ['id' => 'ag_parcel_21', 'name' => 'PARCEL ON WEY/HOLD', 'status' => 'Live', 'phone' => '+918064272250'];
+    $vozon->phoneNumbers[] = ['id' => 'pn_p21', 'number' => '+918064272250', 'direction' => 'Both', 'agent_id' => 'ag_parcel_21', 'agent_name' => 'PARCEL ON WEY/HOLD', 'status' => 'Ready'];
+    [$c] = makeTestContainer($root, $vozon);
+    $pdo = $c->db->pdo();
+
+    $parcelDept = $c->deptRepo->findByName('Parcel');
+    $parcelId = (int) $parcelDept['id'];
+    $c->deptRepo->updateSettings($parcelId, '09:00', '18:00', 'ag_parcel_21', true);
+    $hrId = (int) $c->deptRepo->findByName('HR Calling')['id'];
+
+    $uid = $c->userRepo->create('mig21_admin', 'mig21@test.local', 'Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $apiKey = $c->apiKeyRepo->create('Parcel Ghost Test', $parcelId, 'Client CRM', ['leads:ingest'], 120, $uid);
+    $crmRes = $c->ingestionService->ingest([
+        'name' => 'Real CRM Parcel',
+        'phone' => '9876545201',
+        'department' => 'Parcel',
+        'external_id' => 'parcel:real:201',
+        'custom_fields' => ['parcel_status' => 'On the Way', 'order_id' => 'ORD-201'],
+    ], false, null, 'crm', '', (int) $apiKey['id'], 'crm');
+    $t->assertTrue($crmRes['ok']);
+    $crmLeadId = (int) $crmRes['lead_id'];
+
+    $manualRes = $c->ingestionService->ingest([
+        'name' => 'Manual Parcel Order',
+        'phone' => '9876545202',
+        'department' => 'Parcel',
+        'source' => 'Other Data',
+        'ai_notes' => 'Manual Entry',
+        'custom_fields' => ['parcel_status' => 'Hold', 'order_id' => 'MAN-202'],
+    ], false, $uid, 'admin', '', null, 'manual');
+    $t->assertTrue($manualRes['ok']);
+    $manualLeadId = (int) $manualRes['lead_id'];
+
+    $morningUtcIso = gmdate('Y-m-d\TH:i:s\Z', time() - 3600);
+    $morningUtc = gmdate('Y-m-d H:i:s', time() - 3600);
+    // Vozon-reimported ghost lead (like 10:42 AM IST morning call)
+    $ghostId = $c->leadRepo->create([
+        'department_id' => $parcelId, 'source' => 'Other Data', 'name' => 'NIVRUTI GHOST',
+        'phone_raw' => '9881534121', 'phone_e164' => '+919881534121', 'department_stage' => 'On the Way',
+        'vozon_call_id' => 'ghost_call_1042', 'ai_notes' => 'Synced from Vozon',
+        'created_at' => $morningUtc,
+    ]);
+    $c->leadRepo->recordOrigin($ghostId, 'vozon', 'vozon:call:ghost_call_1042');
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'ghost_call_1042', 'lead_id' => $ghostId, 'department_id' => $parcelId,
+        'agent_id' => 'ag_parcel_21', 'status' => 'completed', 'started_at' => $morningUtc,
+    ]);
+
+    // Non-Parcel Vozon lead must stay untouched
+    $hrGhostId = $c->leadRepo->create([
+        'department_id' => $hrId, 'source' => 'Other Data', 'name' => 'HR Vozon Keep',
+        'phone_raw' => '9876545209', 'phone_e164' => '+919876545209', 'department_stage' => 'Pending Call',
+        'vozon_call_id' => 'hr_call_keep_1',
+    ]);
+    $c->leadRepo->recordOrigin($hrGhostId, 'vozon', 'vozon:call:hr_call_keep_1');
+
+    $pdo->exec("DELETE FROM schema_migrations WHERE version = '021_clear_parcel_vozon_ghosts'");
+    $c->db->migrate($root . '/database/migrations');
+
+    $t->assertSame(0, (int) $pdo->query("SELECT COUNT(*) FROM leads WHERE id = {$ghostId}")->fetchColumn(), 'Orphan Vozon Parcel ghost lead must be deleted');
+    $t->assertSame(0, (int) $pdo->query("SELECT COUNT(*) FROM calls WHERE provider_call_id = 'ghost_call_1042'")->fetchColumn(), 'Orphan Vozon Parcel ghost call must be deleted');
+    $t->assertSame(1, (int) $pdo->query("SELECT COUNT(*) FROM leads WHERE id = {$crmLeadId}")->fetchColumn(), 'Real CRM Parcel lead must survive');
+    $t->assertSame(1, (int) $pdo->query("SELECT COUNT(*) FROM leads WHERE id = {$manualLeadId}")->fetchColumn(), 'Manual Parcel lead must survive');
+    $t->assertSame(1, (int) $pdo->query("SELECT COUNT(*) FROM leads WHERE id = {$hrGhostId}")->fetchColumn(), 'Non-Parcel Vozon lead must survive');
+
+    // Re-syncing that earlier morning call (before migration time) must NOT resurrect the ghost lead
+    $vozon->listedCallsByAgent['ag_parcel_21'] = [[
+        'id' => 'ghost_call_1042',
+        'agentId' => 'ag_parcel_21',
+        'status' => 'completed',
+        'durationSeconds' => 3,
+        'callerNumber' => '+918064272250',
+        'calledNumber' => '+919881534121',
+        'startedAt' => $morningUtcIso,
+    ]];
+    $c->syncService->syncIncremental(true);
+    $t->assertSame(2, (int) $pdo->query("SELECT COUNT(*) FROM leads WHERE department_id = {$parcelId}")->fetchColumn(), 'Morning pre-cleanup Parcel Vozon call must not resurrect ghost lead');
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);
