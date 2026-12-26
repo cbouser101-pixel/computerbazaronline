@@ -942,13 +942,16 @@ final class VozonSyncService
                         $parcelStatusRaw = strtoupper(trim((string) ($structured['parcel_call_status'] ?? '')));
                         $mappedParcel = match ($parcelStatusRaw) {
                             'ALL DONE NO ANY PROBLEM', 'ALL DONE' => 'All Done',
-                            'OTHER PROBLEM' => 'Other Problem',
+                            'OTHER PROBLEM', 'CALL_RECEIVED', 'CALL RECEIVED' => 'Other Problem',
                             'ORDER CANCEL', 'ORDER CANCELLED' => 'Order Cancelled',
                             'DELIVERY DONE', 'DELIVERED' => 'Delivered',
                             default => '',
                         };
                         if ($mappedParcel !== '') {
                             $newStage = $mappedParcel;
+                        } elseif (in_array($mappedOutcome, ['Call Received', 'Not Interested'], true)
+                            && in_array($existingStage, ['', 'On the Way', 'Hold', 'Location Changed', 'Pending Call', 'Call Received'], true)) {
+                            $newStage = 'Other Problem';
                         }
                     }
                     $callSummary = isset($structured['summary']) && is_string($structured['summary']) ? $structured['summary'] : $notes;

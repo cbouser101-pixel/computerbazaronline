@@ -513,7 +513,9 @@ final class LeadRepository
             $clauses[] = '(NOT ' . $this->nonHrReceivedCondition() . ')';
         } elseif ($isParcelPartition && $stage === 'All Done') {
             $clauses[] = $this->parcelAllDoneSql();
-        } elseif ($isParcelPartition && in_array($stage, ['Order Cancelled', 'Other Problem', 'Delivered'], true)) {
+        } elseif ($isParcelPartition && $stage === 'Other Problem') {
+            $clauses[] = $this->parcelOtherProblemSql();
+        } elseif ($isParcelPartition && in_array($stage, ['Order Cancelled', 'Delivered'], true)) {
             $clauses[] = '(' . $this->nonHrReceivedCondition() . ' AND l.department_stage = ?)';
             $params[] = $stage;
         } elseif ($isSalesPartition && $stage === 'Order Done') {
@@ -1213,7 +1215,7 @@ final class LeadRepository
             ? ('(' . $this->nonHrReceivedCondition() . " AND l.department_stage = 'Order Cancelled')")
             : "l.department_stage = 'Order Cancelled'";
         $otherProblemExpr = $isParcelPartition
-            ? ('(' . $this->nonHrReceivedCondition() . " AND l.department_stage = 'Other Problem')")
+            ? $this->parcelOtherProblemSql()
             : "l.department_stage = 'Other Problem'";
         $deliveredExpr = $isParcelPartition
             ? ('(' . $this->nonHrReceivedCondition() . " AND l.department_stage = 'Delivered')")
@@ -1276,7 +1278,12 @@ final class LeadRepository
 
     private function parcelAllDoneSql(): string
     {
-        return '(' . $this->nonHrReceivedCondition() . " AND COALESCE(l.department_stage, '') NOT IN ('Order Cancelled', 'Other Problem', 'Delivered'))";
+        return '(' . $this->nonHrReceivedCondition() . " AND COALESCE(l.department_stage, '') = 'All Done')";
+    }
+
+    private function parcelOtherProblemSql(): string
+    {
+        return '(' . $this->nonHrReceivedCondition() . " AND COALESCE(l.department_stage, '') NOT IN ('Order Cancelled', 'All Done', 'Delivered'))";
     }
 
     private function locationChangedConditionSql(): string

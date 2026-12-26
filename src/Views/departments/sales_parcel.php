@@ -453,6 +453,11 @@ $boundStatus = (string) ($boundAgentObj['status'] ?? '');
                 } else {
                     $displayStatus = $callStatus !== '' ? $callStatus : ($stage !== '' ? $stage : 'Not Called');
                 }
+                $normCallBadge = strtoupper(str_replace(' ', '_', trim($callStatus)));
+                $normDisplayBadge = strtoupper(str_replace(' ', '_', trim($displayStatus)));
+                if ($deptName === 'Parcel' && $normDisplayBadge === 'CALL_RECEIVED') {
+                    $displayStatus = 'Other Problem';
+                }
 
                 $statusClass = match ($displayStatus) {
                     'Call Received', 'Order Done', 'Final Customer Order', 'Interested', 'Today Final Order', 'Today Final', 'All Done', 'Delivered', 'Satisfied', 'Resolved', 'Agree to Order Receive' => 'pill-dot-success',
@@ -582,7 +587,7 @@ $boundStatus = (string) ($boundAgentObj['status'] ?? '');
                             <?php if ($leadTypeLabel !== '' && $leadTypeLabel !== $displayStatus): ?>
                                 <span class="badge badge-neutral"><?= $e($leadTypeLabel) ?></span>
                             <?php endif; ?>
-                            <?php if ($callStatus !== '' && $callStatus !== 'Pending Call' && $callStatus !== $displayStatus): ?>
+                            <?php if ($callStatus !== '' && $callStatus !== 'Pending Call' && $callStatus !== $displayStatus && !($deptName === 'Parcel' && $normCallBadge === 'CALL_RECEIVED')): ?>
                                 <span class="badge badge-info"><?= $e($callStatus) ?></span>
                             <?php endif; ?>
                             <?php if ($dnc): ?>

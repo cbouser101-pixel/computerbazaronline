@@ -3150,7 +3150,7 @@ $t->run('Feedback result analysis uses customer context and Parcel AI does not i
     }, $c->interviewRepo);
     $t->assertSame(2, $analysis->processPending(10));
     $t->assertSame('Satisfied', $c->leadRepo->findById($feedbackId)['department_stage']);
-    $t->assertSame('On the Way', $c->leadRepo->findById($parcelId)['department_stage']);
+    $t->assertSame('Other Problem', $c->leadRepo->findById($parcelId)['department_stage']);
     $t->assertSame(0, (int) $c->db->pdo()->query('SELECT COUNT(*) FROM interviews')->fetchColumn());
     $t->assertTrue(str_contains(implode(' ', $prompts), 'Feedback customer phone call'));
     $t->assertTrue(str_contains(implode(' ', $prompts), 'Parcel customer phone call'));
@@ -5244,7 +5244,7 @@ $t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equation
         'started_at' => '2026-12-26 04:30:00',
     ]);
 
-    // 4) Answered On the Way -> Call Received (unresolved stage yet => counts under ALL DONE NO PROBLEM)
+    // 4) Answered On the Way -> Explicit All Done (counts under ALL DONE NO PROBLEM)
     $otwAllDoneId = (int) $c->ingestionService->ingest([
         'name' => 'Dinesh OTW AllDone',
         'phone' => '9893369615',
@@ -5256,7 +5256,7 @@ $t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equation
             'lead_type' => 'On the Way',
         ],
     ], false)['lead_id'];
-    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Call Received', call_status = 'Call Received', call_duration = 52, created_at = '2026-12-26 02:30:00' WHERE id = ?")->execute([$otwAllDoneId]);
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'All Done', call_status = 'Call Received', call_duration = 52, created_at = '2026-12-26 02:30:00' WHERE id = ?")->execute([$otwAllDoneId]);
     $c->callRepo->upsertByProviderCallId([
         'provider_call_id' => 'otw_done_call',
         'lead_id' => $otwAllDoneId,
@@ -5266,6 +5266,30 @@ $t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equation
         'status' => 'completed',
         'duration_seconds' => 52,
         'started_at' => '2026-12-26 04:40:00',
+    ]);
+
+    // 4c) Answered On the Way -> Unclear Call Received (CALL_RECEIVED must render/count as Other Problem, never Call Received card badge or All Done)
+    $otwUnclearId = (int) $c->ingestionService->ingest([
+        'name' => 'Ramesh OTW Unclear',
+        'phone' => '9893369618',
+        'source' => 'Other Data',
+        'department' => 'Parcel',
+        'department_stage' => 'On the Way',
+        'custom_fields' => [
+            'parcel_status' => 'On the Way',
+            'lead_type' => 'On the Way',
+        ],
+    ], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Call Received', call_status = 'Call Received', call_duration = 28, created_at = '2026-12-26 02:32:00' WHERE id = ?")->execute([$otwUnclearId]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'otw_unclear_call',
+        'lead_id' => $otwUnclearId,
+        'department_id' => $parcelDeptId,
+        'agent_id' => $agentId,
+        'to_number' => '+919893369618',
+        'status' => 'completed',
+        'duration_seconds' => 28,
+        'started_at' => '2026-12-26 04:42:00',
     ]);
 
     // 4b) Answered On the Way -> Delivered (DELIVERY DONE)
@@ -5394,15 +5418,16 @@ $t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equation
         $t->assertSame(200, $subPage->status());
         $t->assertTrue(str_contains($subPage->body(), $val . ' matching record(s)'), "OTW card '{$label}' ({$val}) must match opened list count");
     }
-    $t->assertSame(6, $otwMap['TOTAL ON THE WAY'] ?? -1);
+    $t->assertSame(7, $otwMap['TOTAL ON THE WAY'] ?? -1);
     $t->assertSame(2, $otwMap['LOCATION CHANGED'] ?? -1);
-    $t->assertSame(3, $otwMap['CALL RECEIVED'] ?? -1);
+    $t->assertSame(4, $otwMap['CALL RECEIVED'] ?? -1);
     $t->assertSame(3, $otwMap['CALL NOT RECEIVED'] ?? -1);
     $t->assertSame(0, $otwMap['ORDER CANCELLED'] ?? -1);
-    $t->assertSame(1, $otwMap['OTHER PROBLEM'] ?? -1);
+    $t->assertSame(2, $otwMap['OTHER PROBLEM'] ?? -1);
     $t->assertSame(1, $otwMap['ALL DONE NO PROBLEM'] ?? -1);
     $t->assertSame(1, $otwMap['DELIVERY DONE'] ?? -1);
-    $t->assertTrue(str_contains($otwMain, '>All Done (1)<') && str_contains($otwMain, '>Delivered (1)<') && str_contains($otwMain, '>Other Problem (1)<'), 'OTW dropdown counts must match card counts');
+    $t->assertTrue(str_contains($otwMain, '>All Done (1)<') && str_contains($otwMain, '>Delivered (1)<') && str_contains($otwMain, '>Other Problem (2)<'), 'OTW dropdown counts must match card counts');
+    $t->assertTrue(!str_contains($otwMain, '<i class="dot"></i> Call Received') && !str_contains($otwMain, 'CALL_RECEIVED'), 'Parcel cards must never render Call Received / CALL_RECEIVED status pill');
     $t->assertSame(
         $otwMap['TOTAL ON THE WAY'],
         ($otwMap['CALL RECEIVED'] ?? 0) + ($otwMap['CALL NOT RECEIVED'] ?? 0),
@@ -5452,7 +5477,7 @@ $t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equation
     // Verify date-filtered OTW view keeps equations exact and CSV export matches filtered count
     $otwDatePage = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'date_from' => '2026-12-26', 'date_to' => '2026-12-26'], [], [], []));
     $t->assertSame(200, $otwDatePage->status());
-    $t->assertTrue(str_contains($otwDatePage->body(), '6 matching record(s)'), 'Date-filtered OTW total must remain exact');
+    $t->assertTrue(str_contains($otwDatePage->body(), '7 matching record(s)'), 'Date-filtered OTW total must remain exact');
     $otwDelCsv = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'stage' => 'Delivered', 'export' => 'csv'], [], [], []));
     ob_start();
     $otwDelCsv->send();
@@ -5860,6 +5885,97 @@ $t->run('VozonSyncService and Migration 022 prevent old Vozon calls from attachi
     $preservedLegit = $c->leadRepo->findById($legitId);
     $t->assertSame('All Done', (string) ($preservedLegit['department_stage'] ?? ''), 'Migration 022 must preserve legitimate post-creation Parcel calls');
     $t->assertSame(1, (int) $pdo->query("SELECT COUNT(*) FROM calls WHERE lead_id = {$legitId}")->fetchColumn());
+});
+
+$t->run('Parcel CALL_RECEIVED and unclear answered calls map to Other Problem across Vozon sync, OpenAI analysis, KPIs and cards', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents[] = ['id' => 'ag_parcel_op', 'name' => 'PARCEL ON WEY/HOLD', 'status' => 'Live', 'phone' => '+918064272250'];
+    $vozon->phoneNumbers[] = ['id' => 'pn_pop', 'number' => '+918064272250', 'direction' => 'Both', 'agent_id' => 'ag_parcel_op', 'agent_name' => 'PARCEL ON WEY/HOLD', 'status' => 'Ready'];
+    [$c] = makeTestContainer($root, $vozon);
+
+    $parcelId = (int) $c->deptRepo->findByName('Parcel')['id'];
+    $c->deptRepo->updateSettings($parcelId, '09:00', '18:00', 'ag_parcel_op', true);
+
+    $lead1 = (int) $c->ingestionService->ingest([
+        'name' => 'Unclear Vozon Parcel',
+        'phone' => '9876546301',
+        'department' => 'Parcel',
+        'custom_fields' => ['parcel_status' => 'On the Way'],
+    ], false)['lead_id'];
+    $lead2 = (int) $c->ingestionService->ingest([
+        'name' => 'Unclear OpenAI Parcel',
+        'phone' => '9876546302',
+        'department' => 'Parcel',
+        'department_stage' => 'Hold',
+        'custom_fields' => ['parcel_status' => 'Hold', 'lead_type' => 'Hold'],
+    ], false)['lead_id'];
+
+    // 1. Vozon returns completed call with CALL_RECEIVED / no clear stage -> must map directly to Other Problem
+    $nowIso = gmdate('Y-m-d\TH:i:s\Z', time() + 60);
+    $vozon->listedCallsByAgent['ag_parcel_op'] = [
+        [
+            'id' => 'parcel_vz_call_received_1',
+            'agentId' => 'ag_parcel_op',
+            'status' => 'completed',
+            'durationSeconds' => 24,
+            'callerNumber' => '+918064272250',
+            'calledNumber' => '+919876546301',
+            'structuredOutput' => ['parcel_call_status' => 'CALL_RECEIVED'],
+            'metadata' => ['leadId' => (string) $lead1],
+            'startedAt' => $nowIso,
+        ],
+    ];
+    $c->syncService->syncIncremental(true);
+    $t->assertSame('Other Problem', (string) $c->leadRepo->findById($lead1)['department_stage'], 'Vozon CALL_RECEIVED must resolve to Other Problem');
+
+    // 2. OpenAI returns unclear / Call Received recommendation -> must resolve to Other Problem (never All Done or On the Way/Hold)
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'parcel_oa_unclear_2',
+        'lead_id' => $lead2,
+        'department_id' => $parcelId,
+        'agent_id' => 'ag_parcel_op',
+        'to_number' => '+919876546302',
+        'status' => 'completed',
+        'duration_sec' => 19,
+        'transcription' => "Assistant: Aapka parcel hold par hai.\nUser: Haan hello awaaz cut rahi hai",
+        'started_at' => gmdate('Y-m-d H:i:s', time() + 60),
+    ]);
+    $oa = new \LeadOps\Services\OpenAiCallAnalysisService(
+        $c->db->pdo(),
+        $c->logger,
+        'sk-test',
+        'gpt-4o-mini',
+        static fn (array $body): array => [
+            'status' => 'completed',
+            'output' => [[
+                'content' => [[
+                    'type' => 'output_text',
+                    'text' => json_encode([
+                        'summary' => 'Voice broke off; outcome unclear.',
+                        'interest' => 'unclear',
+                        'interview_ready' => 'unclear',
+                        'reason' => 'Unclear response',
+                        'candidate_name' => '',
+                        'city' => '',
+                        'branch' => '',
+                        'interview_notes' => '',
+                        'slot_agreed' => false,
+                        'interview_date' => '',
+                        'interview_time' => '',
+                        'recommended_stage' => 'Call Received',
+                        'feedback_status' => '',
+                    ]),
+                ]],
+            ]],
+        ],
+        $c->interviewRepo
+    );
+    $processed = $oa->processPending(5);
+    $t->assertSame(1, $processed);
+    $t->assertSame('Other Problem', (string) $c->leadRepo->findById($lead2)['department_stage'], 'Unclear OpenAI Parcel Hold classification must resolve to Other Problem');
+    $holdBoardAfter = $c->leadRepo->salesParcelBoardCounts(['department_id' => $parcelId, 'department_name' => 'Parcel', 'sub_type' => 'Hold']);
+    $t->assertSame(1, $holdBoardAfter['hold_count'] ?? -1, 'Hold lead mapped to Other Problem must remain in Parcel Hold');
+    $t->assertSame(1, $holdBoardAfter['other_problem'] ?? -1, 'Unclear Hold call must count under Parcel Hold OTHER PROBLEM');
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
