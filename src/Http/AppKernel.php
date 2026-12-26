@@ -177,8 +177,6 @@ final class AppKernel
         $r->post('/settings/api-keys/create', [$adminCtrl, 'createApiKey'], $auth('api_keys.manage'));
         $r->post('/settings/api-keys/revoke', [$adminCtrl, 'revokeApiKey'], $auth('api_keys.manage'));
         $r->get('/audit-logs', [$adminCtrl, 'auditLogs'], $auth('audit.view'));
-        $r->get('/database', [$adminCtrl, 'database'], $auth('settings.manage'));
-        $r->post('/database', [$adminCtrl, 'database'], $auth('settings.manage'));
 
         // CRM Integrations & API Hub
         $r->get('/integrations', [$integrationCtrl, 'index'], $auth('api_keys.manage'));

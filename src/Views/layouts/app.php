@@ -62,7 +62,6 @@ $renderNav = static function () use ($e, $user, $departments, $activeNav): strin
         <a href="/users" class="nav-item <?= $activeNav === 'users' ? 'active' : '' ?>">Users &amp; RBAC</a>
         <a href="/settings" class="nav-item <?= $activeNav === 'settings' ? 'active' : '' ?>">Settings &amp; API Keys</a>
         <a href="/audit-logs" class="nav-item <?= $activeNav === 'audit' ? 'active' : '' ?>">Audit Trail</a>
-        <a href="/database" class="nav-item <?= $activeNav === 'database' ? 'active' : '' ?>">Database Console</a>
     <?php endif; ?>
     <?php
     return (string) ob_get_clean();
