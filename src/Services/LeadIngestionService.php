@@ -311,6 +311,8 @@ final class LeadIngestionService
                     if ($resolvedDeptName === 'Feedback') {
                         $customFields['feedback_automation_override'] = $enqueueAutoCall;
                     }
+                } elseif ($origin === 'crm' || $isPaymentDoneUpdate) {
+                    $customFields['crm_synced_at'] = Clock::utcNow();
                 }
                 $customFieldsJson = json_encode($customFields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
                 if ($origin === 'crm' || ($apiKeyId !== null && $externalId !== '') || $isOrder || $isPaymentDoneUpdate) {
@@ -395,6 +397,9 @@ final class LeadIngestionService
                 if ($resolvedDeptName === 'Feedback') {
                     $customFields['feedback_automation_override'] = $enqueueAutoCall;
                 }
+                $customFieldsJson = json_encode($customFields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            } elseif ($origin === 'crm') {
+                $customFields['crm_synced_at'] = Clock::utcNow();
                 $customFieldsJson = json_encode($customFields, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             }
             $leadId = $this->leads->create([
@@ -573,6 +578,7 @@ final class LeadIngestionService
         $oldFields['workflow_stage'] = 'Order Done';
         $oldFields['automation_enabled'] = false;
         $oldFields['paid_at'] = trim((string) ($extra['paid_at'] ?? '')) ?: $now;
+        $oldFields['crm_synced_at'] = $now;
         foreach (['transaction_id', 'order_id', 'amount', 'payment_amount', 'payment_link'] as $optKey) {
             if (!empty($extra[$optKey]) && is_scalar($extra[$optKey])) {
                 $oldFields[$optKey] = Sanitizer::cleanString((string) $extra[$optKey], 200);

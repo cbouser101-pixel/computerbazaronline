@@ -5499,6 +5499,35 @@ $t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equation
         $holdTodayPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'sub_type' => 'Hold', 'date_preset' => 'today'], [], [], []));
         $t->assertSame(200, $holdTodayPage->status());
         $t->assertTrue(str_contains($holdTodayPage->body(), 'Old 1516 Hold ReSync'), 'Dedup Hold lead synced today must appear in Today 26 Dec view');
+
+        // Also verify Failed Payment (#597 style) deduplicated CRM push + /api/v1/payments/done appears in Today view
+        $fpDept = $c->deptRepo->findByName('Field Payment');
+        $fpId = (int) $fpDept['id'];
+        $fpKey = $c->apiKeyRepo->create('FP Today Sync', $fpId, 'Client CRM', ['leads:ingest'], 120, 1);
+        Clock::setTestNowUtc('2026-12-20 06:00:00');
+        $oldFp = $c->ingestionService->ingest([
+            'name' => 'Old 597 FailedPay ReSync',
+            'phone' => '8421474888',
+            'source' => 'Client CRM',
+            'department' => 'Field Payment',
+            'external_id' => 'fp:lead:597',
+        ], false, null, 'crm', '', (int) $fpKey['id'], 'crm');
+        $oldFpId = (int) ($oldFp['lead_id'] ?? 0);
+        $c->db->pdo()->prepare("UPDATE leads SET created_at = '2026-12-20 06:00:00', updated_at = '2026-12-20 06:00:00' WHERE id = ?")->execute([$oldFpId]);
+
+        Clock::setTestNowUtc('2026-12-26 08:00:00');
+        $fpResync = $kernel->handle(new Request('POST', '/api/v1/crm/field-payment', [], [], [], [
+            'HTTP_AUTHORIZATION' => 'Bearer ' . $fpKey['raw_key'],
+            'HTTP_ACCEPT' => 'application/json',
+        ], json_encode([
+            'external_id' => 'fp:lead:597',
+            'name' => 'Old 597 FailedPay ReSync',
+            'phone' => '+918421474888',
+        ])));
+        $t->assertSame(200, $fpResync->status(), 'Dedup Field Payment push must return 200');
+        $fpTodayPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Field Payment', 'date_preset' => 'today'], [], [], []));
+        $t->assertSame(200, $fpTodayPage->status());
+        $t->assertTrue(str_contains($fpTodayPage->body(), 'Old 597 FailedPay ReSync'), 'Dedup Failed Payment lead synced today must appear in Today 26 Dec view');
     } finally {
         Clock::setTestNowUtc(null);
     }

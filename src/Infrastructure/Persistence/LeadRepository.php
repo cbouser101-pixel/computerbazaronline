@@ -164,13 +164,17 @@ final class LeadRepository
     {
         [$whereSql, $params] = $this->buildDirectoryWhere($filters);
         $hrActivity = !empty($filters['hr_calling_activity']);
-        $isParcelSort = !$hrActivity && strcasecmp((string) ($filters['department_name'] ?? ''), 'Parcel') === 0;
+        $isCrmSyncSort = !$hrActivity && in_array(
+            (string) ($filters['department_name'] ?? ''),
+            ['Parcel', 'Sales', 'Field Payment', 'Feedback', 'Final Customer Sales', 'B2B Order', 'RTO'],
+            true
+        );
 
         $sortMap = [
             'latest_call' => ($hrActivity
                 ? $this->hrActivityDateSql()
-                : ($isParcelSort
-                    ? $this->parcelActivityDateSql()
+                : ($isCrmSyncSort
+                    ? $this->crmSyncActivityDateSql()
                     : 'COALESCE((SELECT MAX(cs.started_at) FROM `calls` cs WHERE cs.lead_id = l.id AND cs.deleted_at IS NULL), l.created_at)')) . ' DESC, l.id DESC',
             'id_desc' => 'l.id DESC',
             'id_asc' => 'l.id ASC',
@@ -592,10 +596,15 @@ final class LeadRepository
         } elseif ($duration === 'long') {
             $clauses[] = 'l.call_duration > 120';
         }
+        $isOrderOrPaymentDept = $hrCallingDeptId === 0 && in_array(
+            $resolvedFilterDeptName,
+            ['Parcel', 'Sales', 'Field Payment', 'Feedback', 'Final Customer Sales', 'B2B Order', 'RTO'],
+            true
+        );
         $activityDateColumn = $hrCallingDeptId > 0
             ? $this->hrActivityDateSql()
-            : ($isParcelPartition
-                ? $this->parcelActivityDateSql()
+            : ($isOrderOrPaymentDept
+                ? $this->crmSyncActivityDateSql()
                 : ('COALESCE(NULLIF(' . $this->latestDepartmentCallAtSql() . ", ''), l.created_at)"));
         $datePreset = trim((string) ($filters['date_preset'] ?? ''));
         $dateFrom = trim((string) ($filters['date_from'] ?? ''));
@@ -666,7 +675,7 @@ final class LeadRepository
         return '(SELECT MAX(lca.started_at) FROM `calls` lca WHERE lca.lead_id = l.id AND lca.department_id = l.department_id AND lca.deleted_at IS NULL)';
     }
 
-    private function parcelActivityDateSql(): string
+    private function crmSyncActivityDateSql(): string
     {
         $callAt = 'COALESCE(' . $this->latestDepartmentCallAtSql() . ", '')";
         $isSqlite = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite';
