@@ -5468,6 +5468,40 @@ $t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equation
         ($holdMap['ORDER CANCELLED'] ?? 0) + ($holdMap['OTHER PROBLEM'] ?? 0) + ($holdMap['ALL DONE NO PROBLEM'] ?? 0) + ($holdMap['DELIVERY DONE'] ?? 0),
         'Hold Call Received must equal sum of outcome cards'
     );
+
+    // Old On-the-Way lead deduplicated onto Hold today must appear in Today filter immediately (via crm_synced_at)
+    $parcelKey = $c->apiKeyRepo->create('Parcel Today Sync', $parcelDeptId, 'Client CRM', ['leads:ingest'], 120, 1);
+    Clock::setTestNowUtc('2026-12-20 06:00:00');
+    try {
+        $oldOtw = $c->ingestionService->ingest([
+            'name' => 'Old 1516 Hold ReSync',
+            'phone' => '8421474999',
+            'source' => 'Client CRM',
+            'department' => 'Parcel',
+            'department_stage' => 'On the Way',
+            'external_id' => 'parcel:lead:1516',
+            'custom_fields' => ['parcel_status' => 'On the Way', 'lead_type' => 'On the Way'],
+        ], false, null, 'crm', '', (int) $parcelKey['id'], 'crm');
+        $oldId = (int) ($oldOtw['lead_id'] ?? 0);
+        $c->db->pdo()->prepare("UPDATE leads SET created_at = '2026-12-20 06:00:00', updated_at = '2026-12-20 06:00:00' WHERE id = ?")->execute([$oldId]);
+
+        Clock::setTestNowUtc('2026-12-26 07:40:00');
+        $resync = $kernel->handle(new Request('POST', '/api/v1/crm/parcel-hold', [], [], [], [
+            'HTTP_AUTHORIZATION' => 'Bearer ' . $parcelKey['raw_key'],
+            'HTTP_ACCEPT' => 'application/json',
+        ], json_encode([
+            'external_id' => 'parcel:lead:1516',
+            'name' => 'Old 1516 Hold ReSync',
+            'phone' => '+918421474999',
+            'parcel_status' => 'Hold',
+        ])));
+        $t->assertSame(200, $resync->status(), 'Dedup Hold push must return 200');
+        $holdTodayPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'sub_type' => 'Hold', 'date_preset' => 'today'], [], [], []));
+        $t->assertSame(200, $holdTodayPage->status());
+        $t->assertTrue(str_contains($holdTodayPage->body(), 'Old 1516 Hold ReSync'), 'Dedup Hold lead synced today must appear in Today 26 Dec view');
+    } finally {
+        Clock::setTestNowUtc(null);
+    }
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

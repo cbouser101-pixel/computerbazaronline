@@ -164,9 +164,14 @@ final class LeadRepository
     {
         [$whereSql, $params] = $this->buildDirectoryWhere($filters);
         $hrActivity = !empty($filters['hr_calling_activity']);
+        $isParcelSort = !$hrActivity && strcasecmp((string) ($filters['department_name'] ?? ''), 'Parcel') === 0;
 
         $sortMap = [
-            'latest_call' => ($hrActivity ? $this->hrActivityDateSql() : 'COALESCE((SELECT MAX(cs.started_at) FROM `calls` cs WHERE cs.lead_id = l.id AND cs.deleted_at IS NULL), l.created_at)') . ' DESC, l.id DESC',
+            'latest_call' => ($hrActivity
+                ? $this->hrActivityDateSql()
+                : ($isParcelSort
+                    ? $this->parcelActivityDateSql()
+                    : 'COALESCE((SELECT MAX(cs.started_at) FROM `calls` cs WHERE cs.lead_id = l.id AND cs.deleted_at IS NULL), l.created_at)')) . ' DESC, l.id DESC',
             'id_desc' => 'l.id DESC',
             'id_asc' => 'l.id ASC',
             'name_asc' => 'l.name ASC, l.id DESC',
@@ -589,7 +594,9 @@ final class LeadRepository
         }
         $activityDateColumn = $hrCallingDeptId > 0
             ? $this->hrActivityDateSql()
-            : 'COALESCE(NULLIF(' . $this->latestDepartmentCallAtSql() . ", ''), l.created_at)";
+            : ($isParcelPartition
+                ? $this->parcelActivityDateSql()
+                : ('COALESCE(NULLIF(' . $this->latestDepartmentCallAtSql() . ", ''), l.created_at)"));
         $datePreset = trim((string) ($filters['date_preset'] ?? ''));
         $dateFrom = trim((string) ($filters['date_from'] ?? ''));
         $dateTo = trim((string) ($filters['date_to'] ?? ''));
@@ -657,6 +664,18 @@ final class LeadRepository
     private function latestDepartmentCallAtSql(): string
     {
         return '(SELECT MAX(lca.started_at) FROM `calls` lca WHERE lca.lead_id = l.id AND lca.department_id = l.department_id AND lca.deleted_at IS NULL)';
+    }
+
+    private function parcelActivityDateSql(): string
+    {
+        $callAt = 'COALESCE(' . $this->latestDepartmentCallAtSql() . ", '')";
+        $isSqlite = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite';
+        $extractExpr = $isSqlite
+            ? "COALESCE(CAST(json_extract(l.custom_fields_json, '$.crm_synced_at') AS TEXT), '')"
+            : "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.custom_fields_json, '$.crm_synced_at')), '')";
+        $syncAt = "(CASE WHEN l.custom_fields_json IS NOT NULL AND l.custom_fields_json <> '' AND JSON_VALID(l.custom_fields_json) THEN {$extractExpr} ELSE '' END)";
+        $best = "(CASE WHEN {$callAt} >= {$syncAt} THEN {$callAt} ELSE {$syncAt} END)";
+        return "(CASE WHEN {$best} >= COALESCE(l.created_at, '') THEN {$best} ELSE COALESCE(l.created_at, '') END)";
     }
 
     private function hrActivityStateSql(): string
