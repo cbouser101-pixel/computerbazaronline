@@ -273,6 +273,9 @@ final class OpenAiCallAnalysisService
                                     "UPDATE `leads` SET `name` = ?, `city` = ?, `vozon_call_id` = ?, `call_status` = ?, `department_stage` = ?, `interest_summary` = ?, `ai_notes` = ?, `custom_fields_json` = ?, `updated_at` = ?
                                      WHERE `id` = ? AND (`vozon_call_id` = ? OR `vozon_call_id` IS NULL OR `vozon_call_id` = '')"
                                 )->execute([$finalLeadName, $finalLeadCity, $current['provider_call_id'], $leadCallStatus, $nextDeptStage, $result['summary'], $finalAiNotes, $cfJson, Clock::utcNow(), $leadId, $current['provider_call_id']]);
+                                if (in_array($deptName, ['Sales', 'Field Payment'], true) && $nextDeptStage === 'Interested') {
+                                    (new OrderAutomationService($this->pdo, new LeadRepository($this->pdo), new DepartmentRepository($this->pdo), new JobRepository($this->pdo)))->routeInterestedToFinalCustomerSales($leadId, true);
+                                }
                             } elseif ($finalLeadName !== (string) ($leadRow['name'] ?? '') || $finalLeadCity !== (string) ($leadRow['city'] ?? '')) {
                                 $this->pdo->prepare(
                                     'UPDATE `leads` SET `name` = ?, `city` = ?, `updated_at` = ? WHERE `id` = ?'

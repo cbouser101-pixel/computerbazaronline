@@ -267,6 +267,7 @@ final class CallDispatchService
             }
             $agentId = OrderAgentRouting::agentId((string) $job['department_name'], $orderFields,
                 (string) $job['department_stage'], $agentId, $agentsResp['agents']);
+            $agentId = $this->resolveSharedFinalSalesAgentId((string) $job['department_name'], $agentId, $liveAgents, $agentPhones);
             if ($agentId === '' || !isset($liveAgents[$agentId])) {
                 $result['waiting']++;
                 $result['last_error'] = 'The campaign agent is not Live in Vozon.';
@@ -646,6 +647,16 @@ final class CallDispatchService
         }
         $deptName = (string) ($callingDepartment['name'] ?? $lead['department_name'] ?? '');
         $agentId = OrderAgentRouting::agentId($deptName, $orderFields, (string) $lead['department_stage'], $agentId, $agentsResp['agents']);
+        $liveAgentsMap = [];
+        $agentPhonesMap = [];
+        foreach ($agentsResp['agents'] as $agItem) {
+            if (VozonAgentStatus::isUsable((string) ($agItem['status'] ?? ''))) {
+                $agId = (string) ($agItem['id'] ?? '');
+                $liveAgentsMap[$agId] = (string) ($agItem['name'] ?? '');
+                $agentPhonesMap[$agId] = trim((string) ($agItem['phone'] ?? ''));
+            }
+        }
+        $agentId = $this->resolveSharedFinalSalesAgentId($deptName, $agentId, $liveAgentsMap, $agentPhonesMap);
         if ($deptName === 'Parcel' && ($orderFields['workflow_stage'] ?? $orderFields['lead_type'] ?? $lead['department_stage']) === 'Hold' && $agentId === '') {
             return ['success' => false, 'http_code' => 422, 'error' => 'HOLD agent is not available in Vozon.'];
         }
@@ -1076,14 +1087,51 @@ final class CallDispatchService
         });
     }
 
+    private function resolveSharedFinalSalesAgentId(string $departmentName, string $currentAgentId, array $liveAgents, array $agentPhones): string
+    {
+        if (strcasecmp($departmentName, 'Final Customer Sales') !== 0) {
+            return $currentAgentId;
+        }
+        $hasRoute = function (string $aid) use ($liveAgents, $agentPhones): bool {
+            if ($aid === '' || !isset($liveAgents[$aid])) {
+                return false;
+            }
+            if (trim((string) ($agentPhones[$aid] ?? '')) !== '') {
+                return true;
+            }
+            if (method_exists($this->vozon, 'resolveOutboundPhoneNumber')) {
+                $rp = $this->vozon->resolveOutboundPhoneNumber($aid);
+                return trim((string) ($rp['id'] ?? '')) !== '' || trim((string) ($rp['number'] ?? '')) !== '';
+            }
+            return false;
+        };
+        if ($hasRoute($currentAgentId)) {
+            return $currentAgentId;
+        }
+        $stmt = $this->db->pdo()->prepare('SELECT `vozon_agent_id` FROM `departments` WHERE `name` = ? AND `enabled` = 1 LIMIT 1');
+        foreach (['Sales', 'Field Payment'] as $sharedDeptName) {
+            $stmt->execute([$sharedDeptName]);
+            $sharedAgentId = trim((string) ($stmt->fetchColumn() ?: ''));
+            if ($hasRoute($sharedAgentId)) {
+                return $sharedAgentId;
+            }
+        }
+        foreach ($liveAgents as $aid => $aname) {
+            if (self::agentMatchesDepartment((string) $aname, 'Sales') && $hasRoute((string) $aid)) {
+                return (string) $aid;
+            }
+        }
+        return $currentAgentId;
+    }
+
     private static function agentMatchesDepartment(string $agentName, string $departmentName): bool
     {
         $an = strtolower($agentName);
         if (strcasecmp($departmentName, 'Parcel') === 0) {
             return str_contains($an, 'parcel') || str_contains($an, 'courier') || str_contains($an, 'delivery') || str_contains($an, 'dispatch');
         }
-        if (strcasecmp($departmentName, 'Sales') === 0) {
-            return str_contains($an, 'sales') || str_contains($an, 'order');
+        if (strcasecmp($departmentName, 'Sales') === 0 || strcasecmp($departmentName, 'Final Customer Sales') === 0) {
+            return str_contains($an, 'sales') || str_contains($an, 'order') || str_contains($an, 'final');
         }
         if (strcasecmp($departmentName, 'HR Calling') === 0 || strcasecmp($departmentName, 'HR Interview') === 0) {
             return str_contains($an, 'hr') || str_contains($an, 'cbo') || str_contains($an, 'hbo') || str_contains($an, 'recruit') || str_contains($an, 'hiring');

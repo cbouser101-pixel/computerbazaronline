@@ -940,6 +940,8 @@ final class VozonSyncService
 
                     if (!$awaitingOpenAi && $mappedOutcome === 'Interview Interested' && $existingDeptName === 'HR Calling') {
                         $this->routeToHrInterview($leadId);
+                    } elseif (!$awaitingOpenAi && in_array($existingDeptName, ['Sales', 'Field Payment'], true) && $newStage === 'Interested') {
+                        (new OrderAutomationService($this->db->pdo(), $this->leads, $this->departments, new JobRepository($this->db->pdo())))->routeInterestedToFinalCustomerSales($leadId, true);
                     }
                 } elseif ($isPlaceholder && $contactName !== '') {
                     $this->db->pdo()->prepare('UPDATE `leads` SET `name` = ?, `updated_at` = ? WHERE `id` = ?')

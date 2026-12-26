@@ -5,6 +5,7 @@ namespace LeadOps\Services;
 
 use LeadOps\Core\Clock;
 use LeadOps\Domain\Department\OrderWorkflow;
+use LeadOps\Domain\Department\StageCatalog;
 use LeadOps\Infrastructure\Persistence\DepartmentRepository;
 use LeadOps\Infrastructure\Persistence\JobRepository;
 use LeadOps\Infrastructure\Persistence\LeadRepository;
@@ -162,7 +163,201 @@ final class OrderAutomationService
             $this->settings->set('order_automation_cursor', count($ids) < $limit ? '0' : (string) end($ids));
         }
         $queued += $this->reconcileScheduledInterviews($limit);
+        $queued += $this->reconcileFinalCustomerSales($limit);
         return $queued;
+    }
+
+    /**
+     * Routes an Interested lead from Sales or Field Payment (Failed Payment) into
+     * Final Customer Sales as an independent follow-up lead tagged with its origin.
+     */
+    public function routeInterestedToFinalCustomerSales(int $sourceLeadId, bool $enqueueCall = true): ?int
+    {
+        if ($sourceLeadId <= 0) {
+            return null;
+        }
+        $source = $this->leads->findById($sourceLeadId);
+        if ($source === null || !empty($source['deleted_at'])) {
+            return null;
+        }
+        $srcDeptName = (string) ($source['department_name'] ?? '');
+        if (!in_array($srcDeptName, ['Sales', 'Field Payment'], true)) {
+            return null;
+        }
+        if (strcasecmp((string) ($source['department_stage'] ?? ''), 'Interested') !== 0) {
+            return null;
+        }
+
+        $fcDept = $this->departments->findByName('Final Customer Sales');
+        if ($fcDept === null) {
+            $this->departments->seedDefaults();
+            $fcDept = $this->departments->findByName('Final Customer Sales');
+        }
+        if ($fcDept === null || (int) ($fcDept['enabled'] ?? 0) !== 1) {
+            return null;
+        }
+        $fcDeptId = (int) $fcDept['id'];
+
+        $sourceCf = json_decode((string) ($source['custom_fields_json'] ?? '{}'), true);
+        $sourceCf = is_array($sourceCf) ? $sourceCf : [];
+        $isFailedPaymentSource = strcasecmp($srcDeptName, 'Field Payment') === 0
+            || strcasecmp((string) ($sourceCf['lead_type'] ?? ''), 'Failed Payment') === 0
+            || strcasecmp((string) ($sourceCf['workflow_stage'] ?? ''), 'Failed Payment') === 0;
+        $routedFrom = $isFailedPaymentSource ? 'Failed Payment' : 'Sales';
+
+        $originKey = 'final-sales:source-lead:' . $sourceLeadId;
+        $extStmt = $this->pdo->prepare(
+            "SELECT * FROM `leads`
+             WHERE `department_id` = ? AND `deleted_at` IS NULL
+               AND (`external_id` = ? OR EXISTS (SELECT 1 FROM `lead_origins` lo WHERE lo.lead_id = leads.id AND lo.origin_key = ?))
+             LIMIT 1"
+        );
+        $extStmt->execute([$fcDeptId, $originKey, $originKey]);
+        $existing = $extStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+        if ($existing === null && !empty($source['phone_e164'])) {
+            $existing = $this->leads->findByPhoneInDepartments((string) $source['phone_e164'], [$fcDeptId]);
+        }
+
+        $carryFields = [];
+        foreach (['interested_product', 'budget', 'customer_requirement', 'order_id', 'order_amount', 'payment_status', 'product_name'] as $k) {
+            $v = trim((string) ($sourceCf[$k] ?? ''));
+            if ($v !== '') {
+                $carryFields[$k] = $v;
+            }
+        }
+        $now = Clock::utcNow();
+
+        if ($existing !== null) {
+            $fcLeadId = (int) $existing['id'];
+            $oldCf = json_decode((string) ($existing['custom_fields_json'] ?? '{}'), true);
+            $oldCf = is_array($oldCf) ? $oldCf : [];
+            $mergedCf = $oldCf;
+            foreach ($carryFields as $ck => $cv) {
+                if (trim((string) ($mergedCf[$ck] ?? '')) === '') {
+                    $mergedCf[$ck] = $cv;
+                }
+            }
+            if (empty($mergedCf['routed_from_department'])) {
+                $mergedCf['routed_from_department'] = $routedFrom;
+            }
+            if (empty($mergedCf['lead_type'])) {
+                $mergedCf['lead_type'] = $routedFrom;
+            }
+            if (empty($mergedCf['source_lead_id'])) {
+                $mergedCf['source_lead_id'] = $sourceLeadId;
+            }
+            if ($mergedCf !== $oldCf) {
+                $this->pdo->prepare('UPDATE `leads` SET `custom_fields_json` = ?, `updated_at` = ? WHERE `id` = ?')
+                    ->execute([json_encode($mergedCf, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), $now, $fcLeadId]);
+            }
+            $this->leads->recordOrigin($fcLeadId, 'crm', $originKey, null, $originKey);
+            return $fcLeadId;
+        }
+
+        $newCf = $carryFields + [
+            'routed_from_department' => $routedFrom,
+            'lead_type' => $routedFrom,
+            'source_lead_id' => $sourceLeadId,
+            'crm_synced_at' => $now,
+            'automation_enabled' => $enqueueCall,
+        ];
+        $srcNote = trim((string) ($source['interest_summary'] ?: ($source['ai_notes'] ?? '')));
+        $fcNote = 'From ' . $routedFrom . ' (Interested lead #' . $sourceLeadId . ')' . ($srcNote !== '' ? (': ' . $srcNote) : '');
+
+        $fcLeadId = $this->leads->create([
+            'department_id' => $fcDeptId,
+            'source' => (string) ($source['source'] ?? 'Client CRM'),
+            'name' => (string) ($source['name'] ?? 'Customer'),
+            'phone_raw' => (string) ($source['phone_raw'] ?? $source['phone_e164']),
+            'phone_e164' => (string) $source['phone_e164'],
+            'email' => (string) ($source['email'] ?? ''),
+            'city' => (string) ($source['city'] ?? ''),
+            'call_status' => 'Pending Call',
+            'department_stage' => StageCatalog::initialStageFor('Final Customer Sales'),
+            'ai_notes' => mb_substr($fcNote, 0, 1500),
+            'interest_summary' => $srcNote !== '' ? mb_substr($srcNote, 0, 500) : null,
+            'followup_consent' => (int) ($source['followup_consent'] ?? 0),
+            'do_not_call' => (int) ($source['do_not_call'] ?? 0),
+            'external_id' => $originKey,
+            'custom_fields_json' => json_encode($newCf, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        ]);
+        $this->leads->recordOrigin($fcLeadId, 'crm', $originKey, null, $originKey);
+
+        $effectiveFcAgent = trim((string) ($fcDept['vozon_agent_id'] ?? ''));
+        if ($effectiveFcAgent === '') {
+            foreach (['Sales', 'Field Payment'] as $sharedDeptName) {
+                $sharedDept = $this->departments->findByName($sharedDeptName);
+                $candidateAgent = $sharedDept !== null ? trim((string) ($sharedDept['vozon_agent_id'] ?? '')) : '';
+                if ($candidateAgent !== '') {
+                    $effectiveFcAgent = $candidateAgent;
+                    break;
+                }
+            }
+        }
+        if ($enqueueCall && (int) ($source['do_not_call'] ?? 0) === 0
+            && (int) ($fcDept['auto_call_enabled'] ?? 0) === 1
+            && $effectiveFcAgent !== '') {
+            $maxAttempts = 1 + max(0, (int) ($fcDept['auto_retry_attempts'] ?? 1));
+            $this->jobs->enqueue($fcLeadId, $fcDeptId, null, 'auto:lead:' . $fcLeadId, 'final_sales_from_interested', $maxAttempts, $now);
+        }
+
+        return $fcLeadId;
+    }
+
+    /**
+     * Backfills Interested leads from Sales and Field Payment into Final Customer Sales cleanly.
+     */
+    public function reconcileFinalCustomerSales(int $limit = 200): int
+    {
+        $fcDept = $this->departments->findByName('Final Customer Sales');
+        if ($fcDept === null || (int) ($fcDept['enabled'] ?? 0) !== 1) {
+            return 0;
+        }
+        $fcDeptId = (int) $fcDept['id'];
+        $salesResetStmt = $this->pdo->query("SELECT `setting_value` FROM `system_settings` WHERE `setting_key` = 'sales_reset_after_utc' LIMIT 1");
+        $salesResetAfter = $salesResetStmt ? trim((string) ($salesResetStmt->fetchColumn() ?: '')) : '';
+
+        $isSqlite = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite';
+        $extConcatExpr = $isSqlite
+            ? "('final-sales:source-lead:' || l.id)"
+            : "CONCAT('final-sales:source-lead:', l.id)";
+        $sql = "SELECT l.id
+                FROM `leads` l
+                INNER JOIN `departments` d ON d.id = l.department_id
+                WHERE l.deleted_at IS NULL
+                  AND d.name IN ('Sales', 'Field Payment')
+                  AND l.department_stage = 'Interested'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM `leads` fc
+                      WHERE fc.department_id = ?
+                        AND fc.deleted_at IS NULL
+                        AND (
+                            fc.external_id = {$extConcatExpr}
+                            OR fc.phone_e164 = l.phone_e164
+                        )
+                  )";
+        $params = [$fcDeptId];
+        if ($salesResetAfter !== '') {
+            $sql .= " AND (d.name <> 'Sales' OR l.created_at >= ?)";
+            $params[] = $salesResetAfter;
+        }
+        $sql .= ' ORDER BY l.id DESC LIMIT ?';
+
+        $stmt = $this->pdo->prepare($sql);
+        $idx = 1;
+        foreach ($params as $p) {
+            $stmt->bindValue($idx++, $p);
+        }
+        $stmt->bindValue($idx, max(1, min(500, $limit)), PDO::PARAM_INT);
+        $stmt->execute();
+
+        $routed = 0;
+        foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $srcId) {
+            if ($this->routeInterestedToFinalCustomerSales((int) $srcId, true) !== null) {
+                $routed++;
+            }
+        }
+        return $routed;
     }
 
     /**

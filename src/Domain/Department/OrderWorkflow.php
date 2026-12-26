@@ -182,7 +182,11 @@ final class OrderWorkflow
                 $fields['payment_status'] = 'failed_payment';
             }
             $fields['data_guidance'] = 'FAILED PAYMENT FOLLOW-UP MODE: Use the FAILED PAYMENT opening and flow. Politely inform the customer their order booking payment failed/stayed incomplete, ask what issue occurred during payment, and tell them a BOOK ORDER / WhatsApp payment link will be sent right after the call. Do NOT start with generic laptop sales questions unless the customer asks.';
-        } elseif (in_array($department, ['Sales', 'Final Customer Sales', 'B2B Order'], true)) {
+        } elseif ($department === 'Final Customer Sales') {
+            $routedFrom = trim((string) ($fields['routed_from_department'] ?? ''));
+            $prefix = $routedFrom !== '' ? ("FINAL CUSTOMER FOLLOW-UP (Interested lead from {$routedFrom}): ") : 'FINAL CUSTOMER FOLLOW-UP: ';
+            $fields['data_guidance'] = $prefix . 'Use only supplied CRM facts (interested_product, budget, customer_requirement, order_id, order_amount, payment_status). Follow up with the interested customer on laptop options, pricing, showroom visit, or order confirmation to close as Today Final Order, Next Follow-up, Order Done, or Not Interested.';
+        } elseif (in_array($department, ['Sales', 'B2B Order'], true)) {
             $fields['data_guidance'] = 'Use only supplied CRM facts (interested_product, budget, customer_requirement, order_id, order_amount, payment_status). Assist the customer with laptop options, pricing, showroom visit, or order confirmation without inventing unverified order details.';
         } elseif ($department === 'Parcel') {
             $curr = trim((string) ($fields['current_location'] ?? ''));

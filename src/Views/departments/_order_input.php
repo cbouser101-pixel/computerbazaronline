@@ -38,7 +38,7 @@
                 <p class="text-muted">Only completed orders qualify. Feedback calls are scheduled 3 hours after this time, within calling hours.</p>
             <?php elseif ($isFinalSales): ?>
                 <div class="grid-2">
-                    <div class="field"><label for="fcType">Customer Type</label><select id="fcType" name="customer_type" class="form-control"><option value="B2C">B2C (Laptop Buyer)</option><option value="B2B">B2B</option></select></div>
+                    <div class="field"><label for="fcType">Came From</label><select id="fcType" name="routed_from_department" class="form-control"><option value="Sales">Sales (Interested)</option><option value="Failed Payment">Failed Payment (Interested)</option></select></div>
                     <div class="field"><label for="fcBudget">Budget</label><input id="fcBudget" name="budget" class="form-control" placeholder="e.g. 25000 - 35000" maxlength="80"></div>
                 </div>
                 <div class="field"><label for="fcProduct">Interested Laptop / Product</label><input id="fcProduct" name="interested_product" class="form-control" placeholder="e.g. Dell i5 8GB/256GB SSD" maxlength="150"></div>

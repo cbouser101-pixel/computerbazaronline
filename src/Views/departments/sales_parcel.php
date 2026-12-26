@@ -129,7 +129,7 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
     $gridCls = 'hr-report-grid hr-report-grid-7';
 } elseif ($isFinalSales) {
     $cards = [
-        ['TOTAL FINAL (B2B, B2C)', $totalData, ($subType !== '' ? $subType : 'B2B & B2C') . ' final sales', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
+        ['TOTAL FINAL', $totalData, $subType !== '' ? ('From ' . $subType . ' interested') : 'Sales + Failed Payment interested', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
         ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
         ['CALL NOT RECEIVED', $notReceived, $periodLabel . ' · not answered / pending', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
         ['INTERESTED', $interested, 'Laptop / buyer interested', 'lime', $buildUrl(['stage' => 'Interested']), $stageFilter === 'Interested'],
@@ -216,9 +216,9 @@ $typeTabs = match (true) {
         'Complaints' => ['label' => 'Complaints', 'cnt' => (int) ($typeCounts['Complaints'] ?? 0)],
     ],
     $isFinalSales => [
-        '' => ['label' => 'All Final Sales', 'cnt' => (int) ($typeCounts[''] ?? 0)],
-        'B2B' => ['label' => 'B2B', 'cnt' => (int) ($typeCounts['B2B'] ?? 0)],
-        'B2C' => ['label' => 'B2C', 'cnt' => (int) ($typeCounts['B2C'] ?? 0)],
+        '' => ['label' => 'All Final (Total)', 'cnt' => (int) ($typeCounts[''] ?? 0)],
+        'Sales' => ['label' => 'From Sales', 'cnt' => (int) ($typeCounts['Sales'] ?? 0)],
+        'Failed Payment' => ['label' => 'From Failed Payment', 'cnt' => (int) ($typeCounts['Failed Payment'] ?? 0)],
     ],
     $isB2bOrder => [
         '' => ['label' => 'All B2B', 'cnt' => (int) ($typeCounts[''] ?? 0)],
@@ -426,7 +426,7 @@ $boundStatus = (string) ($boundAgentObj['status'] ?? '');
                 $cf = is_array($cf) ? $cf : [];
                 $orderPlan = OrderWorkflow::callPlan($deptName, $cf, $stage);
                 $callReady = $orderPlan['eligible'] && ($deptName !== 'Feedback' || $orderPlan['run_after'] <= Clock::utcNow());
-                $leadTypeLabel = (string) ($cf['lead_type'] ?? ($stage === 'Failed Payment' || $stage === 'Hold' ? $stage : ''));
+                $leadTypeLabel = $isFinalSales ? '' : (string) ($cf['lead_type'] ?? ($stage === 'Failed Payment' || $stage === 'Hold' ? $stage : ''));
                 $phoneKey = CallRepository::phoneLookupKey($phone);
                 $callCount = $phoneKey !== '' ? (int) ($phoneCallCounts[$phoneKey] ?? count($leadHistory)) : count($leadHistory);
                 $latestCallAt = (string) ($lead['latest_call_at'] ?? ($latestCall['started_at'] ?? ''));
@@ -532,7 +532,10 @@ $boundStatus = (string) ($boundAgentObj['status'] ?? '');
                         <div class="call-log-cell-copy">
                             <span class="call-log-label">Record</span>
                             <strong class="call-log-value">#<?= $lid ?></strong>
-                            <?php if ($isCrm): ?>
+                            <?php if ($isFinalSales && !empty($cf['routed_from_department'])):
+                                $routedFromLabel = (string) $cf['routed_from_department']; ?>
+                                <span class="badge <?= $routedFromLabel === 'Failed Payment' ? 'badge-warning' : 'badge-info' ?>">From <?= $e($routedFromLabel) ?></span>
+                            <?php elseif ($isCrm): ?>
                                 <span class="badge badge-success">From CRM</span>
                             <?php endif; ?>
                             <?php foreach ($origins as $origin):

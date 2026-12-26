@@ -2917,7 +2917,7 @@ $t->run('Sales (Sales Customer + Failed Payment) and Parcel (On the Way + Hold) 
     $t->assertTrue(str_contains($salesFailedOnly->body(), 'FINAL CUSTOMER ORDER'), 'Failed Payment tab must show Failed Payment card layout');
 
     // Verify B2B Order, Final Customer Sales, and RTO pages render & ingest cleanly
-    foreach (['B2B Order' => 'TODAY FINAL', 'Final Customer Sales' => 'TOTAL FINAL (B2B, B2C)', 'RTO' => 'TOTAL RTO CALL'] as $newDept => $expectedCard) {
+    foreach (['B2B Order' => 'TODAY FINAL', 'Final Customer Sales' => 'TOTAL FINAL', 'RTO' => 'TOTAL RTO CALL'] as $newDept => $expectedCard) {
         $newPage = $kernel->handle(new Request('GET', '/department', ['name' => $newDept], [], [], []));
         $t->assertSame(200, $newPage->status(), "{$newDept} page must return 200");
         $t->assertTrue(str_contains($newPage->body(), $expectedCard), "{$newDept} page must render {$expectedCard} card");
@@ -5531,6 +5531,92 @@ $t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equation
     } finally {
         Clock::setTestNowUtc(null);
     }
+});
+
+$t->run('Final Customer Sales aggregates Interested leads from Sales and Failed Payment with origin labels and removes B2B/B2C', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents = [
+        ['id' => 'ag_sales_fc', 'name' => 'Sales +Failed Payment', 'status' => 'Live', 'phone' => '+918064272204'],
+    ];
+    $vozon->phoneNumbers = [
+        ['id' => 'pn_sfc', 'number' => '+918064272204', 'direction' => 'Both', 'agent_id' => 'ag_sales_fc', 'agent_name' => 'Sales +Failed Payment', 'status' => 'Ready'],
+    ];
+    [$c] = makeTestContainer($root, $vozon);
+    $_SESSION = [];
+    $c->userRepo->create('fcs_admin', 'fcs@test.local', 'FCS Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('fcs_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+
+    $salesDept = $c->deptRepo->findByName('Sales');
+    $fpDept = $c->deptRepo->findByName('Field Payment');
+    $fcDept = $c->deptRepo->findByName('Final Customer Sales');
+    $salesId = (int) $salesDept['id'];
+    $fpId = (int) $fpDept['id'];
+    $fcId = (int) $fcDept['id'];
+    $c->deptRepo->updateSettings($salesId, '00:00', '23:59', 'ag_sales_fc', true);
+    $c->deptRepo->updateSettings($fpId, '00:00', '23:59', 'ag_sales_fc', true);
+    $c->deptRepo->updateSettings($fcId, '00:00', '23:59', '', true);
+
+    // 1. Existing Interested lead in Sales + newly OpenAI-classified Interested lead in Field Payment
+    $sExistingLead = (int) $c->ingestionService->ingest(['name' => 'Rohan Sales Int', 'phone' => '9876600001', 'source' => 'Client CRM', 'department' => 'Sales'], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Interested', call_status = 'Call Received' WHERE id = ?")->execute([$sExistingLead]);
+
+    $fpCallLead = (int) $c->ingestionService->ingest(['name' => 'Meena FailedPay Int', 'phone' => '9876600002', 'source' => 'Client CRM', 'department' => 'Field Payment'], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET vozon_call_id = 'fp_int_route_1' WHERE id = ?")->execute([$fpCallLead]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'fp_int_route_1', 'lead_id' => $fpCallLead, 'department_id' => $fpId, 'status' => 'completed', 'duration_seconds' => 45,
+        'transcription' => "Agent: Payment link bheju?\nCustomer: Haan bhej do, mujhe Dell laptop lena hai 35000 budget me.", 'started_at' => Clock::utcNow(),
+    ]);
+    $aiSvc = new \LeadOps\Services\OpenAiCallAnalysisService($c->db->pdo(), $c->logger, 'test-key', 'gpt-4.1-mini', static function (): array {
+        return ['status' => 'completed', 'output' => [['content' => [['type' => 'output_text', 'text' => json_encode([
+            'summary' => 'Interested in Dell laptop after payment call.', 'interest' => 'interested', 'interview_ready' => 'unclear',
+            'reason' => 'Wants Dell laptop 35k', 'candidate_name' => '', 'city' => '', 'branch' => '',
+            'interview_notes' => '', 'slot_agreed' => false, 'interview_date' => '', 'interview_time' => '',
+            'feedback_status' => '', 'recommended_stage' => 'Interested', 'interested_product' => 'Dell Laptop', 'budget' => '35000', 'customer_requirement' => '35k Dell laptop',
+        ])]]]]];
+    });
+    $t->assertSame(1, $aiSvc->processPending(5));
+    $t->assertSame('Interested', $c->leadRepo->findById($fpCallLead)['department_stage']);
+
+    // 2. Render Final Customer Sales: auto-backfills Rohan Sales Int + keeps Meena FailedPay Int, NO B2B/B2C, shows shared Sales +918064272204 number
+    $fcPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Final Customer Sales'], [], [], []));
+    $t->assertSame(200, $fcPage->status());
+    $fcMain = explode('<main class="content-area">', $fcPage->body(), 2)[1] ?? $fcPage->body();
+    $t->assertTrue(!str_contains($fcMain, 'B2B') && !str_contains($fcMain, 'B2C'), 'Final Customer Sales must NOT contain B2B or B2C');
+    $t->assertTrue(str_contains($fcMain, '+918064272204'), 'Final Customer Sales must display shared Sales/Failed Payment outbound number');
+    $t->assertTrue(str_contains($fcMain, 'TOTAL FINAL') && str_contains($fcMain, '2 matching record(s)'), 'TOTAL FINAL must aggregate both Sales and Failed Payment interested leads');
+    $t->assertTrue(str_contains($fcMain, 'Rohan Sales Int') && str_contains($fcMain, 'From Sales'), 'Lead from Sales must display From Sales badge');
+    $t->assertTrue(str_contains($fcMain, 'Meena FailedPay Int') && str_contains($fcMain, 'From Failed Payment'), 'Lead from Failed Payment must display From Failed Payment badge');
+
+    // Filter tabs: From Sales (1) vs From Failed Payment (1)
+    $fcSalesOnly = $kernel->handle(new Request('GET', '/department', ['name' => 'Final Customer Sales', 'sub_type' => 'Sales'], [], [], []));
+    $t->assertTrue(str_contains($fcSalesOnly->body(), 'Rohan Sales Int') && !str_contains($fcSalesOnly->body(), 'Meena FailedPay Int') && str_contains($fcSalesOnly->body(), '1 matching record(s)'));
+    $fcFpOnly = $kernel->handle(new Request('GET', '/department', ['name' => 'Final Customer Sales', 'sub_type' => 'Failed Payment'], [], [], []));
+    $t->assertTrue(str_contains($fcFpOnly->body(), 'Meena FailedPay Int') && !str_contains($fcFpOnly->body(), 'Rohan Sales Int') && str_contains($fcFpOnly->body(), '1 matching record(s)'));
+
+    // 3. Final Customer Sales dials via shared Sales/Failed Payment agent + number, and updates its own stage cleanly
+    $fcRows = $c->leadRepo->searchDirectory(['department_id' => $fcId, 'department_name' => 'Final Customer Sales'], 1, 10)['rows'];
+    $rohanFcId = 0;
+    foreach ($fcRows as $r) {
+        if ($r['name'] === 'Rohan Sales Int') {
+            $rohanFcId = (int) $r['id'];
+        }
+    }
+    $t->assertTrue($rohanFcId > 0);
+    $t->assertTrue((int) $c->db->pdo()->query("SELECT COUNT(*) FROM outbound_call_jobs WHERE department_id = {$fcId} AND status = 'queued'")->fetchColumn() >= 1, 'Routed Final Customer Sales leads must queue calling');
+    $fcDisp = $c->dispatchService->dispatchDueJobs(1);
+    $t->assertSame(1, $fcDisp['sent'], 'Final Customer Sales must dispatch using shared Sales/Failed Payment number');
+    $fcCallReq = $vozon->outboundRequests[0] ?? [];
+    $t->assertSame('ag_sales_fc', $fcCallReq['agent_id'] ?? '');
+    $t->assertSame('pn_sfc', $fcCallReq['phone_number_id'] ?? '');
+    $t->assertSame('final_customer_laptop_sales', $fcCallReq['metadata']['call_purpose'] ?? '');
+
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Today Final Order', call_status = 'Call Received', call_duration = 60 WHERE id = ?")->execute([$rohanFcId]);
+    $fcBoard = $c->leadRepo->salesParcelBoardCounts(['department_id' => $fcId, 'department_name' => 'Final Customer Sales']);
+    $t->assertSame(2, $fcBoard['total_data']);
+    $t->assertSame(1, $fcBoard['call_received']);
+    $t->assertSame(1, $fcBoard['not_received']);
+    $t->assertSame('Interested', $c->leadRepo->findById($sExistingLead)['department_stage'], 'Source Sales lead stage must stay Interested for Sales KPI parity');
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

@@ -538,7 +538,9 @@ final class LeadRepository
         }
         $subType = trim((string) ($filters['sub_type'] ?? ''));
         if ($subType === 'Failed Payment') {
-            $clauses[] = "(l.department_stage = 'Failed Payment' OR l.custom_fields_json LIKE '%\"lead_type\":\"Failed Payment\"%')";
+            $clauses[] = "(l.department_stage = 'Failed Payment' OR COALESCE(l.custom_fields_json, '') LIKE '%\"lead_type\":\"Failed Payment\"%' OR COALESCE(l.custom_fields_json, '') LIKE '%\"routed_from_department\":\"Failed Payment\"%')";
+        } elseif ($subType === 'Sales') {
+            $clauses[] = "(COALESCE(l.custom_fields_json, '') LIKE '%\"routed_from_department\":\"Sales\"%' OR COALESCE(l.custom_fields_json, '') LIKE '%\"lead_type\":\"Sales\"%')";
         } elseif ($subType === 'Sales Customer') {
             $clauses[] = "(l.department_stage != 'Failed Payment' AND (l.custom_fields_json IS NULL OR l.custom_fields_json NOT LIKE '%\"lead_type\":\"Failed Payment\"%'))";
         } elseif ($subType === 'Hold') {
@@ -555,10 +557,6 @@ final class LeadRepository
             [$todayStartUtc] = Clock::istDayRangeUtc();
             $clauses[] = "(l.department_stage = 'Old' OR l.custom_fields_json LIKE '%\"lead_type\":\"Old\"%' OR l.created_at < ?)";
             $params[] = $todayStartUtc;
-        } elseif ($subType === 'B2B') {
-            $clauses[] = "(l.custom_fields_json LIKE '%\"customer_type\":\"B2B\"%' OR l.custom_fields_json LIKE '%\"order_type\":\"B2B\"%' OR l.custom_fields_json LIKE '%\"lead_type\":\"B2B\"%')";
-        } elseif ($subType === 'B2C') {
-            $clauses[] = "(l.custom_fields_json IS NULL OR (l.custom_fields_json NOT LIKE '%\"customer_type\":\"B2B\"%' AND l.custom_fields_json NOT LIKE '%\"order_type\":\"B2B\"%' AND l.custom_fields_json NOT LIKE '%\"lead_type\":\"B2B\"%'))";
         } elseif ($subType === 'Complaints') {
             $clauses[] = "(l.department_stage IN ('Complaint Registered','Open','In Progress','Waiting for Customer','Escalated') OR l.custom_fields_json LIKE '%\"lead_type\":\"Complaints\"%')";
         } elseif ($subType === 'Feedback') {

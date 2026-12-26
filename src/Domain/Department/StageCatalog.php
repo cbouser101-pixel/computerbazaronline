@@ -88,8 +88,8 @@ final class StageCatalog
 
     /** @var list<string> */
     public const FINAL_SALES_TYPES = [
-        'B2B',
-        'B2C',
+        'Sales',
+        'Failed Payment',
     ];
 
     /** @var list<string> */

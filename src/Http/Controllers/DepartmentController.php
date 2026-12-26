@@ -225,6 +225,10 @@ final class DepartmentController
             ]));
         }
 
+        if ($deptName === 'Final Customer Sales') {
+            $this->c->orderAutomationService->reconcileFinalCustomerSales(500);
+        }
+
         $vozonAgentResult = null;
         if ($this->c->vozon->isConfigured()) {
             $vozonAgentResult = $this->c->vozon->listAgents();
@@ -264,6 +268,19 @@ final class DepartmentController
             $holdAgentId = OrderAgentRouting::agentId('Parcel', ['workflow_stage' => 'Hold'], 'Hold', (string) ($dept['vozon_agent_id'] ?? ''), $vozonAgents);
             $dept['vozon_agent_id'] = $holdAgentId;
             $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($vozonAgents, $holdAgentId);
+        } elseif ($deptName === 'Final Customer Sales' && $sharedOutboundPhone === '' && $vozonAgents !== []) {
+            foreach (['Sales', 'Field Payment'] as $sharedSalesName) {
+                $sharedSalesDept = $this->c->deptRepo->findByName($sharedSalesName);
+                $sharedAgentId = $sharedSalesDept !== null ? trim((string) ($sharedSalesDept['vozon_agent_id'] ?? '')) : '';
+                if ($sharedAgentId !== '') {
+                    $sharedPhone = $this->resolveSharedPhoneDisplay($vozonAgents, $sharedAgentId);
+                    if ($sharedPhone !== '') {
+                        $dept['vozon_agent_id'] = $sharedAgentId;
+                        $sharedOutboundPhone = $sharedPhone;
+                        break;
+                    }
+                }
+            }
         }
         $stageFilter = $req->query('stage', $req->query('status'));
         $callStatusFilterPool = ($deptName === 'HR Calling' || $deptName === 'HR Interview')
@@ -501,7 +518,7 @@ final class DepartmentController
         $typeList = match ($deptName) {
             'Sales' => ['', 'Sales Customer', 'Failed Payment'],
             'Feedback' => ['', 'Feedback', 'Complaints'],
-            'Final Customer Sales' => ['', 'B2B', 'B2C'],
+            'Final Customer Sales' => ['', 'Sales', 'Failed Payment'],
             'B2B Order' => ['', 'On the Way', 'Old'],
             default => [],
         };
@@ -969,6 +986,9 @@ final class DepartmentController
             $ok = $this->c->leadRepo->updateStage($leadId, (int) $dept['id'], (string) $dept['name'], $newStage);
             if ($ok && in_array($dept['name'], ['Parcel', 'Sales', 'Feedback'], true)) {
                 $this->c->orderAutomationService->stageChanged($leadId, $newStage);
+            }
+            if ($ok && in_array($dept['name'], ['Sales', 'Field Payment'], true) && $newStage === 'Interested') {
+                $this->c->orderAutomationService->routeInterestedToFinalCustomerSales($leadId, true);
             }
             if ($ok && $dept['name'] === 'HR Interview') {
                 $this->c->interviewRepo->syncStageFromLead($leadId, $newStage);
