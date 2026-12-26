@@ -145,6 +145,9 @@ $stageDotClass = static function (string $st): string {
     </div>
     <div class="header-actions">
         <button type="button" class="btn btn-secondary" data-open-dialog="deptCampaignDrawer">Campaigns (<?= count($campaigns) ?>)</button>
+        <?php if (RbacPolicy::can($user, 'departments.configure') || $canManageCampaigns): ?>
+            <button type="button" class="btn btn-secondary" data-open-dialog="deptPromptDialog">AI Prompt</button>
+        <?php endif; ?>
         <form method="POST" action="/calls/sync" class="inline-form">
             <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
             <input type="hidden" name="return_to" value="<?= $e($currentUrl) ?>">
@@ -981,6 +984,7 @@ endif; ?>
     </form>
 </dialog>
 
+<?php require __DIR__ . '/_prompt_modal.php'; ?>
 <?php require __DIR__ . '/_transcript_modal.php'; ?>
 
 <dialog id="aiCallDialog" class="app-dialog" aria-labelledby="aiCallName">

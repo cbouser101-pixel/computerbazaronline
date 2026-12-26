@@ -221,6 +221,10 @@ final class DepartmentController
                 'stats' => $this->c->leadRepo->departmentStats($deptId),
                 'user' => $user,
                 'departments' => $this->c->deptRepo->allEnabledWithCounts(),
+                'deptPromptInfo' => $this->c->callAnalysisService->loadDepartmentPrompt($deptName),
+                'deptAnalysisStats' => $this->c->callAnalysisService->departmentTranscriptStats($deptId),
+                'deptPromptSubType' => '',
+                'openAiConfigured' => $this->c->callAnalysisService->isConfigured(),
                 'cspNonce' => $this->c->cspNonce,
             ]));
         }
@@ -286,7 +290,7 @@ final class DepartmentController
         $callStatusFilterPool = ($deptName === 'HR Calling' || $deptName === 'HR Interview')
             ? StageCatalog::CALL_STATUSES
             : array_values(array_filter(StageCatalog::CALL_STATUSES, static fn (string $s): bool => $s !== 'Interview Interested'));
-        $extraFilterStages = array_unique(array_merge($callStatusFilterPool, ['Not Received / Call Failed', 'Not Called', 'Queued', 'Scheduled Call', 'Call Due', 'Dispatch Failed', 'Today Not Received', 'Old Pending Followup', 'Retry Needed', 'Followup Due', 'Do Not Call'], $deptName === 'HR Calling' ? ['Calling', 'Answered'] : []));
+        $extraFilterStages = array_unique(array_merge($callStatusFilterPool, ['Not Received / Call Failed', 'Unclear', 'Not Called', 'Queued', 'Scheduled Call', 'Call Due', 'Dispatch Failed', 'Today Not Received', 'Old Pending Followup', 'Retry Needed', 'Followup Due', 'Do Not Call'], $deptName === 'HR Calling' ? ['Calling', 'Answered'] : []));
         if ($stageFilter !== '' && !in_array($stageFilter, $extraFilterStages, true) && !in_array($stageFilter, $allowedStages, true)) {
             $stageFilter = '';
         }
@@ -528,6 +532,9 @@ final class DepartmentController
 
         $viewName = in_array($deptName, ['Sales', 'Parcel', 'Feedback', 'Field Payment', 'B2B Order', 'Final Customer Sales', 'RTO'], true) ? 'departments/sales_parcel' : 'departments/show';
         $queueSummary = $viewName === 'departments/sales_parcel' ? $this->c->jobRepo->departmentQueueSummary($deptId) : [];
+        $promptSubType = $deptName === 'Parcel' ? ($subType === 'Hold' ? 'Hold' : 'On the Way') : '';
+        $deptPromptInfo = $this->c->callAnalysisService->loadDepartmentPrompt($deptName, $promptSubType);
+        $deptAnalysisStats = $this->c->callAnalysisService->departmentTranscriptStats($deptId, $deptName === 'Parcel' ? $promptSubType : '');
         $workerStamp = $this->c->rootPath . '/storage/worker-heartbeat.json';
         $workerHealth = is_file($workerStamp) ? (json_decode((string) file_get_contents($workerStamp), true) ?: []) : [];
         return Response::html($this->c->view->render($viewName, [
@@ -535,6 +542,10 @@ final class DepartmentController
             'activeNav' => 'dept:' . $dept['slug'] . ($deptName === 'Parcel' && $subType !== '' ? ':' . $subType : ''),
             'dept' => $dept,
             'subType' => $subType,
+            'deptPromptInfo' => $deptPromptInfo,
+            'deptAnalysisStats' => $deptAnalysisStats,
+            'deptPromptSubType' => $promptSubType,
+            'openAiConfigured' => $this->c->callAnalysisService->isConfigured(),
             'salesParcelBoard' => $salesParcelBoard,
             'queueSummary' => $queueSummary,
             'typeCounts' => $typeCounts,
@@ -1034,6 +1045,72 @@ final class DepartmentController
             }
         }
         return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode((string) $fromDept['name'])));
+    }
+
+    public function saveAiPrompt(Request $req): Response
+    {
+        $user = $this->c->auth->user();
+        $deptName = trim($req->postString('department', 'HR Calling'));
+        $subType = trim($req->postString('sub_type', ''));
+        $dept = $this->c->deptRepo->findByName($deptName);
+        if ($dept === null || $user === null || !RbacPolicy::canAccessDepartment($user, (int) $dept['id'])) {
+            $_SESSION['flash_err'] = 'Department access denied.';
+            return Response::redirect('/');
+        }
+        if (!RbacPolicy::can($user, 'departments.configure') && !RbacPolicy::can($user, 'campaigns.manage')) {
+            $_SESSION['flash_err'] = 'Insufficient permissions to configure AI analysis prompts.';
+            return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode($deptName)));
+        }
+
+        $deptId = (int) $dept['id'];
+        $promptSubType = strcasecmp($deptName, 'Parcel') === 0 ? ($subType === 'Hold' ? 'Hold' : 'On the Way') : '';
+        $settingKey = \LeadOps\Services\OpenAiCallAnalysisService::promptSettingKey($deptName, $promptSubType);
+        $defaultPrompt = \LeadOps\Services\OpenAiCallAnalysisService::defaultPromptForDepartment($deptName, $promptSubType);
+        $actionMode = trim($req->postString('action_mode', 'save'));
+        $promptInput = trim($req->postString('ai_prompt', ''));
+        $uid = (int) ($user['id'] ?? 0);
+
+        $savedMsg = '';
+        if ($actionMode === 'reset') {
+            $this->c->settingsRepo->set($settingKey, '', false, $uid);
+            $savedMsg = 'Restored default AI prompt';
+        } else {
+            $storedPrompt = ($promptInput === '' || $promptInput === $defaultPrompt) ? '' : $promptInput;
+            $this->c->settingsRepo->set($settingKey, $storedPrompt, false, $uid);
+            $savedMsg = $storedPrompt === '' ? 'Saved default AI prompt' : 'Saved custom AI prompt';
+        }
+
+        // Automatically queue and apply analysis in the background according to the saved prompt.
+        $scopeSub = strcasecmp($deptName, 'Parcel') === 0 ? $promptSubType : '';
+        $requeued = $this->c->callAnalysisService->requeueDepartmentForAnalysis($deptId, $scopeSub);
+        $analyzed = 0;
+        if ($requeued > 0 && $this->c->callAnalysisService->isConfigured()) {
+            $analyzed = $this->c->callAnalysisService->processPending(15, true, $deptId, $scopeSub);
+            if (in_array($deptName, ['Sales', 'Field Payment', 'Final Customer Sales'], true)) {
+                $this->c->orderAutomationService->reconcileFinalCustomerSales(2000);
+            }
+        }
+        $statsAfter = $this->c->callAnalysisService->departmentTranscriptStats($deptId, $scopeSub);
+        $remaining = (int) ($statsAfter['pending'] ?? 0);
+
+        $this->c->auditRepo->log($uid, (string) ($user['username'] ?? ''), 'department_ai_prompt_updated', 'department', (string) $deptId, [
+            'department' => $deptName,
+            'sub_type' => $promptSubType,
+            'action' => $actionMode,
+            'requeued' => $requeued,
+            'analyzed' => $analyzed,
+            'remaining' => $remaining,
+        ], $req->ip());
+
+        $label = $deptName . ($promptSubType !== '' && strcasecmp($deptName, 'Parcel') === 0 ? (' ' . $promptSubType) : '');
+        if ($requeued > 0 && $this->c->callAnalysisService->isConfigured()) {
+            $_SESSION['flash_msg'] = "{$savedMsg} for {$label} — auto-analyzed {$analyzed} call(s)"
+                . ($remaining > 0 ? " ({$remaining} updating automatically)." : '.');
+        } else {
+            $_SESSION['flash_msg'] = "{$savedMsg} for {$label}.";
+        }
+
+        return Response::redirect($this->safeRedirect($req, '/department?name=' . rawurlencode($deptName) . ($promptSubType === 'Hold' ? '&sub_type=Hold' : '')));
     }
 
     public function settings(Request $req): Response

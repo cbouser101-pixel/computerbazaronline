@@ -4540,7 +4540,7 @@ $t->run('Sales KPI equations (Total = Received + Not Received, Received = Intere
     $t->assertSame('cancelled', (string) $c->db->pdo()->query("SELECT status FROM outbound_call_jobs WHERE lead_id = {$dedupLeadId} LIMIT 1")->fetchColumn());
 
     // 2. Build 27 total Sales leads: 21 answered (1 existing unclassified + 7 Interested + 6 Not Interested + 4 Final Customer Order + 3 Order Done)
-    //    and 6 not received (2 Not Received + 2 Call Failed + 1 Wrong Number + 1 Pending uncalled)
+    //    5 finished non-received (2 Not Received + 2 Call Failed + 1 Wrong Number) + 1 Pending/Queued (must stay in QUEUED, not CALL NOT RECEIVED)
     $makeSalesLead = static function (string $suffix, string $stage, string $callStatus, ?string $provStatus = null, int $dur = 0) use ($c, $salesId): int {
         $lid = (int) $c->ingestionService->ingest(['name' => 'Lead ' . $suffix, 'phone' => '987770' . $suffix, 'source' => 'Client CRM', 'department' => 'Sales'], false)['lead_id'];
         $c->db->pdo()->prepare('UPDATE leads SET department_stage = ?, call_status = ? WHERE id = ?')->execute([$stage, $callStatus, $lid]);
@@ -4572,23 +4572,25 @@ $t->run('Sales KPI equations (Total = Received + Not Received, Received = Intere
     $board = $c->leadRepo->salesParcelBoardCounts(['department_id' => $salesId, 'department_name' => 'Sales']);
     $t->assertSame(27, $board['total_data']);
     $t->assertSame(21, $board['call_received']);
-    $t->assertSame(6, $board['not_received'], 'Call Not Received must capture all 6 non-received leads (27 - 21 = 6)');
-    $t->assertSame($board['total_data'], $board['call_received'] + $board['not_received'], 'Total Sales Data must equal Call Received + Call Not Received');
-    $t->assertSame(8, $board['interested'], '7 Interested + 1 answered unclassified lead = 8');
+    $t->assertSame(1, $board['queued_pending'], 'Queued/pending uncalled Sales lead must stay in QUEUED');
+    $t->assertSame(5, $board['not_received'], 'Call Not Received must count only dialed/failed non-received leads (5), never queued/pending');
+    $t->assertSame($board['total_data'], $board['call_received'] + $board['not_received'] + $board['queued_pending'], 'Total Sales Data must equal Call Received + Call Not Received + Queued');
+    $t->assertSame(7, $board['interested'], 'Interested must count ONLY actual Interested leads (7), never unclassified Call Received');
     $t->assertSame(6, $board['not_interested']);
     $t->assertSame(4, $board['next_day_followup']);
     $t->assertSame(3, $board['order_done']);
+    $t->assertSame(1, $board['other_received'], 'Meaningless/unclassified Call Received lead must go into UNCLEAR');
     $t->assertSame(
         $board['call_received'],
-        $board['interested'] + $board['not_interested'] + $board['next_day_followup'] + $board['order_done'],
-        'Call Received (21) must equal Interested (8) + Not Interested (6) + Final Customer Order (4) + Order Done (3)'
+        $board['interested'] + $board['not_interested'] + $board['next_day_followup'] + $board['order_done'] + $board['other_received'],
+        'Call Received (21) must equal Interested (7) + Not Interested (6) + Final Customer Order (4) + Order Done (3) + Unclear (1)'
     );
 
     // Every rendered Sales KPI card count must match the exact list opened when clicked
     $salesView = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales'], [], [], []));
     $t->assertSame(200, $salesView->status());
     preg_match_all('/<a class="hr-report-metric[^\"]*" href="([^\"]+)">\s*<div class="hr-report-label[^\"]*">([^<]+)<\/div>\s*<div class="hr-report-value">(\d+)<\/div>/s', $salesView->body(), $cards, PREG_SET_ORDER);
-    $t->assertSame(7, count($cards), 'Sales must render 7 clean KPI cards');
+    $t->assertSame(9, count($cards), 'Sales must render 9 KPI cards including QUEUED and UNCLEAR');
     foreach ($cards as $card) {
         $expected = (int) $card[3];
         parse_str((string) parse_url(html_entity_decode($card[1], ENT_QUOTES), PHP_URL_QUERY), $qParams);
@@ -5164,6 +5166,8 @@ $t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equation
     $agentId = trim((string) ($parcelDept['vozon_agent_id'] ?? ''));
 
     // --- Parcel On the Way fixtures (4 leads total: 2 Not Received + 2 Call Received) ---
+    Clock::setTestNowUtc('2026-12-26 04:00:00');
+    try {
     // 1) Location Changed + older completed call + latest call failed ('Not Received') => MUST be CALL NOT RECEIVED, NOT CALL RECEIVED
     $otwLocFailedId = (int) $c->ingestionService->ingest([
         'name' => 'Mukesh Jaiswal Test',
@@ -5202,7 +5206,7 @@ $t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equation
         'started_at' => '2026-12-26 04:18:00',
     ]);
 
-    // 2) Pure uncalled On the Way lead (non-CRM) => CALL NOT RECEIVED
+    // 2) Active queued On the Way lead (non-CRM) => MUST stay in QUEUED, never CALL NOT RECEIVED
     $otwUncalledId = (int) $c->ingestionService->ingest([
         'name' => 'Ramesh OTW Uncalled',
         'phone' => '9893369613',
@@ -5214,7 +5218,8 @@ $t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equation
             'lead_type' => 'On the Way',
         ],
     ], false)['lead_id'];
-    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'On the Way', call_status = 'Not Called', created_at = '2026-12-26 02:10:00' WHERE id = ?")->execute([$otwUncalledId]);
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'On the Way', call_status = 'Pending Call', created_at = '2026-12-26 02:10:00' WHERE id = ?")->execute([$otwUncalledId]);
+    $c->jobRepo->enqueue($otwUncalledId, $parcelDeptId, null, 'otw_queued_iso_1', 'auto_new_lead', 2);
 
     // 3) Answered On the Way -> Other Problem (Location Changed, CRM)
     $otwProblemId = (int) $c->ingestionService->ingest([
@@ -5330,7 +5335,8 @@ $t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equation
         ],
         'external_id' => 'crm_hold_1',
     ], false, null, 'crm', '', null, 'crm', 1)['lead_id'];
-    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Hold', call_status = 'Not Called', created_at = '2026-12-26 02:40:00' WHERE id = ?")->execute([$holdUncalledId]);
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Hold', call_status = 'Pending Call', created_at = '2026-12-26 02:40:00' WHERE id = ?")->execute([$holdUncalledId]);
+    $c->jobRepo->enqueue($holdUncalledId, $parcelDeptId, null, 'hold_queued_iso_1', 'auto_new_lead', 2);
 
     // 6) Hold CRM lead that got answered and classified as Order Cancelled
     $holdCancelledId = (int) $c->ingestionService->ingest([
@@ -5420,8 +5426,9 @@ $t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equation
     }
     $t->assertSame(7, $otwMap['TOTAL ON THE WAY'] ?? -1);
     $t->assertSame(2, $otwMap['LOCATION CHANGED'] ?? -1);
+    $t->assertSame(1, $otwMap['QUEUED'] ?? -1, 'Queued OTW lead must count in QUEUED');
     $t->assertSame(4, $otwMap['CALL RECEIVED'] ?? -1);
-    $t->assertSame(3, $otwMap['CALL NOT RECEIVED'] ?? -1);
+    $t->assertSame(2, $otwMap['CALL NOT RECEIVED'] ?? -1, 'Queued OTW lead must NOT be counted in CALL NOT RECEIVED');
     $t->assertSame(0, $otwMap['ORDER CANCELLED'] ?? -1);
     $t->assertSame(2, $otwMap['OTHER PROBLEM'] ?? -1);
     $t->assertSame(1, $otwMap['ALL DONE NO PROBLEM'] ?? -1);
@@ -5430,8 +5437,8 @@ $t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equation
     $t->assertTrue(!str_contains($otwMain, '<i class="dot"></i> Call Received') && !str_contains($otwMain, 'CALL_RECEIVED'), 'Parcel cards must never render Call Received / CALL_RECEIVED status pill');
     $t->assertSame(
         $otwMap['TOTAL ON THE WAY'],
-        ($otwMap['CALL RECEIVED'] ?? 0) + ($otwMap['CALL NOT RECEIVED'] ?? 0),
-        'OTW Total must equal Call Received + Call Not Received'
+        ($otwMap['CALL RECEIVED'] ?? 0) + ($otwMap['CALL NOT RECEIVED'] ?? 0) + ($otwMap['QUEUED'] ?? 0),
+        'OTW Total must equal Call Received + Call Not Received + Queued'
     );
     $t->assertSame(
         $otwMap['CALL RECEIVED'],
@@ -5466,8 +5473,9 @@ $t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equation
         $t->assertTrue(str_contains($subPage->body(), $val . ' matching record(s)'), "Hold card '{$label}' ({$val}) must match opened list count");
     }
     $t->assertSame(4, $holdMap['TOTAL HOLD'] ?? -1);
+    $t->assertSame(1, $holdMap['QUEUED'] ?? -1, 'Queued Hold lead must count in QUEUED');
     $t->assertSame(3, $holdMap['CALL RECEIVED'] ?? -1);
-    $t->assertSame(1, $holdMap['CALL NOT RECEIVED'] ?? -1);
+    $t->assertSame(0, $holdMap['CALL NOT RECEIVED'] ?? -1, 'Queued Hold lead must NOT appear in CALL NOT RECEIVED before call finishes');
     $t->assertSame(1, $holdMap['ORDER CANCELLED'] ?? -1);
     $t->assertSame(0, $holdMap['OTHER PROBLEM'] ?? -1);
     $t->assertSame(1, $holdMap['ALL DONE NO PROBLEM'] ?? -1);
@@ -5485,14 +5493,34 @@ $t->run('Parcel On the Way and Parcel Hold stay isolated with exact KPI equation
     $t->assertTrue(str_contains($otwDelCsvBody, 'Vikas OTW Delivered') && !str_contains($otwDelCsvBody, 'Pankaj Hold Delivered'), 'OTW Delivered CSV must stay strictly isolated from Hold Delivered');
     $t->assertSame(
         $holdMap['TOTAL HOLD'],
-        ($holdMap['CALL RECEIVED'] ?? 0) + ($holdMap['CALL NOT RECEIVED'] ?? 0),
-        'Hold Total must equal Call Received + Call Not Received'
+        ($holdMap['CALL RECEIVED'] ?? 0) + ($holdMap['CALL NOT RECEIVED'] ?? 0) + ($holdMap['QUEUED'] ?? 0),
+        'Hold Total must equal Call Received + Call Not Received + Queued'
     );
     $t->assertSame(
         $holdMap['CALL RECEIVED'],
         ($holdMap['ORDER CANCELLED'] ?? 0) + ($holdMap['OTHER PROBLEM'] ?? 0) + ($holdMap['ALL DONE NO PROBLEM'] ?? 0) + ($holdMap['DELIVERY DONE'] ?? 0),
         'Hold Call Received must equal sum of outcome cards'
     );
+
+    // Once the queued Hold lead actually finishes a missed call (job accepted + call_status Not Received), it transitions from QUEUED (1->0) to CALL NOT RECEIVED (0->1)
+    $c->db->pdo()->prepare("UPDATE outbound_call_jobs SET status = 'accepted' WHERE lead_id = ?")->execute([$holdUncalledId]);
+    $c->db->pdo()->prepare("UPDATE leads SET call_status = 'Not Received' WHERE id = ?")->execute([$holdUncalledId]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'hold_missed_after_call',
+        'lead_id' => $holdUncalledId,
+        'department_id' => $parcelDeptId,
+        'agent_id' => $agentId,
+        'to_number' => '+919743428105',
+        'status' => 'no-answer',
+        'duration_seconds' => 0,
+        'started_at' => '2026-12-26 05:10:00',
+    ]);
+    $holdAfterMissed = $c->leadRepo->salesParcelBoardCounts(['department_id' => $parcelDeptId, 'department_name' => 'Parcel', 'sub_type' => 'Hold']);
+    $t->assertSame(0, $holdAfterMissed['queued_pending'], 'Completed missed Hold call must leave QUEUED');
+    $t->assertSame(1, $holdAfterMissed['not_received'], 'Completed missed Hold call must move into CALL NOT RECEIVED');
+    } finally {
+        Clock::setTestNowUtc(null);
+    }
 
     // Old On-the-Way lead deduplicated onto Hold today must appear in Today filter immediately (via crm_synced_at)
     $parcelKey = $c->apiKeyRepo->create('Parcel Today Sync', $parcelDeptId, 'Client CRM', ['leads:ingest'], 120, 1);
@@ -5608,22 +5636,24 @@ $t->run('Final Customer Sales aggregates Interested leads from Sales and Failed 
 
     $salesBoard = $c->leadRepo->salesParcelBoardCounts(['department_id' => $salesId, 'department_name' => 'Sales']);
     $fpBoard = $c->leadRepo->salesParcelBoardCounts(['department_id' => $fpId, 'department_name' => 'Field Payment']);
+    $t->assertSame(1, $salesBoard['interested'], 'Unclear Call Received lead must NOT be counted as Sales Interested');
+    $t->assertSame(1, $salesBoard['other_received'], 'Unclear Call Received lead must go to Sales UNCLEAR column');
     $expectedTotalFinal = $salesBoard['interested'] + $fpBoard['interested'];
-    $t->assertSame(3, $expectedTotalFinal, 'Sales (2) + Field Payment (1) interested must equal 3');
+    $t->assertSame(2, $expectedTotalFinal, 'Sales (1) + Field Payment (1) genuinely interested must equal 2');
 
-    // 2. Render Final Customer Sales: must match Sales INTERESTED + Failed Payment INTERESTED 1:1 (even same phone & Call Received stage)
+    // 2. Render Final Customer Sales: must include ONLY genuine Interested leads (never generic Call Received)
     $fcPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Final Customer Sales'], [], [], []));
     $t->assertSame(200, $fcPage->status());
     $fcMain = explode('<main class="content-area">', $fcPage->body(), 2)[1] ?? $fcPage->body();
     $t->assertTrue(!str_contains($fcMain, 'B2B') && !str_contains($fcMain, 'B2C'), 'Final Customer Sales must NOT contain B2B or B2C');
     $t->assertTrue(str_contains($fcMain, '+918064272204'), 'Final Customer Sales must display shared Sales/Failed Payment outbound number');
     $t->assertTrue(str_contains($fcMain, 'TOTAL FINAL') && str_contains($fcMain, $expectedTotalFinal . ' matching record(s)'), 'TOTAL FINAL must equal Sales INTERESTED + Failed Payment INTERESTED exactly');
-    $t->assertTrue(str_contains($fcMain, 'Rohan Sales Int') && str_contains($fcMain, 'Vikram Sales CallRecv') && str_contains($fcMain, 'From Sales'), 'All Sales interested leads must show From Sales badge');
+    $t->assertTrue(str_contains($fcMain, 'Rohan Sales Int') && !str_contains($fcMain, 'Vikram Sales CallRecv') && str_contains($fcMain, 'From Sales'), 'Only genuinely interested Sales leads must route to Final Customer Sales');
     $t->assertTrue(str_contains($fcMain, 'Meena FailedPay Int') && str_contains($fcMain, 'From Failed Payment'), 'Failed Payment interested lead must show From Failed Payment badge even if sharing phone with Sales');
 
-    // Filter tabs: From Sales (2) vs From Failed Payment (1)
+    // Filter tabs: From Sales (1) vs From Failed Payment (1)
     $fcSalesOnly = $kernel->handle(new Request('GET', '/department', ['name' => 'Final Customer Sales', 'sub_type' => 'Sales'], [], [], []));
-    $t->assertTrue(str_contains($fcSalesOnly->body(), 'Rohan Sales Int') && str_contains($fcSalesOnly->body(), 'Vikram Sales CallRecv') && !str_contains($fcSalesOnly->body(), 'Meena FailedPay Int') && str_contains($fcSalesOnly->body(), '2 matching record(s)'));
+    $t->assertTrue(str_contains($fcSalesOnly->body(), 'Rohan Sales Int') && !str_contains($fcSalesOnly->body(), 'Vikram Sales CallRecv') && !str_contains($fcSalesOnly->body(), 'Meena FailedPay Int') && str_contains($fcSalesOnly->body(), '1 matching record(s)'));
     $fcFpOnly = $kernel->handle(new Request('GET', '/department', ['name' => 'Final Customer Sales', 'sub_type' => 'Failed Payment'], [], [], []));
     $t->assertTrue(str_contains($fcFpOnly->body(), 'Meena FailedPay Int') && !str_contains($fcFpOnly->body(), 'Rohan Sales Int') && str_contains($fcFpOnly->body(), '1 matching record(s)'));
 
@@ -5646,9 +5676,10 @@ $t->run('Final Customer Sales aggregates Interested leads from Sales and Failed 
 
     $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Today Final Order', call_status = 'Call Received', call_duration = 60 WHERE id = ?")->execute([$rohanFcId]);
     $fcBoard = $c->leadRepo->salesParcelBoardCounts(['department_id' => $fcId, 'department_name' => 'Final Customer Sales']);
-    $t->assertSame(3, $fcBoard['total_data']);
+    $t->assertSame(2, $fcBoard['total_data']);
     $t->assertSame(1, $fcBoard['call_received']);
-    $t->assertSame(2, $fcBoard['not_received']);
+    $t->assertSame(1, $fcBoard['queued_pending'], 'Queued Final Customer Sales lead must stay in QUEUED before calling');
+    $t->assertSame(0, $fcBoard['not_received'], 'Queued Final Customer Sales lead must NOT appear in CALL NOT RECEIVED');
     $t->assertSame('Interested', $c->leadRepo->findById($sExistingLead)['department_stage'], 'Source Sales lead stage must stay Interested for Sales KPI parity');
 });
 
@@ -5976,6 +6007,108 @@ $t->run('Parcel CALL_RECEIVED and unclear answered calls map to Other Problem ac
     $holdBoardAfter = $c->leadRepo->salesParcelBoardCounts(['department_id' => $parcelId, 'department_name' => 'Parcel', 'sub_type' => 'Hold']);
     $t->assertSame(1, $holdBoardAfter['hold_count'] ?? -1, 'Hold lead mapped to Other Problem must remain in Parcel Hold');
     $t->assertSame(1, $holdBoardAfter['other_problem'] ?? -1, 'Unclear Hold call must count under Parcel Hold OTHER PROBLEM');
+});
+
+$t->run('Per-department AI Prompt modal saves custom prompts, routes unclear Call Received to UNCLEAR, and re-analyzes full transcripts', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $_SESSION = [];
+    $c->userRepo->create('prompt_admin', 'prompt@test.local', 'Prompt Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('prompt_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+    $csrf = CsrfGuard::token();
+
+    $salesId = (int) $c->deptRepo->findByName('Sales')['id'];
+    $c->deptRepo->updateSettings($salesId, '00:00', '23:59', '', true);
+
+    // 1. UI renders AI Prompt button & modal (with Save Prompt only, no manual analyzer button) across departments
+    foreach ([
+        ['name' => 'Sales'],
+        ['name' => 'Parcel', 'sub_type' => 'Hold'],
+        ['name' => 'HR Calling'],
+        ['name' => 'HR Interview'],
+    ] as $qView) {
+        $html = $kernel->handle(new Request('GET', '/department', $qView, [], [], []))->body();
+        $t->assertTrue(str_contains($html, 'data-open-dialog="deptPromptDialog"') && str_contains($html, 'id="deptPromptDialog"'), 'Department view must render AI Prompt button and dialog: ' . json_encode($qView));
+        $t->assertTrue(!str_contains($html, 'Re-Analyze Calls') && !str_contains($html, 'Save &amp; Re-Analyze'), 'Prompt modal must NOT show manual analyzer buttons');
+    }
+
+    // 2. Save custom prompt & requeue an already-'done' Sales call whose transcript is vague ("hello...")
+    $leadId = (int) $c->ingestionService->ingest(['name' => 'Vague Sales Call', 'phone' => '9876547401', 'source' => 'Client CRM', 'department' => 'Sales'], false)['lead_id'];
+    $c->db->pdo()->prepare("UPDATE leads SET department_stage = 'Interested', call_status = 'Call Received', vozon_call_id = 'sales_reanalyze_1' WHERE id = ?")->execute([$leadId]);
+    $c->callRepo->upsertByProviderCallId([
+        'provider_call_id' => 'sales_reanalyze_1',
+        'lead_id' => $leadId,
+        'department_id' => $salesId,
+        'to_number' => '+919876547401',
+        'status' => 'completed',
+        'duration_sec' => 14,
+        'transcription' => "Agent: Namaste Computer Bazar se baat kar rahe hain.\nCustomer: Hello hello awaz nahi aa rahi.",
+        'started_at' => Clock::utcNow(),
+    ]);
+    $c->db->pdo()->prepare("UPDATE calls SET ai_analysis_status = 'done', ai_analysis_hash = 'old_hash' WHERE provider_call_id = 'sales_reanalyze_1'")->execute();
+
+    $customPrompt = 'CUSTOM SALES RULE: Put short or unclear calls in Call Received, NEVER Interested unless customer asks to buy a laptop.';
+    $saveRes = $kernel->handle(new Request('POST', '/department/ai-prompt', [], [
+        '_csrf' => $csrf,
+        'department' => 'Sales',
+        'sub_type' => '',
+        'action_mode' => 'save',
+        'ai_prompt' => $customPrompt,
+        'redirect_to' => '/department?name=Sales',
+    ], [], []));
+    $t->assertSame(302, $saveRes->status());
+
+    // Prompt saved cleanly in system_settings and saving automatically resets existing calls to pending for re-analysis
+    $t->assertSame($customPrompt, $c->settingsRepo->get('dept_ai_prompt:sales'));
+    $t->assertSame('pending', (string) $c->db->pdo()->query("SELECT ai_analysis_status FROM calls WHERE provider_call_id = 'sales_reanalyze_1'")->fetchColumn(), 'Saving prompt must automatically mark existing calls pending for re-analysis');
+
+    // 3. Running OpenAiCallAnalysisService sends custom prompt + reclassifies unclear call from Interested -> Call Received (OTHER CALLS)
+    $seenPrompt = '';
+    $oa = new \LeadOps\Services\OpenAiCallAnalysisService(
+        $c->db->pdo(),
+        $c->logger,
+        'sk-test',
+        'gpt-4.1-mini',
+        static function (array $body) use (&$seenPrompt): array {
+            $seenPrompt = (string) ($body['input'][0]['content'] ?? '');
+            return [
+                'status' => 'completed',
+                'output' => [[
+                    'content' => [[
+                        'type' => 'output_text',
+                        'text' => json_encode([
+                            'summary' => 'Voice unclear; no buying interest expressed.',
+                            'interest' => 'unclear',
+                            'interview_ready' => 'unclear',
+                            'reason' => 'Short unclear call',
+                            'candidate_name' => '',
+                            'city' => '',
+                            'branch' => '',
+                            'interview_notes' => '',
+                            'slot_agreed' => false,
+                            'interview_date' => '',
+                            'interview_time' => '',
+                            'recommended_stage' => 'Call Received',
+                            'feedback_status' => '',
+                            'interested_product' => '',
+                            'budget' => '',
+                            'customer_requirement' => '',
+                        ]),
+                    ]],
+                ]],
+            ];
+        },
+        $c->interviewRepo
+    );
+    $t->assertSame(1, $oa->processPending(5, true, $salesId));
+    $t->assertTrue(str_contains($seenPrompt, $customPrompt), 'OpenAI call analysis must use saved custom department prompt');
+    $updatedLead = $c->leadRepo->findById($leadId);
+    $t->assertSame('Call Received', (string) ($updatedLead['department_stage'] ?? ''), 'Re-analyzed vague call must move out of Interested to Call Received');
+    $board = $c->leadRepo->salesParcelBoardCounts(['department_id' => $salesId, 'department_name' => 'Sales']);
+    $t->assertSame(0, $board['interested'], 'Unclear Call Received lead must NOT count under INTERESTED');
+    $t->assertSame(1, $board['other_received'], 'Unclear Call Received lead must count under UNCLEAR');
+    $unclearPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Sales', 'stage' => 'Unclear'], [], [], []))->body();
+    $t->assertTrue(str_contains($unclearPage, '>UNCLEAR<') && str_contains($unclearPage, '1 matching record(s)'), 'Clicking UNCLEAR card must open Unclear leads');
 });
 
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;

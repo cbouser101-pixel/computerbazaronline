@@ -114,6 +114,7 @@ final class AppKernel
         $r->post('/department/csv-import', [$deptCtrl, 'csvImport'], $auth('leads.import'));
         $r->post('/department/send-to-interview', [$deptCtrl, 'sendToInterview'], $auth('leads.edit'));
         $r->post('/department/bind-agent', [$deptCtrl, 'bindAgent'], $auth('campaigns.manage'));
+        $r->post('/department/ai-prompt', [$deptCtrl, 'saveAiPrompt'], $auth('campaigns.manage'));
         $r->get('/department-settings', [$deptCtrl, 'settings'], $auth('departments.configure'));
         $r->get('/department_settings.php', [$deptCtrl, 'settings'], $auth('departments.configure'));
         $r->post('/department-settings', [$deptCtrl, 'saveSettings'], $auth('departments.configure'));

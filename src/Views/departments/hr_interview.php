@@ -93,6 +93,9 @@ $hasOutboundPhone = $effectiveDisplayPhone !== '';
         <a href="/department?name=HR+Calling" class="btn btn-secondary">← HR Calling</a>
         <a href="/" class="btn btn-secondary">Performance Matrices</a>
         <button type="button" class="btn btn-secondary" data-open-dialog="deptCampaignDrawer">Campaigns (<?= count($campaigns) ?>)</button>
+        <?php if (RbacPolicy::can($user, 'departments.configure') || $canManageCampaigns): ?>
+            <button type="button" class="btn btn-secondary" data-open-dialog="deptPromptDialog">AI Prompt</button>
+        <?php endif; ?>
         <?php if ($canLaunch && $hasOutboundPhone): ?>
             <button type="button" id="btnOpenCallBatch" class="btn la-btn-call" data-default-count="<?= $callableCount ?>">
                 <span class="dot dot-warning"></span>
@@ -569,7 +572,7 @@ $interviewMetrics = [
 </dialog>
 
 <?php require __DIR__ . '/_campaign_drawer.php'; ?>
-
+<?php require __DIR__ . '/_prompt_modal.php'; ?>
 <?php require __DIR__ . '/_transcript_modal.php'; ?>
 
 <dialog id="aiCallDialog" class="app-dialog" aria-labelledby="aiCallName">

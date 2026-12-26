@@ -606,6 +606,9 @@ final class CallController
             $this->c->orderAutomationService->reconcile(50);
             $batchSize = min(10, max(1, (int) $this->c->appConfig->get('worker.batch_size', 10)));
             $dispatched = $this->c->dispatchService->dispatchDueJobs($batchSize, 'web-sync', null, 20);
+            if ($this->c->callAnalysisService->isConfigured()) {
+                $this->c->callAnalysisService->processPending(15);
+            }
             $dispatched['released'] = $released;
             @file_put_contents($hbPath, json_encode(['ts' => time(), 'last_error' => $dispatched['last_error'] ?? '', 'source' => 'web_sync']), LOCK_EX);
             return $dispatched;
