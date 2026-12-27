@@ -6111,5 +6111,74 @@ $t->run('Per-department AI Prompt modal saves custom prompts, routes unclear Cal
     $t->assertTrue(str_contains($unclearPage, '>UNCLEAR<') && str_contains($unclearPage, '1 matching record(s)'), 'Clicking UNCLEAR card must open Unclear leads');
 });
 
+$t->run('Today and Yesterday date filters keep previous-day Parcel/Sales leads out of Today even when called today after midnight IST', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $_SESSION = [];
+    $c->userRepo->create('date_iso_admin', 'dateiso@test.local', 'Date Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('date_iso_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+
+    $parcelId = (int) $c->deptRepo->findByName('Parcel')['id'];
+    Clock::setTestNowUtc('2026-12-27 05:00:00'); // 27 Dec 10:30 AM IST
+    try {
+        // 1. Parcel On the Way + Hold leads created YESTERDAY (26 Dec 16:00 IST = 10:30 UTC), called TODAY (27 Dec 10:15 IST)
+        Clock::setTestNowUtc('2026-12-26 10:30:00');
+        $yestWayId = (int) $c->ingestionService->ingest([
+            'name' => 'Yesterday OTW Lead', 'phone' => '9876591001', 'source' => 'Client CRM',
+            'department' => 'Parcel', 'department_stage' => 'On the Way',
+            'custom_fields' => ['parcel_status' => 'On the Way', 'lead_type' => 'On the Way'],
+        ], false, null, 'crm', '', null, 'crm', 1)['lead_id'];
+        $yestHoldId = (int) $c->ingestionService->ingest([
+            'name' => 'Yesterday Hold Lead', 'phone' => '9876591002', 'source' => 'Client CRM',
+            'department' => 'Parcel', 'department_stage' => 'Hold',
+            'custom_fields' => ['parcel_status' => 'Hold', 'lead_type' => 'Hold'],
+        ], false, null, 'crm', '', null, 'crm', 1)['lead_id'];
+
+        // Simulate morning calls placed TODAY (27 Dec 10:15 IST = 04:45 UTC) on yesterday's leads
+        Clock::setTestNowUtc('2026-12-27 04:45:00');
+        $c->callRepo->upsertByProviderCallId([
+            'provider_call_id' => 'yest_otw_called_today', 'lead_id' => $yestWayId, 'department_id' => $parcelId,
+            'to_number' => '+919876591001', 'status' => 'completed', 'duration_seconds' => 20, 'started_at' => '2026-12-27 04:45:00',
+        ]);
+        $c->callRepo->upsertByProviderCallId([
+            'provider_call_id' => 'yest_hold_called_today', 'lead_id' => $yestHoldId, 'department_id' => $parcelId,
+            'to_number' => '+919876591002', 'status' => 'completed', 'duration_seconds' => 22, 'started_at' => '2026-12-27 04:46:00',
+        ]);
+
+        // 2. Fresh leads created TODAY after 12:00 AM IST (27 Dec 01:00 IST = 26 Dec 19:30 UTC)
+        Clock::setTestNowUtc('2026-12-26 19:30:00');
+        $c->ingestionService->ingest([
+            'name' => 'Today OTW Fresh', 'phone' => '9876591003', 'source' => 'Client CRM',
+            'department' => 'Parcel', 'department_stage' => 'On the Way',
+            'custom_fields' => ['parcel_status' => 'On the Way', 'lead_type' => 'On the Way'],
+        ], false, null, 'crm', '', null, 'crm', 1);
+        $c->ingestionService->ingest([
+            'name' => 'Today Hold Fresh', 'phone' => '9876591004', 'source' => 'Client CRM',
+            'department' => 'Parcel', 'department_stage' => 'Hold',
+            'custom_fields' => ['parcel_status' => 'Hold', 'lead_type' => 'Hold'],
+        ], false, null, 'crm', '', null, 'crm', 1);
+
+        Clock::setTestNowUtc('2026-12-27 05:00:00'); // Now = 27 Dec 10:30 AM IST
+
+        // Parcel On the Way: All=2, Today=1 (only after midnight IST), Yesterday=1 (stays in Yesterday despite 27 Dec call)
+        $otwAll = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel'], [], [], []))->body();
+        $otwToday = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'date_preset' => 'today'], [], [], []))->body();
+        $otwYest = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'date_preset' => 'yesterday'], [], [], []))->body();
+        $t->assertTrue(str_contains($otwAll, '2 matching record(s)'));
+        $t->assertTrue(str_contains($otwToday, '1 matching record(s)') && str_contains($otwToday, 'Today OTW Fresh') && !str_contains($otwToday, 'Yesterday OTW Lead'), 'Today filter must ONLY include post-midnight 27 Dec OTW leads');
+        $t->assertTrue(str_contains($otwYest, '1 matching record(s)') && str_contains($otwYest, 'Yesterday OTW Lead') && !str_contains($otwYest, 'Today OTW Fresh'), 'Yesterday filter must preserve 26 Dec OTW leads even if called today');
+
+        // Parcel Hold: All=2, Today=1, Yesterday=1
+        $holdAll = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'sub_type' => 'Hold'], [], [], []))->body();
+        $holdToday = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'sub_type' => 'Hold', 'date_preset' => 'today'], [], [], []))->body();
+        $holdYest = $kernel->handle(new Request('GET', '/department', ['name' => 'Parcel', 'sub_type' => 'Hold', 'date_preset' => 'yesterday'], [], [], []))->body();
+        $t->assertTrue(str_contains($holdAll, '2 matching record(s)'));
+        $t->assertTrue(str_contains($holdToday, '1 matching record(s)') && str_contains($holdToday, 'Today Hold Fresh') && !str_contains($holdToday, 'Yesterday Hold Lead'), 'Today filter must ONLY include post-midnight 27 Dec Hold leads');
+        $t->assertTrue(str_contains($holdYest, '1 matching record(s)') && str_contains($holdYest, 'Yesterday Hold Lead') && !str_contains($holdYest, 'Today Hold Fresh'), 'Yesterday filter must preserve 26 Dec Hold leads even if called today');
+    } finally {
+        Clock::setTestNowUtc(null);
+    }
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

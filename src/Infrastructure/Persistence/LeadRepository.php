@@ -600,16 +600,19 @@ final class LeadRepository
         } elseif ($duration === 'long') {
             $clauses[] = 'l.call_duration > 120';
         }
-        $isOrderOrPaymentDept = $hrCallingDeptId === 0 && in_array(
+        $isOrderOrPaymentIntakeDept = $hrCallingDeptId === 0 && in_array(
             $resolvedFilterDeptName,
-            ['Parcel', 'Sales', 'Field Payment', 'Feedback', 'Final Customer Sales', 'B2B Order', 'RTO'],
+            ['Parcel', 'Sales', 'Field Payment', 'Feedback', 'Final Customer Sales', 'B2B Order'],
             true
         );
+        $isRtoDateDept = $hrCallingDeptId === 0 && strcasecmp($resolvedFilterDeptName, 'RTO') === 0;
         $activityDateColumn = $hrCallingDeptId > 0
             ? $this->hrActivityDateSql()
-            : ($isOrderOrPaymentDept
-                ? $this->crmSyncActivityDateSql()
-                : ('COALESCE(NULLIF(' . $this->latestDepartmentCallAtSql() . ", ''), l.created_at)"));
+            : ($isOrderOrPaymentIntakeDept
+                ? $this->crmIntakeActivityDateSql()
+                : ($isRtoDateDept
+                    ? $this->crmSyncActivityDateSql()
+                    : ('COALESCE(NULLIF(' . $this->latestDepartmentCallAtSql() . ", ''), l.created_at)")));
         $datePreset = trim((string) ($filters['date_preset'] ?? ''));
         $dateFrom = trim((string) ($filters['date_from'] ?? ''));
         $dateTo = trim((string) ($filters['date_to'] ?? ''));
@@ -677,6 +680,16 @@ final class LeadRepository
     private function latestDepartmentCallAtSql(): string
     {
         return '(SELECT MAX(lca.started_at) FROM `calls` lca WHERE lca.lead_id = l.id AND lca.department_id = l.department_id AND lca.deleted_at IS NULL)';
+    }
+
+    private function crmIntakeActivityDateSql(): string
+    {
+        $isSqlite = $this->pdo->getAttribute(PDO::ATTR_DRIVER_NAME) === 'sqlite';
+        $extractExpr = $isSqlite
+            ? "COALESCE(CAST(json_extract(l.custom_fields_json, '$.crm_synced_at') AS TEXT), '')"
+            : "COALESCE(JSON_UNQUOTE(JSON_EXTRACT(l.custom_fields_json, '$.crm_synced_at')), '')";
+        $syncAt = "(CASE WHEN l.custom_fields_json IS NOT NULL AND l.custom_fields_json <> '' AND JSON_VALID(l.custom_fields_json) THEN {$extractExpr} ELSE '' END)";
+        return "(CASE WHEN {$syncAt} >= COALESCE(l.created_at, '') THEN {$syncAt} ELSE COALESCE(l.created_at, '') END)";
     }
 
     private function crmSyncActivityDateSql(): string
