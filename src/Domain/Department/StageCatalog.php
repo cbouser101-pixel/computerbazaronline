@@ -70,13 +70,13 @@ final class StageCatalog
         'HR Calling' => ['Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Interview Interested', 'Not Interested', 'Wrong Number'],
         'HR Interview' => ['Interview Pending', 'Today Final Confirmed', 'Completed', 'No Show', 'Cancelled', 'Old Pending Interview', 'Next Follow-up Interview'],
         'Parcel' => ['On the Way', 'Hold', 'Location Changed', 'Call Received', 'Not Received', 'Order Cancelled', 'Other Problem', 'All Done', 'Delivered', 'RTO'],
-        'RTO' => ['Pending Call', 'Call Received', 'Not Received', 'Agree to Order Receive', 'Final Order Cancelled', 'Old Customer Pending Call'],
+        'RTO' => ['Pending Call', 'Call Received', 'Not Received', 'Call Failed', 'Agree to Order Receive', 'Final Order Cancelled', 'Old Customer Pending Call', 'Wrong Number'],
         'Accounts' => ['Payment Pending', 'Payment Received', 'Payment Failed', 'Refund Pending', 'Reconciled'],
         'Sales' => ['Sales Customer', 'Failed Payment', 'Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Interested', 'Final Customer Order', 'Order Done', 'Not Interested', 'Unclear', 'Wrong Number'],
-        'Final Customer Sales' => ['Pending Call', 'Call Received', 'Not Received', 'Interested', 'Today Final Order', 'Next Follow-up', 'Not Interested', 'Unclear', 'Order Done'],
-        'B2B Order' => ['On the Way', 'Old', 'Pending Call', 'Call Received', 'Not Received', 'Interested', 'Not Interested', 'Today Final', 'Unclear', 'Order Done'],
-        'Field Payment' => ['Failed Payment', 'Pending Call', 'Call Received', 'Not Received', 'Interested', 'Not Interested', 'Final Customer Order', 'Unclear', 'Order Done'],
-        'Feedback' => ['Pending Feedback', 'Call Received', 'Not Received', 'Satisfied', 'Not Satisfied', 'Complaint Registered', 'Executive Related Problem', 'Parcel Related Problem', 'Product Related Problem', 'Open', 'In Progress', 'Waiting for Customer', 'Escalated', 'Resolved'],
+        'Final Customer Sales' => ['Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Interested', 'Today Final Order', 'Next Follow-up', 'Not Interested', 'Unclear', 'Order Done', 'Wrong Number'],
+        'B2B Order' => ['On the Way', 'Old', 'Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Interested', 'Not Interested', 'Today Final', 'Unclear', 'Order Done', 'Wrong Number'],
+        'Field Payment' => ['Failed Payment', 'Pending Call', 'Call Received', 'Call Failed', 'Not Received', 'Interested', 'Not Interested', 'Final Customer Order', 'Unclear', 'Order Done', 'Wrong Number'],
+        'Feedback' => ['Pending Feedback', 'Call Received', 'Not Received', 'Call Failed', 'Satisfied', 'Not Satisfied', 'Complaint Registered', 'Executive Related Problem', 'Parcel Related Problem', 'Product Related Problem', 'Open', 'In Progress', 'Waiting for Customer', 'Escalated', 'Resolved', 'Wrong Number'],
         'Complaints' => ['Open', 'In Progress', 'Waiting for Customer', 'Resolved', 'Escalated'],
     ];
 

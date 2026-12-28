@@ -995,6 +995,11 @@ final class DepartmentController
             $ok = $this->c->leadRepo->updateStage($leadId, (int) $dept['id'], (string) $dept['name'], $newStage);
             if ($ok && in_array($dept['name'], ['Parcel', 'Sales', 'Feedback'], true)) {
                 $this->c->orderAutomationService->stageChanged($leadId, $newStage);
+            } elseif ($ok && in_array($dept['name'], ['Field Payment', 'Final Customer Sales', 'B2B Order', 'RTO'], true)) {
+                $this->c->orderAutomationService->synchronize($leadId, false);
+                if (in_array($newStage, ['Order Done', 'Not Interested', 'Wrong Number', 'Final Order Cancelled', 'Agree to Order Receive'], true)) {
+                    $this->c->jobRepo->cancelSupersededAutomatic($leadId, '', false);
+                }
             }
             if ($ok && in_array($dept['name'], ['Sales', 'Field Payment'], true) && $newStage === 'Interested') {
                 $this->c->orderAutomationService->routeInterestedToFinalCustomerSales($leadId, true);

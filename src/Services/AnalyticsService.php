@@ -30,11 +30,11 @@ final class AnalyticsService
         if ($timeframe === 'today') {
             $range = Clock::istDayRangeUtc();
         } elseif ($timeframe === 'yesterday') {
-            $day = (new \DateTimeImmutable('-1 day', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            $day = Clock::istNow()->modify('-1 day')->format('Y-m-d');
             $range = Clock::istDayRangeUtc($day);
         } elseif ($timeframe === '7d' || $timeframe === '30d') {
             $days = $timeframe === '7d' ? 6 : 29;
-            $from = (new \DateTimeImmutable('-' . $days . ' days', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            $from = Clock::istNow()->modify('-' . $days . ' days')->format('Y-m-d');
             $range = Clock::istRangeUtc($from, Clock::istTodayDate());
         }
         $leadTime = $range !== null ? ' AND l.created_at BETWEEN ? AND ?' : '';
@@ -263,17 +263,17 @@ final class AnalyticsService
             $whereTime = ' AND l.created_at BETWEEN ? AND ?';
             $params = [$s, $e];
         } elseif ($timeframe === 'yesterday') {
-            $yestIst = (new \DateTimeImmutable('-1 day', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            $yestIst = Clock::istNow()->modify('-1 day')->format('Y-m-d');
             [$s, $e] = Clock::istDayRangeUtc($yestIst);
             $whereTime = ' AND l.created_at BETWEEN ? AND ?';
             $params = [$s, $e];
         } elseif ($timeframe === '7d') {
-            $fromIst = (new \DateTimeImmutable('-6 days', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            $fromIst = Clock::istNow()->modify('-6 days')->format('Y-m-d');
             [$s, $e] = Clock::istRangeUtc($fromIst, Clock::istTodayDate());
             $whereTime = ' AND l.created_at BETWEEN ? AND ?';
             $params = [$s, $e];
         } elseif ($timeframe === '30d') {
-            $fromIst = (new \DateTimeImmutable('-29 days', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            $fromIst = Clock::istNow()->modify('-29 days')->format('Y-m-d');
             [$s, $e] = Clock::istRangeUtc($fromIst, Clock::istTodayDate());
             $whereTime = ' AND l.created_at BETWEEN ? AND ?';
             $params = [$s, $e];
@@ -464,8 +464,13 @@ final class AnalyticsService
         $deptLeadStmt = $this->pdo->prepare(
             "SELECT l.department_id,
                     COUNT(l.id) AS total_contacts,
-                    SUM(CASE WHEN l.call_status = 'Pending Call' THEN 1 ELSE 0 END) AS pending_calls,
-                    SUM(CASE WHEN l.created_at BETWEEN ? AND ? THEN 1 ELSE 0 END) AS added_today
+                    SUM(CASE WHEN l.call_status = 'Pending Call'
+                              AND COALESCE(l.department_stage, '') NOT IN ('Order Done','Delivered','Cancelled','Not Interested','Wrong Number','Order Cancelled','Final Order Cancelled','Satisfied','Resolved','Completed','Agree to Order Receive','Interested','Today Final Order','Today Final','Final Customer Order','Final Customer Next Day','Next Follow-up','Next Followup','Today Final Confirmed')
+                             THEN 1 ELSE 0 END) AS pending_calls,
+                    SUM(CASE WHEN l.created_at BETWEEN ? AND ? THEN 1 ELSE 0 END) AS added_today,
+                    SUM(CASE WHEN l.department_stage IN ('Interested','Interview Interested','Final Customer Order','Final Customer Next Day','Today Final','Today Final Order','Order Done','Agree to Order Receive','Satisfied')
+                              OR l.call_status = 'Interview Interested'
+                             THEN 1 ELSE 0 END) AS positive_leads
              FROM `leads` l
              WHERE l.deleted_at IS NULL AND LOWER(TRIM(l.name)) <> 'name unavailable' $whereTime
              GROUP BY l.department_id"
@@ -480,6 +485,9 @@ final class AnalyticsService
             $deptOverviewMap[$did]['period_contacts'] = (int) ($lr['total_contacts'] ?? 0);
             $deptOverviewMap[$did]['pending_calls'] = (int) ($lr['pending_calls'] ?? 0);
             $deptOverviewMap[$did]['added_today'] = (int) ($lr['added_today'] ?? 0);
+            if (!in_array((string) ($deptOverviewMap[$did]['name'] ?? ''), ['HR Calling', 'HR Interview'], true)) {
+                $deptOverviewMap[$did]['interested'] = (int) ($lr['positive_leads'] ?? 0);
+            }
         }
 
         $deptHrAgentSql = ($hrCallingDeptId > 0 && $hrBoundAgent !== '') ? ' AND (c.department_id <> ? OR c.agent_id = ?)' : '';
@@ -511,7 +519,12 @@ final class AnalyticsService
             $deptOverviewMap[$did]['not_received'] = (int) ($cr['not_received'] ?? 0);
             $deptOverviewMap[$did]['today_not_received'] = (int) ($cr['today_not_received'] ?? 0);
             $deptOverviewMap[$did]['call_failed'] = (int) ($cr['call_failed'] ?? 0);
-            $deptOverviewMap[$did]['interested'] = (int) ($cr['interested'] ?? 0);
+            $callInt = (int) ($cr['interested'] ?? 0);
+            if (in_array((string) ($deptOverviewMap[$did]['name'] ?? ''), ['HR Calling', 'HR Interview'], true)) {
+                $deptOverviewMap[$did]['interested'] = $callInt;
+            } else {
+                $deptOverviewMap[$did]['interested'] = max((int) ($deptOverviewMap[$did]['interested'] ?? 0), $callInt);
+            }
             $deptOverviewMap[$did]['not_interested'] = (int) ($cr['not_interested'] ?? 0);
             $deptOverviewMap[$did]['wrong_number'] = (int) ($cr['wrong_number'] ?? 0);
         }
@@ -585,14 +598,14 @@ final class AnalyticsService
         $activeCampaigns = 0;
         $queuedTotal = 0;
         if ($includeExtended) {
-        $istTz = new \DateTimeZone('Asia/Kolkata');
+        $trendBase = Clock::istNow();
         $trendDays = [];
         $leadExpressions = [];
         $leadParams = [];
         $callExpressions = [];
         $callParams = [];
         for ($i = 6; $i >= 0; $i--) {
-            $dayObj = new \DateTimeImmutable('-' . $i . ' days', $istTz);
+            $dayObj = $trendBase->modify('-' . $i . ' days');
             $dayStr = $dayObj->format('Y-m-d');
             [$ds, $de] = Clock::istDayRangeUtc($dayStr);
             $idx = count($trendDays);

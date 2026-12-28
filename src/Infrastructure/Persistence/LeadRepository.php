@@ -464,6 +464,8 @@ final class LeadRepository
             && strcasecmp($resolvedFilterDeptName, 'Parcel') === 0;
         $isSalesPartition = $hrCallingDeptId === 0
             && in_array($resolvedFilterDeptName, ['Sales', 'Field Payment', 'Final Customer Sales', 'B2B Order'], true);
+        $isRtoPartition = $hrCallingDeptId === 0
+            && strcasecmp($resolvedFilterDeptName, 'RTO') === 0;
 
         if (in_array($stage, ['Scheduled Call', 'Call Due', 'Dispatch Failed'], true)) {
             $jobCondition = $stage === 'Dispatch Failed' ? "jf.status = 'failed'" : ("jf.status = 'queued' AND jf.run_after " . ($stage === 'Scheduled Call' ? '>' : '<=') . ' ?');
@@ -497,10 +499,14 @@ final class LeadRepository
             $params[] = $stage;
         } elseif ($stage === 'Not Called') {
             $clauses[] = "NOT EXISTS (SELECT 1 FROM `calls` c_nc WHERE c_nc.lead_id = l.id AND c_nc.deleted_at IS NULL) AND NOT EXISTS (SELECT 1 FROM `outbound_call_jobs` j_nc WHERE j_nc.lead_id = l.id AND j_nc.status IN ('queued','sending','accepted','uncertain'))";
-        } elseif (($isSalesPartition || $isParcelPartition) && $stage === 'Queued') {
+        } elseif (($isSalesPartition || $isParcelPartition || $isRtoPartition) && $stage === 'Queued') {
             $clauses[] = $this->nonHrQueuedCondition();
         } elseif ($stage === 'Queued') {
             $clauses[] = "EXISTS (SELECT 1 FROM `outbound_call_jobs` j_q WHERE j_q.lead_id = l.id AND j_q.status IN ('queued','sending','uncertain'))";
+        } elseif ($isRtoPartition && $stage === 'Old Customer Pending Call') {
+            [$todayStartUtc] = Clock::istDayRangeUtc();
+            $clauses[] = "(l.department_stage = 'Old Customer Pending Call' OR (l.created_at < ? AND l.department_stage IN ('Pending Call','Not Received','Call Failed')))";
+            $params[] = $todayStartUtc;
         } elseif ($stage === 'Old Pending Followup') {
             [$todayStartUtc] = Clock::istDayRangeUtc();
             $clauses[] = "(l.department_stage = 'Old Pending Followup' OR (l.created_at < ? AND l.department_stage IN ('Sales Customer','Failed Payment','Pending Call','Not Received','Call Failed','On the Way','Hold')))";
@@ -511,7 +517,7 @@ final class LeadRepository
             [$todayStartUtc, $todayEndUtc] = Clock::istDayRangeUtc();
             $clauses[] = "(l.call_status = 'Not Received' OR l.department_stage = 'Not Received') AND " . $this->latestDepartmentCallAtSql() . ' BETWEEN ? AND ?';
             array_push($params, $todayStartUtc, $todayEndUtc);
-        } elseif (($isSalesPartition || $isParcelPartition) && $stage === 'Not Received') {
+        } elseif (($isSalesPartition || $isParcelPartition || $isRtoPartition) && $stage === 'Not Received') {
             $clauses[] = $this->nonHrNotReceivedCondition();
         } elseif ($isParcelPartition && $stage === 'All Done') {
             $clauses[] = $this->parcelAllDoneSql();
@@ -1219,12 +1225,16 @@ final class LeadRepository
         }
         $isParcelPartition = strcasecmp($scopeDeptName, 'Parcel') === 0;
         $isSalesPartition = in_array($scopeDeptName, ['Sales', 'Field Payment', 'Final Customer Sales', 'B2B Order'], true);
-        $queuedPendingExpr = ($isSalesPartition || $isParcelPartition)
+        $isRtoPartition = strcasecmp($scopeDeptName, 'RTO') === 0;
+        $queuedPendingExpr = ($isSalesPartition || $isParcelPartition || $isRtoPartition)
             ? $this->nonHrQueuedCondition()
             : "EXISTS (SELECT 1 FROM `outbound_call_jobs` jq_sp WHERE jq_sp.lead_id = l.id AND jq_sp.status IN ('queued','sending','uncertain'))";
-        $notReceivedExpr = ($isSalesPartition || $isParcelPartition)
+        $notReceivedExpr = ($isSalesPartition || $isParcelPartition || $isRtoPartition)
             ? $this->nonHrNotReceivedCondition()
             : "(l.call_status = 'Not Received' OR l.department_stage = 'Not Received')";
+        $oldPendingExpr = $isRtoPartition
+            ? "(l.department_stage = 'Old Customer Pending Call' OR (l.created_at < ? AND l.department_stage IN ('Pending Call','Not Received','Call Failed')))"
+            : "l.department_stage = 'Old Pending Followup' OR (l.created_at < ? AND l.department_stage IN ('Sales Customer','Failed Payment','Pending Call','Not Received','Call Failed','On the Way','Hold'))";
         $interestedExpr = $isSalesPartition
             ? $this->salesPartitionInterestedSql()
             : "(l.department_stage = 'Interested' OR l.call_status = 'Interested')";
@@ -1255,7 +1265,7 @@ final class LeadRepository
                     SUM(CASE WHEN l.call_status = 'Wrong Number' OR l.department_stage = 'Wrong Number' THEN 1 ELSE 0 END) AS wrong_number,
                     SUM(CASE WHEN l.department_stage = 'Order Done' THEN 1 ELSE 0 END) AS order_done,
                     SUM(CASE WHEN l.department_stage IN ('Final Customer Order', 'Final Customer Next Day') THEN 1 ELSE 0 END) AS next_day_followup,
-                    SUM(CASE WHEN l.department_stage = 'Old Pending Followup' OR (l.created_at < ? AND l.department_stage IN ('Sales Customer','Failed Payment','Pending Call','Not Received','Call Failed','On the Way','Hold')) THEN 1 ELSE 0 END) AS old_pending,
+                    SUM(CASE WHEN {$oldPendingExpr} THEN 1 ELSE 0 END) AS old_pending,
                     SUM(CASE WHEN {$orderCancelledExpr} THEN 1 ELSE 0 END) AS order_cancelled,
                     SUM(CASE WHEN {$otherProblemExpr} THEN 1 ELSE 0 END) AS other_problem,
                     SUM(CASE WHEN {$allDoneExpr} THEN 1 ELSE 0 END) AS all_done,
@@ -1366,7 +1376,8 @@ final class LeadRepository
                 'Final Order Cancelled', 'Satisfied', 'Not Satisfied',
                 'Complaint Registered', 'Executive Related Problem',
                 'Parcel Related Problem', 'Product Related Problem',
-                'All Done', 'Other Problem', 'Not Interested'
+                'All Done', 'Other Problem', 'Not Interested',
+                'Open', 'In Progress', 'Waiting for Customer', 'Escalated', 'Resolved'
             )
             OR (COALESCE(l.call_status, '') NOT IN ('Not Received', 'Call Failed', 'Wrong Number')
                 AND COALESCE(l.department_stage, '') NOT IN ('Not Received', 'Call Failed', 'Wrong Number')

@@ -276,6 +276,7 @@ $stageDotClass = static function (string $st): string {
                 <?php
                 $hrDropdownStages = [
                     'Pending Call' => 'Pending Call',
+                    'Calling' => 'Calling (Live)',
                     'Answered' => 'Call Received (all answered)',
                     'Call Received' => 'Call Received (unclassified)',
                     'Not Received' => 'Not Received',
@@ -286,6 +287,7 @@ $stageDotClass = static function (string $st): string {
                     'Wrong Number' => 'Wrong Number',
                     'Not Called' => 'Not Called',
                     'Queued' => 'Queued',
+                    'Dispatch Failed' => 'Dispatch Failed',
                 ];
                 if ($stageFilter !== '' && !isset($hrDropdownStages[$stageFilter])) {
                     $hrDropdownStages[$stageFilter] = $stageFilter;

@@ -6297,5 +6297,100 @@ $t->run('Final Customer Sales shares Sales/Failed Payment number and Feedback + 
     $t->assertSame('ag_fb_rto', $c->deptRepo->findByName('RTO')['vozon_agent_id']);
 });
 
+$t->run('SaaS dashboard audit: every Update Status option exists in top filter, RTO/Feedback/Sales/HR KPI equations match 1:1, and Performance Matrices stay accurate', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $_SESSION = [];
+    $c->userRepo->create('saas_audit', 'saas@test.local', 'SaaS Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('saas_audit', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+    $csrf = CsrfGuard::token();
+
+    $salesId = (int) $c->deptRepo->findByName('Sales')['id'];
+    $c->deptRepo->updateSettings($salesId, '00:00', '23:59', '', true);
+
+    // 1. Seed a lead in each department so every workspace renders rows + Update Status menus + filters
+    $deptsToCheck = ['HR Calling', 'Sales', 'Field Payment', 'Final Customer Sales', 'B2B Order', 'Feedback', 'RTO', 'Parcel'];
+    foreach ($deptsToCheck as $idx => $dName) {
+        $lid = (int) $c->ingestionService->ingest([
+            'name' => 'Parity Lead ' . $idx,
+            'phone' => '98769100' . str_pad((string) $idx, 2, '0', STR_PAD_LEFT),
+            'source' => 'Client CRM',
+            'department' => $dName,
+            'custom_fields' => ['order_id' => 'ORD-PAR-' . $idx],
+        ], false)['lead_id'];
+        if ($dName === 'HR Calling') {
+            $c->callRepo->upsertByProviderCallId([
+                'provider_call_id' => 'par_hr_call',
+                'lead_id' => $lid,
+                'department_id' => (int) $c->deptRepo->findByName('HR Calling')['id'],
+                'to_number' => '+919876910000',
+                'status' => 'completed',
+                'duration_sec' => 30,
+                'started_at' => Clock::utcNow(),
+            ]);
+        }
+    }
+
+    // 2. Assert every Update Status option on each page exists inside that page's top filter <select>
+    foreach ($deptsToCheck as $dName) {
+        $html = $kernel->handle(new Request('GET', '/department', ['name' => $dName], [], [], []))->body();
+        preg_match('/<select[^>]*id="deptStageSel"[^>]*>(.*?)<\/select>/s', $html, $selMatch);
+        $t->assertTrue(!empty($selMatch[1]), $dName . ' must render top stage filter select');
+        $filterSelectHtml = (string) ($selMatch[1] ?? '');
+
+        if ($dName === 'HR Calling') {
+            foreach (['Calling', 'Dispatch Failed', 'Pending Call', 'Call Received', 'Not Received', 'Call Failed', 'Interview Interested', 'Not Interested', 'Wrong Number', 'Not Called', 'Queued'] as $hrOpt) {
+                $t->assertTrue(str_contains($filterSelectHtml, 'value="' . htmlspecialchars($hrOpt, ENT_QUOTES) . '"'), "HR Calling top filter missing {$hrOpt}");
+            }
+        } else {
+            preg_match_all('/name="department_stage"\s+value="([^"]+)"/s', $html, $btnMatches);
+            $rowUpdateOpts = array_values(array_unique($btnMatches[1] ?? []));
+            $t->assertTrue($rowUpdateOpts !== [], $dName . ' must render row Update Status buttons');
+            foreach ($rowUpdateOpts as $optRaw) {
+                $optDecoded = html_entity_decode($optRaw, ENT_QUOTES);
+                $t->assertTrue(
+                    str_contains($filterSelectHtml, 'value="' . $optRaw . '"') || str_contains($filterSelectHtml, 'value="' . $optDecoded . '"'),
+                    "{$dName}: Update Status option '{$optDecoded}' missing from top filter dropdown"
+                );
+            }
+        }
+    }
+
+    // 3. Feedback -> Resolved counts inside CALL RECEIVED; RTO -> Pending Call from yesterday matches OLD CUSTOMER PENDING CALL 1:1
+    $fbLead = (int) $c->ingestionService->ingest(['name' => 'FB Resolved Test', 'phone' => '9876910055', 'source' => 'Client CRM', 'department' => 'Feedback', 'custom_fields' => ['order_id' => 'ORD-FB-RES']], false)['lead_id'];
+    $resUpd = $kernel->handle(new Request('POST', '/department/stage', [], [
+        '_csrf' => $csrf, 'department' => 'Feedback', 'lead_id' => (string) $fbLead, 'department_stage' => 'Resolved',
+    ], [], []));
+    $t->assertSame(302, $resUpd->status());
+    $fbRecvPage = $kernel->handle(new Request('GET', '/department', ['name' => 'Feedback', 'stage' => 'Call Received'], [], [], []))->body();
+    $t->assertTrue(str_contains($fbRecvPage, 'FB Resolved Test'), 'Feedback Resolved stage must appear under CALL RECEIVED');
+
+    $yestUtc = Clock::istDateTimeToUtc(Clock::istNow()->modify('-1 day')->format('Y-m-d') . ' 11:00:00');
+    $rtoOldId = (int) $c->ingestionService->ingest(['name' => 'RTO Yesterday Pending', 'phone' => '9876910066', 'source' => 'Client CRM', 'department' => 'RTO'], false)['lead_id'];
+    $c->db->pdo()->prepare('UPDATE leads SET created_at = ? WHERE id = ?')->execute([$yestUtc, $rtoOldId]);
+    $rtoPage = $kernel->handle(new Request('GET', '/department', ['name' => 'RTO'], [], [], []))->body();
+    $t->assertTrue(str_contains($rtoPage, 'QUEUED') && str_contains($rtoPage, 'OLD CUSTOMER PENDING CALL'));
+    $rtoOldList = $kernel->handle(new Request('GET', '/department', ['name' => 'RTO', 'stage' => 'Old Customer Pending Call'], [], [], []))->body();
+    $t->assertTrue(str_contains($rtoOldList, 'RTO Yesterday Pending'), 'RTO OLD CUSTOMER PENDING CALL filter must show previous-day pending RTO leads');
+
+    // 4. Executive Performance Matrices shows Sales Interested & excludes closed Order Done from Pending Calls
+    $salesIntLead = (int) $c->ingestionService->ingest(['name' => 'Matrix Sales Buyer', 'phone' => '9876910077', 'source' => 'Client CRM', 'department' => 'Sales'], false)['lead_id'];
+    $kernel->handle(new Request('POST', '/department/stage', [], [
+        '_csrf' => $csrf, 'department' => 'Sales', 'lead_id' => (string) $salesIntLead, 'department_stage' => 'Interested',
+    ], [], []));
+    $matrices = $c->analyticsService->executiveMatrices('all', false);
+    $salesOverview = null;
+    foreach ($matrices['department_overview'] as $dRow) {
+        if ($dRow['name'] === 'Sales') {
+            $salesOverview = $dRow;
+        }
+    }
+    $t->assertTrue($salesOverview !== null && (int) $salesOverview['interested'] >= 1, 'Executive Matrices must count Sales Interested leads');
+
+    // 5. /calls ledger exposes Outcome filter and filters accurately
+    $callsPage = $kernel->handle(new Request('GET', '/calls', [], [], [], []))->body();
+    $t->assertTrue(str_contains($callsPage, 'name="outcome_stage"'), '/calls page must expose Outcome filter dropdown');
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

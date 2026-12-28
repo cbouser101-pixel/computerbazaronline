@@ -160,14 +160,15 @@ if ($isFailedPayment || ($isSales && $subType === 'Failed Payment')) {
     $gridCls = 'hr-report-grid hr-report-grid-9';
 } elseif ($isRto) {
     $cards = [
-        ['TOTAL RTO CALL', $totalData, 'RTO orders in view', 'blue', $buildUrl([], ['stage']), $stageFilter === ''],
+        ['TOTAL RTO CALL', $totalData, 'Received + Not Received + Queued', 'blue', $buildUrl([], ['stage']), $stageFilter === ''],
+        ['QUEUED', $queuedPending, 'Waiting to dial / pending', 'blue', $buildUrl(['stage' => 'Queued']), $stageFilter === 'Queued'],
         ['CALL RECEIVED', $callReceived, $periodLabel . ' · picked up', 'cyan', $buildUrl(['stage' => 'Call Received']), $stageFilter === 'Call Received'],
-        ['CALL NOT RECEIVED', $notReceived, $periodLabel . ' · not answered', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
+        ['CALL NOT RECEIVED', $notReceived, $periodLabel . ' · not answered / failed', 'yellow', $buildUrl(['stage' => 'Not Received']), $stageFilter === 'Not Received'],
         ['AGREE TO ORDER RECEIVE', (int) ($filterCounts['Agree to Order Receive'] ?? 0), 'Agreed to accept delivery', 'lime', $buildUrl(['stage' => 'Agree to Order Receive']), $stageFilter === 'Agree to Order Receive'],
         ['FINAL ORDER CANCELLED', (int) ($filterCounts['Final Order Cancelled'] ?? 0), 'Confirmed RTO cancelled', 'red', $buildUrl(['stage' => 'Final Order Cancelled']), $stageFilter === 'Final Order Cancelled'],
-        ['OLD CUSTOMER PENDING CALL', (int) ($filterCounts['Old Customer Pending Call'] ?? $oldPending), 'Pending older RTO calls', 'yellow', $buildUrl(['stage' => 'Old Customer Pending Call']), $stageFilter === 'Old Customer Pending Call'],
+        ['OLD CUSTOMER PENDING CALL', (int) ($board['old_pending'] ?? ($filterCounts['Old Customer Pending Call'] ?? 0)), 'Pending older RTO calls', 'yellow', $buildUrl(['stage' => 'Old Customer Pending Call']), $stageFilter === 'Old Customer Pending Call'],
     ];
-    $gridCls = 'hr-report-grid hr-report-grid-6';
+    $gridCls = 'hr-report-grid hr-report-grid-7';
 } elseif ($isSales) {
     $cards = [
         [$subType === 'Sales Customer' ? 'TOTAL DATA (B2C)' : 'TOTAL SALES DATA', $totalData, 'Received + Not Received + Queued', 'amber', $buildUrl([], ['stage']), $stageFilter === ''],
@@ -319,9 +320,15 @@ if ($deptName === 'Parcel') {
                     <?php endforeach; ?>
                 </optgroup>
                 <optgroup label="Queue &amp; Call Filters">
-                    <?php foreach ($filterCounts as $filterStage => $filterCount):
+                    <?php
+                    $alwaysShowQueueFilters = ['Queued'];
+                    if ($deptName === 'Parcel' && $subType !== 'Hold') {
+                        $alwaysShowQueueFilters[] = 'Location Changed';
+                    }
+                    foreach ($filterCounts as $filterStage => $filterCount):
                         if ($filterStage === 'total' || in_array($filterStage, $stageOptions, true)) { continue; }
-                        if ($deptName === 'Parcel' && (($subType === 'Hold' && in_array($filterStage, ['On the Way', 'Location Changed'], true)) || ($subType !== 'Hold' && $filterStage === 'Hold'))) { continue; } ?>
+                        if ($deptName === 'Parcel' && (($subType === 'Hold' && in_array($filterStage, ['On the Way', 'Location Changed'], true)) || ($subType !== 'Hold' && $filterStage === 'Hold'))) { continue; }
+                        if (!in_array($filterStage, $alwaysShowQueueFilters, true) && (int) $filterCount === 0 && $stageFilter !== $filterStage) { continue; } ?>
                         <option value="<?= $e($filterStage) ?>" <?= $stageFilter === $filterStage ? 'selected' : '' ?>><?= $e($filterStage) ?> (<?= (int) $filterCount ?>)</option>
                     <?php endforeach; ?>
                 </optgroup>

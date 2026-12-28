@@ -187,9 +187,7 @@ $hasOutboundPhone = $effectiveDisplayPhone !== '';
             </div>
             <select id="ivStageSel" name="stage" class="form-control" data-auto-submit="1" aria-label="Interview status filter">
                 <option value="">All Statuses (<?= (int) ($interviewFilterCounts[''] ?? 0) ?>)</option>
-                <?php if ($stageFilter === 'Today Total'): ?>
-                    <option value="Today Total" selected>Scheduled &amp; Confirmed (<?= (int) ($interviewFilterCounts['Today Total'] ?? 0) ?>)</option>
-                <?php endif; ?>
+                <option value="Today Total" <?= $stageFilter === 'Today Total' ? 'selected' : '' ?>>Scheduled &amp; Confirmed Today (<?= (int) ($interviewFilterCounts['Today Total'] ?? 0) ?>)</option>
                 <?php foreach ($stages as $st): ?>
                     <option value="<?= $e($st) ?>" <?= $stageFilter === $st ? 'selected' : '' ?>><?= $e($st) ?> (<?= (int) ($interviewFilterCounts[$st] ?? 0) ?>)</option>
                 <?php endforeach; ?>

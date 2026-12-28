@@ -73,6 +73,15 @@ $deptName = $selectedDept ? (string) $selectedDept['name'] : '';
                 </select>
             </div>
             <div class="field">
+                <label for="callOutcome">Outcome</label>
+                <select id="callOutcome" name="outcome_stage" class="form-control" data-auto-submit="1">
+                    <option value="">All Outcomes</option>
+                    <?php foreach (\LeadOps\Domain\Department\StageCatalog::CALL_STATUSES as $outOpt): ?>
+                        <option value="<?= $e($outOpt) ?>" <?= (string) ($filters['outcome_stage'] ?? '') === $outOpt ? 'selected' : '' ?>><?= $e($outOpt) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div class="field">
                 <label for="callDir">Direction</label>
                 <select id="callDir" name="direction" class="form-control" data-auto-submit="1">
                     <option value="">All</option>
