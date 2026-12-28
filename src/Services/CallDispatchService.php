@@ -9,6 +9,7 @@ use LeadOps\Core\Logger;
 use LeadOps\Domain\Call\VozonAgentStatus;
 use LeadOps\Domain\Department\OrderWorkflow;
 use LeadOps\Domain\Department\OrderAgentRouting;
+use LeadOps\Domain\Department\SharedAgentGroups;
 use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Infrastructure\Persistence\AuditRepository;
 use LeadOps\Infrastructure\Persistence\CallRepository;
@@ -267,7 +268,7 @@ final class CallDispatchService
             }
             $agentId = OrderAgentRouting::agentId((string) $job['department_name'], $orderFields,
                 (string) $job['department_stage'], $agentId, $agentsResp['agents']);
-            $agentId = $this->resolveSharedFinalSalesAgentId((string) $job['department_name'], $agentId, $liveAgents, $agentPhones);
+            $agentId = $this->resolveSharedDepartmentAgentId((string) $job['department_name'], $agentId, $liveAgents, $agentPhones);
             if ($agentId === '' || !isset($liveAgents[$agentId])) {
                 $result['waiting']++;
                 $result['last_error'] = 'The campaign agent is not Live in Vozon.';
@@ -656,7 +657,7 @@ final class CallDispatchService
                 $agentPhonesMap[$agId] = trim((string) ($agItem['phone'] ?? ''));
             }
         }
-        $agentId = $this->resolveSharedFinalSalesAgentId($deptName, $agentId, $liveAgentsMap, $agentPhonesMap);
+        $agentId = $this->resolveSharedDepartmentAgentId($deptName, $agentId, $liveAgentsMap, $agentPhonesMap);
         if ($deptName === 'Parcel' && ($orderFields['workflow_stage'] ?? $orderFields['lead_type'] ?? $lead['department_stage']) === 'Hold' && $agentId === '') {
             return ['success' => false, 'http_code' => 422, 'error' => 'HOLD agent is not available in Vozon.'];
         }
@@ -1087,9 +1088,10 @@ final class CallDispatchService
         });
     }
 
-    private function resolveSharedFinalSalesAgentId(string $departmentName, string $currentAgentId, array $liveAgents, array $agentPhones): string
+    private function resolveSharedDepartmentAgentId(string $departmentName, string $currentAgentId, array $liveAgents, array $agentPhones): string
     {
-        if (strcasecmp($departmentName, 'Final Customer Sales') !== 0) {
+        if (!SharedAgentGroups::isSalesSharedMember($departmentName)
+            && !SharedAgentGroups::isFeedbackOrRto($departmentName)) {
             return $currentAgentId;
         }
         $hasRoute = function (string $aid) use ($liveAgents, $agentPhones): bool {
@@ -1105,23 +1107,19 @@ final class CallDispatchService
             }
             return false;
         };
-        if ($hasRoute($currentAgentId)) {
-            return $currentAgentId;
+        $deptAgentByName = [];
+        $rows = $this->db->pdo()->query('SELECT `name`, `vozon_agent_id` FROM `departments` WHERE `enabled` = 1')->fetchAll();
+        foreach ($rows as $row) {
+            $deptAgentByName[(string) ($row['name'] ?? '')] = trim((string) ($row['vozon_agent_id'] ?? ''));
         }
-        $stmt = $this->db->pdo()->prepare('SELECT `vozon_agent_id` FROM `departments` WHERE `name` = ? AND `enabled` = 1 LIMIT 1');
-        foreach (['Sales', 'Field Payment'] as $sharedDeptName) {
-            $stmt->execute([$sharedDeptName]);
-            $sharedAgentId = trim((string) ($stmt->fetchColumn() ?: ''));
-            if ($hasRoute($sharedAgentId)) {
-                return $sharedAgentId;
-            }
-        }
-        foreach ($liveAgents as $aid => $aname) {
-            if (self::agentMatchesDepartment((string) $aname, 'Sales') && $hasRoute((string) $aid)) {
-                return (string) $aid;
-            }
-        }
-        return $currentAgentId;
+        return SharedAgentGroups::resolveAgentId(
+            $departmentName,
+            $currentAgentId,
+            $deptAgentByName,
+            $liveAgents,
+            $hasRoute,
+            static fn (string $agentName, string $deptName): bool => self::agentMatchesDepartment($agentName, $deptName)
+        );
     }
 
     private static function agentMatchesDepartment(string $agentName, string $departmentName): bool
@@ -1130,8 +1128,11 @@ final class CallDispatchService
         if (strcasecmp($departmentName, 'Parcel') === 0) {
             return str_contains($an, 'parcel') || str_contains($an, 'courier') || str_contains($an, 'delivery') || str_contains($an, 'dispatch');
         }
-        if (strcasecmp($departmentName, 'Sales') === 0 || strcasecmp($departmentName, 'Final Customer Sales') === 0) {
-            return str_contains($an, 'sales') || str_contains($an, 'order') || str_contains($an, 'final');
+        if (strcasecmp($departmentName, 'Sales') === 0 || strcasecmp($departmentName, 'Final Customer Sales') === 0 || strcasecmp($departmentName, 'Field Payment') === 0) {
+            return str_contains($an, 'sales') || str_contains($an, 'order') || str_contains($an, 'final') || str_contains($an, 'payment');
+        }
+        if (SharedAgentGroups::isFeedbackOrRto($departmentName)) {
+            return SharedAgentGroups::agentMatchesFeedbackRto($agentName);
         }
         if (strcasecmp($departmentName, 'HR Calling') === 0 || strcasecmp($departmentName, 'HR Interview') === 0) {
             return str_contains($an, 'hr') || str_contains($an, 'cbo') || str_contains($an, 'hbo') || str_contains($an, 'recruit') || str_contains($an, 'hiring');

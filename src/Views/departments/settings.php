@@ -50,6 +50,10 @@ $minutes60 = array_map(static fn (int $m): string => str_pad((string) $m, 2, '0'
                     <tr>
                         <td data-label="Department">
                             <strong><?= $e($deptDisplay) ?></strong>
+                            <?php $sharedHint = \LeadOps\Domain\Department\SharedAgentGroups::settingsHint($deptLabel); ?>
+                            <?php if ($sharedHint !== ''): ?>
+                                <div class="text-muted" style="font-size:11px;margin-top:2px;"><?= $e($sharedHint) ?></div>
+                            <?php endif; ?>
                             <input type="hidden" name="name[<?= $i ?>]" value="<?= $e($deptLabel) ?>">
                         </td>
                         <td data-label="Contacts"><?= (int) $d['contact_count'] ?></td>

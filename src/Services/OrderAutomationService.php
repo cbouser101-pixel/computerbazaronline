@@ -5,6 +5,7 @@ namespace LeadOps\Services;
 
 use LeadOps\Core\Clock;
 use LeadOps\Domain\Department\OrderWorkflow;
+use LeadOps\Domain\Department\SharedAgentGroups;
 use LeadOps\Domain\Department\StageCatalog;
 use LeadOps\Infrastructure\Persistence\DepartmentRepository;
 use LeadOps\Infrastructure\Persistence\JobRepository;
@@ -280,17 +281,12 @@ final class OrderAutomationService
         ]);
         $this->leads->recordOrigin($fcLeadId, 'crm', $originKey, null, $originKey);
 
-        $effectiveFcAgent = trim((string) ($fcDept['vozon_agent_id'] ?? ''));
-        if ($effectiveFcAgent === '') {
-            foreach (['Sales', 'Field Payment'] as $sharedDeptName) {
-                $sharedDept = $this->departments->findByName($sharedDeptName);
-                $candidateAgent = $sharedDept !== null ? trim((string) ($sharedDept['vozon_agent_id'] ?? '')) : '';
-                if ($candidateAgent !== '') {
-                    $effectiveFcAgent = $candidateAgent;
-                    break;
-                }
-            }
+        $deptAgentMap = [];
+        foreach (SharedAgentGroups::SALES_GROUP as $sharedDeptName) {
+            $sharedDept = $this->departments->findByName($sharedDeptName);
+            $deptAgentMap[$sharedDeptName] = $sharedDept !== null ? trim((string) ($sharedDept['vozon_agent_id'] ?? '')) : '';
         }
+        $effectiveFcAgent = SharedAgentGroups::configuredAgentFallback('Final Customer Sales', $deptAgentMap);
         if ($enqueueCall && (int) ($source['do_not_call'] ?? 0) === 0
             && (int) ($fcDept['auto_call_enabled'] ?? 0) === 1
             && $effectiveFcAgent !== '') {

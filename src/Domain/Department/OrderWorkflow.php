@@ -116,6 +116,10 @@ final class OrderWorkflow
             if (empty($fields['customer_name'])) {
                 $fields['customer_name'] = $rawGenericName;
             }
+        } elseif ($department === 'Feedback') {
+            $fields['data_guidance'] = 'POST-DELIVERY FEEDBACK & COMPLAINT MODE: Order was delivered/completed. Ask politely about delivery and product experience, note any complaint details, and confirm overall satisfaction using only supplied CRM facts (order_id, tracking_number, delivered_at).';
+        } elseif ($department === 'RTO') {
+            $fields['data_guidance'] = 'RTO CONFIRMATION MODE: Parcel was marked RTO / returned or pending re-delivery. Politely confirm whether the customer agrees to receive the re-delivered order or confirms final order cancellation, using only supplied CRM facts (order_id, tracking_number, current_location).';
         } else {
             $fields['name'] = '';
         }
@@ -141,7 +145,11 @@ final class OrderWorkflow
                     . ($ivTime !== '' ? (' at ' . $ivTime) : ' (between 10:00 AM and 5:00 PM)')
                     . ($ivBranch !== '' ? (' at ' . $ivBranch . ' branch') : '')
                     . '. Confirm branch and tell them WhatsApp location and HR number will follow after the call.';
-            } else {
+            } elseif ($department === 'Feedback') {
+            $fields['data_guidance'] = 'POST-DELIVERY FEEDBACK & COMPLAINT MODE: Order was delivered/completed. Ask politely about delivery and product experience, note any complaint details, and confirm overall satisfaction using only supplied CRM facts (order_id, tracking_number, delivered_at).';
+        } elseif ($department === 'RTO') {
+            $fields['data_guidance'] = 'RTO CONFIRMATION MODE: Parcel was marked RTO / returned or pending re-delivery. Politely confirm whether the customer agrees to receive the re-delivered order or confirms final order cancellation, using only supplied CRM facts (order_id, tracking_number, current_location).';
+        } else {
                 $fields['data_guidance'] = 'HR SCREENING CALL: Screen the candidate politely in Bhilwara (city, age/education, computer experience, preferred branch Azad Nagar or Session Court) and ask when they can visit for interview (10:00 AM - 5:00 PM).';
             }
             return $fields;
@@ -173,7 +181,11 @@ final class OrderWorkflow
             }
             if ($parcelStage === 'Hold') {
                 $fields['CallType'] = 'outbound_out_for_delivery';
-            } else {
+            } elseif ($department === 'Feedback') {
+            $fields['data_guidance'] = 'POST-DELIVERY FEEDBACK & COMPLAINT MODE: Order was delivered/completed. Ask politely about delivery and product experience, note any complaint details, and confirm overall satisfaction using only supplied CRM facts (order_id, tracking_number, delivered_at).';
+        } elseif ($department === 'RTO') {
+            $fields['data_guidance'] = 'RTO CONFIRMATION MODE: Parcel was marked RTO / returned or pending re-delivery. Politely confirm whether the customer agrees to receive the re-delivered order or confirms final order cancellation, using only supplied CRM facts (order_id, tracking_number, current_location).';
+        } else {
                 $fields['location_changed'] = $locChanged ? 'true' : 'false';
             }
         }
@@ -196,9 +208,17 @@ final class OrderWorkflow
                 $fields['data_guidance'] = 'Parcel is on Hold / Out for delivery' . ($curr !== '' ? " at {$curr}" : '') . ($holdNote !== '' ? " (Hold reason: {$holdNote})" : '') . '. Confirm availability, tell the customer never to share OTP, and open only on video call.';
             } elseif ($locChanged && $curr !== '') {
                 $fields['data_guidance'] = 'LOCATION CHANGED: Parcel location changed' . ($prev !== '' ? " from {$prev}" : '') . " to {$curr}. Tell the customer clearly that their parcel location has changed and it will now arrive at / is heading to {$curr}. Never invent missing tracking numbers or dates.";
-            } else {
+            } elseif ($department === 'Feedback') {
+            $fields['data_guidance'] = 'POST-DELIVERY FEEDBACK & COMPLAINT MODE: Order was delivered/completed. Ask politely about delivery and product experience, note any complaint details, and confirm overall satisfaction using only supplied CRM facts (order_id, tracking_number, delivered_at).';
+        } elseif ($department === 'RTO') {
+            $fields['data_guidance'] = 'RTO CONFIRMATION MODE: Parcel was marked RTO / returned or pending re-delivery. Politely confirm whether the customer agrees to receive the re-delivered order or confirms final order cancellation, using only supplied CRM facts (order_id, tracking_number, current_location).';
+        } else {
                 $fields['data_guidance'] = 'Parcel is On the Way' . ($curr !== '' ? " and is currently at {$curr}" : '') . '. Inform the customer where the parcel has reached using only supplied CRM facts; never invent missing tracking numbers, locations, or dates.';
             }
+        } elseif ($department === 'Feedback') {
+            $fields['data_guidance'] = 'POST-DELIVERY FEEDBACK & COMPLAINT MODE: Order was delivered/completed. Ask politely about delivery and product experience, note any complaint details, and confirm overall satisfaction using only supplied CRM facts (order_id, tracking_number, delivered_at).';
+        } elseif ($department === 'RTO') {
+            $fields['data_guidance'] = 'RTO CONFIRMATION MODE: Parcel was marked RTO / returned or pending re-delivery. Politely confirm whether the customer agrees to receive the re-delivered order or confirms final order cancellation, using only supplied CRM facts (order_id, tracking_number, current_location).';
         } else {
             // The configured voice agent receives CRM facts; missing tracking facts must not be invented.
             $fields['data_guidance'] = 'Use only supplied CRM facts. Read order_id and tracking_number when asked. Use current_location and tracking_updated_at for location questions. If unavailable, say tracking information is unavailable; do not invent a location or delivery date.';

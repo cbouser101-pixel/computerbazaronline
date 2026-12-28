@@ -7,6 +7,7 @@ use LeadOps\Core\Clock;
 use LeadOps\Core\Database;
 use LeadOps\Domain\Call\VozonAgentStatus;
 use LeadOps\Domain\Campaign\CampaignState;
+use LeadOps\Domain\Department\SharedAgentGroups;
 use LeadOps\Domain\Lead\PhoneNormalizer;
 use LeadOps\Infrastructure\Persistence\AuditRepository;
 use LeadOps\Infrastructure\Persistence\CampaignRepository;
@@ -76,7 +77,7 @@ final class CampaignService
             'name' => $name,
             'source_channel' => $sourceChannel,
             'target_audience' => $audience,
-            'vozon_agent_id' => (string) $dept['vozon_agent_id'],
+            'vozon_agent_id' => $this->resolveCampaignDefaultAgentId($dept),
             'daily_limit' => (int) ($input['daily_limit'] ?? 250),
             'concurrency' => max(1, min(10, (int) ($input['concurrency'] ?? 3))),
             'window_start' => (string) $dept['calling_start'],
@@ -114,10 +115,10 @@ final class CampaignService
         if ($dept === null) {
             return ['ok' => false, 'error' => 'Department not found.'];
         }
-        $deptAgentId = trim((string) ($dept['vozon_agent_id'] ?? ''));
+        $deptAgentId = $this->resolveCampaignDefaultAgentId($dept);
         $agentId = trim($selectedAgentId);
-        if ($agentId === '') {
-            $agentId = $deptAgentId;
+        if ($agentId === '' || SharedAgentGroups::isFinalCustomerSales((string) $dept['name'])) {
+            $agentId = $deptAgentId !== '' ? $deptAgentId : $agentId;
         }
         if ($agentId === '') {
             return ['ok' => false, 'error' => 'Choose a Vozon agent before launching.'];
@@ -164,7 +165,7 @@ final class CampaignService
             if ($dept === null) {
                 continue;
             }
-            $agentId = trim((string) ($camp['vozon_agent_id'] ?: $dept['vozon_agent_id']));
+            $agentId = trim((string) ($camp['vozon_agent_id'] ?: $this->resolveCampaignDefaultAgentId($dept)));
             if ($agentId === '') {
                 continue;
             }
@@ -176,6 +177,21 @@ final class CampaignService
             }
         }
         return $launched;
+    }
+
+    private function resolveCampaignDefaultAgentId(array $dept): string
+    {
+        $deptName = (string) ($dept['name'] ?? '');
+        $direct = trim((string) ($dept['vozon_agent_id'] ?? ''));
+        if (!SharedAgentGroups::isSalesSharedMember($deptName) && !SharedAgentGroups::isFeedbackOrRto($deptName)) {
+            return $direct;
+        }
+        $byName = [];
+        foreach ($this->departments->allEnabledWithCounts() as $row) {
+            $byName[(string) ($row['name'] ?? '')] = trim((string) ($row['vozon_agent_id'] ?? ''));
+        }
+        $fallback = SharedAgentGroups::configuredAgentFallback($deptName, $byName);
+        return $fallback !== '' ? $fallback : $direct;
     }
 
     private function enqueueCampaignContacts(int $campaignId, int $departmentId, int $maxAttempts, string $agentId, string $agentName = ''): int

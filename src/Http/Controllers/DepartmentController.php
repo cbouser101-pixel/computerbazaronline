@@ -9,6 +9,7 @@ use LeadOps\Core\Request;
 use LeadOps\Core\Response;
 use LeadOps\Domain\Department\StageCatalog;
 use LeadOps\Domain\Department\OrderAgentRouting;
+use LeadOps\Domain\Department\SharedAgentGroups;
 use LeadOps\Domain\Lead\SourceCatalog;
 use LeadOps\Security\RbacPolicy;
 
@@ -272,17 +273,13 @@ final class DepartmentController
             $holdAgentId = OrderAgentRouting::agentId('Parcel', ['workflow_stage' => 'Hold'], 'Hold', (string) ($dept['vozon_agent_id'] ?? ''), $vozonAgents);
             $dept['vozon_agent_id'] = $holdAgentId;
             $sharedOutboundPhone = $this->resolveSharedPhoneDisplay($vozonAgents, $holdAgentId);
-        } elseif ($deptName === 'Final Customer Sales' && $sharedOutboundPhone === '' && $vozonAgents !== []) {
-            foreach (['Sales', 'Field Payment'] as $sharedSalesName) {
-                $sharedSalesDept = $this->c->deptRepo->findByName($sharedSalesName);
-                $sharedAgentId = $sharedSalesDept !== null ? trim((string) ($sharedSalesDept['vozon_agent_id'] ?? '')) : '';
-                if ($sharedAgentId !== '') {
-                    $sharedPhone = $this->resolveSharedPhoneDisplay($vozonAgents, $sharedAgentId);
-                    if ($sharedPhone !== '') {
-                        $dept['vozon_agent_id'] = $sharedAgentId;
-                        $sharedOutboundPhone = $sharedPhone;
-                        break;
-                    }
+        } elseif ($vozonAgents !== [] && (SharedAgentGroups::isSalesSharedMember($deptName) || SharedAgentGroups::isFeedbackOrRto($deptName))) {
+            $sharedAgentId = $this->resolveSharedDepartmentAgentForView($deptName, (string) ($dept['vozon_agent_id'] ?? ''), $vozonAgents);
+            if ($sharedAgentId !== '') {
+                $dept['vozon_agent_id'] = $sharedAgentId;
+                $resolvedPhone = $this->resolveSharedPhoneDisplay($vozonAgents, $sharedAgentId);
+                if ($resolvedPhone !== '') {
+                    $sharedOutboundPhone = $resolvedPhone;
                 }
             }
         }
@@ -629,6 +626,7 @@ final class DepartmentController
             $agentId,
             (int) $dept['auto_call_enabled'] === 1
         );
+        $this->syncPairedSharedAgentsAfterBind($deptName, $agentId);
         if ($agentId !== '') {
             $this->c->db->pdo()->prepare(
                 'UPDATE `calls` SET `department_id` = ? WHERE `agent_id` = ? AND (`department_id` IS NULL OR `department_id` = 0)'
@@ -1150,12 +1148,17 @@ final class DepartmentController
         $retryDelayUnits = $req->post('auto_retry_delay_unit', []);
 
         $saved = 0;
+        $oldAgents = [];
+        $newAgents = [];
+        $changedAgents = [];
         if (is_array($names)) {
             foreach ($names as $idx => $nameRaw) {
                 $dept = $this->c->deptRepo->findByName(trim((string) $nameRaw));
                 if ($dept === null) {
                     continue;
                 }
+                $dName = (string) $dept['name'];
+                $oldAgents[$dName] = trim((string) ($dept['vozon_agent_id'] ?? ''));
                 $start = null;
                 if (is_array($startHours) && isset($startHours[$idx], $startMinutes[$idx], $startAmpms[$idx])) {
                     $start = Clock::to24hHm((string) $startHours[$idx], (string) $startMinutes[$idx], (string) $startAmpms[$idx]);
@@ -1184,13 +1187,142 @@ final class DepartmentController
                     continue;
                 }
                 $this->c->deptRepo->updateSettings((int) $dept['id'], $start, $end, $agent, $auto, $retryAttempts, $retryDelayMinutes);
+                $newAgents[$dName] = $agent;
+                if ($agent !== $oldAgents[$dName]) {
+                    $changedAgents[$dName] = $agent;
+                }
                 $saved++;
             }
+            $this->syncSharedGroupsAfterSettingsSave($newAgents, $changedAgents);
         }
         $user = $this->c->auth->user();
         $this->c->auditRepo->log((int) ($user['id'] ?? 0), (string) ($user['username'] ?? ''), 'department_settings_updated', 'department', 'all', ['saved' => $saved], $req->ip());
         $_SESSION['flash_msg'] = "Saved calling windows and agent settings for {$saved} departments.";
         return Response::redirect('/department-settings');
+    }
+
+    /**
+     * Resolves the effective live+phone-connected shared Vozon agent for UI header display.
+     *
+     * @param list<array<string, mixed>> $agents
+     */
+    private function resolveSharedDepartmentAgentForView(string $deptName, string $currentAgentId, array $agents): string
+    {
+        $liveAgents = [];
+        foreach ($agents as $ag) {
+            if (\LeadOps\Domain\Call\VozonAgentStatus::isUsable((string) ($ag['status'] ?? ''))) {
+                $aid = trim((string) ($ag['id'] ?? ''));
+                if ($aid !== '') {
+                    $liveAgents[$aid] = (string) ($ag['name'] ?? '');
+                }
+            }
+        }
+        $deptAgentByName = [];
+        foreach ($this->c->deptRepo->allEnabledWithCounts() as $dRow) {
+            $deptAgentByName[(string) ($dRow['name'] ?? '')] = trim((string) ($dRow['vozon_agent_id'] ?? ''));
+        }
+        $hasRoute = function (string $aid) use ($liveAgents, $agents): bool {
+            return $aid !== '' && isset($liveAgents[$aid]) && $this->resolveSharedPhoneDisplay($agents, $aid) !== '';
+        };
+        $matcher = static function (string $agentName, string $dName): bool {
+            if (SharedAgentGroups::isFeedbackOrRto($dName)) {
+                return SharedAgentGroups::agentMatchesFeedbackRto($agentName);
+            }
+            $an = strtolower($agentName);
+            return str_contains($an, 'sales') || str_contains($an, 'order') || str_contains($an, 'final') || str_contains($an, 'payment');
+        };
+        return SharedAgentGroups::resolveAgentId($deptName, $currentAgentId, $deptAgentByName, $liveAgents, $hasRoute, $matcher);
+    }
+
+    private function syncPairedSharedAgentsAfterBind(string $deptName, string $agentId): void
+    {
+        $targets = [];
+        if (strcasecmp($deptName, 'Sales') === 0 || strcasecmp($deptName, 'Field Payment') === 0) {
+            $targets = ['Final Customer Sales'];
+        } elseif (SharedAgentGroups::isFeedbackOrRto($deptName)) {
+            $targets = SharedAgentGroups::FEEDBACK_RTO_GROUP;
+        }
+        foreach ($targets as $targetName) {
+            if (strcasecmp($targetName, $deptName) === 0) {
+                continue;
+            }
+            $peer = $this->c->deptRepo->findByName($targetName);
+            if ($peer !== null) {
+                $this->c->deptRepo->updateSettings(
+                    (int) $peer['id'],
+                    (string) $peer['calling_start'],
+                    (string) $peer['calling_end'],
+                    $agentId,
+                    (int) $peer['auto_call_enabled'] === 1
+                );
+            }
+        }
+    }
+
+    /**
+     * @param array<string, string> $newAgents
+     * @param array<string, string> $changedAgents
+     */
+    private function syncSharedGroupsAfterSettingsSave(array $newAgents, array $changedAgents): void
+    {
+        $allDepts = [];
+        foreach ($this->c->deptRepo->allEnabledWithCounts() as $dRow) {
+            $allDepts[(string) $dRow['name']] = $dRow;
+        }
+        $salesSharedAgent = '';
+        foreach (['Sales', 'Field Payment'] as $salesPeer) {
+            $cand = trim((string) ($newAgents[$salesPeer] ?? ($allDepts[$salesPeer]['vozon_agent_id'] ?? '')));
+            if ($cand !== '') {
+                $salesSharedAgent = $cand;
+                break;
+            }
+        }
+        if ($salesSharedAgent !== '' && isset($allDepts['Final Customer Sales'])) {
+            $fcRow = $allDepts['Final Customer Sales'];
+            if (trim((string) ($fcRow['vozon_agent_id'] ?? '')) !== $salesSharedAgent) {
+                $this->c->deptRepo->updateSettings(
+                    (int) $fcRow['id'],
+                    (string) $fcRow['calling_start'],
+                    (string) $fcRow['calling_end'],
+                    $salesSharedAgent,
+                    (int) $fcRow['auto_call_enabled'] === 1
+                );
+            }
+        }
+
+        $fbRtoAgent = '';
+        foreach (['Feedback', 'RTO', 'Complaints'] as $changedCandidate) {
+            if (array_key_exists($changedCandidate, $changedAgents)) {
+                $fbRtoAgent = trim((string) $changedAgents[$changedCandidate]);
+                break;
+            }
+        }
+        if ($fbRtoAgent === '' && !isset($changedAgents['Feedback']) && !isset($changedAgents['RTO'])) {
+            foreach (['Feedback', 'RTO', 'Complaints'] as $peer) {
+                $cand = trim((string) ($newAgents[$peer] ?? ($allDepts[$peer]['vozon_agent_id'] ?? '')));
+                if ($cand !== '') {
+                    $fbRtoAgent = $cand;
+                    break;
+                }
+            }
+        }
+        if (isset($changedAgents['Feedback']) || isset($changedAgents['RTO']) || $fbRtoAgent !== '') {
+            foreach (SharedAgentGroups::FEEDBACK_RTO_GROUP as $memberName) {
+                $row = $allDepts[$memberName] ?? null;
+                if ($row === null) {
+                    continue;
+                }
+                if (trim((string) ($row['vozon_agent_id'] ?? '')) !== $fbRtoAgent) {
+                    $this->c->deptRepo->updateSettings(
+                        (int) $row['id'],
+                        (string) $row['calling_start'],
+                        (string) $row['calling_end'],
+                        $fbRtoAgent,
+                        (int) $row['auto_call_enabled'] === 1
+                    );
+                }
+            }
+        }
     }
 
     private function safeRedirect(Request $req, string $fallback): string

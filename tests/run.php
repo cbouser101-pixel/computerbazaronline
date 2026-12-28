@@ -6180,5 +6180,122 @@ $t->run('Today and Yesterday date filters keep previous-day Parcel/Sales leads o
     }
 });
 
+$t->run('Final Customer Sales shares Sales/Failed Payment number and Feedback + RTO share one agent/number across UI, dispatch, settings, and sync', function () use ($root, $t): void {
+    $vozon = new FakeVozonClient();
+    $vozon->agents = [
+        ['id' => 'ag_sales_shared', 'name' => 'Sales +Failed Payment', 'status' => 'Live', 'phone' => '+918064272204'],
+        ['id' => 'ag_fc_separate', 'name' => 'Final Customer Separate', 'status' => 'Live', 'phone' => '+918064272211'],
+        ['id' => 'ag_fb_rto', 'name' => 'Feedback + RTO', 'status' => 'Live', 'phone' => '+918064272299'],
+        ['id' => 'ag_rto_old', 'name' => 'RTO Legacy NoPhone', 'status' => 'Live', 'phone' => ''],
+    ];
+    $vozon->phoneNumbers = [
+        ['id' => 'pn_sales_shared', 'number' => '+918064272204', 'direction' => 'Both', 'agent_id' => 'ag_sales_shared', 'agent_name' => 'Sales +Failed Payment', 'status' => 'Ready'],
+        ['id' => 'pn_fc_sep', 'number' => '+918064272211', 'direction' => 'Both', 'agent_id' => 'ag_fc_separate', 'agent_name' => 'Final Customer Separate', 'status' => 'Ready'],
+        ['id' => 'pn_fb_rto', 'number' => '+918064272299', 'direction' => 'Both', 'agent_id' => 'ag_fb_rto', 'agent_name' => 'Feedback + RTO', 'status' => 'Ready'],
+    ];
+    [$c] = makeTestContainer($root, $vozon);
+    $c->dispatchService->configurePacing(0, static function (): void {}, sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'pace_shared_fb_rto_' . bin2hex(random_bytes(4)) . '.json', 1, 5);
+    $_SESSION = [];
+    $c->userRepo->create('wire_admin', 'wire@test.local', 'Wire Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $c->auth->attemptLogin('wire_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+    $csrf = CsrfGuard::token();
+
+    $salesDept = $c->deptRepo->findByName('Sales');
+    $fpDept = $c->deptRepo->findByName('Field Payment');
+    $fcDept = $c->deptRepo->findByName('Final Customer Sales');
+    $fbDept = $c->deptRepo->findByName('Feedback');
+    $rtoDept = $c->deptRepo->findByName('RTO');
+    $complaintsDept = $c->deptRepo->findByName('Complaints');
+
+    // Start with stale/separate agents on Final Customer Sales & RTO
+    $c->deptRepo->updateSettings((int) $salesDept['id'], '00:00', '23:59', 'ag_sales_shared', true);
+    $c->deptRepo->updateSettings((int) $fpDept['id'], '00:00', '23:59', 'ag_sales_shared', true);
+    $c->deptRepo->updateSettings((int) $fcDept['id'], '00:00', '23:59', 'ag_fc_separate', true);
+    $c->deptRepo->updateSettings((int) $fbDept['id'], '00:00', '23:59', 'ag_fb_rto', true);
+    $c->deptRepo->updateSettings((int) $rtoDept['id'], '00:00', '23:59', 'ag_rto_old', true);
+
+    // 1. UI header must ALWAYS show Sales + Failed Payment number on Final Customer Sales and unified Feedback + RTO on both
+    $fcUi = $kernel->handle(new Request('GET', '/department', ['name' => 'Final Customer Sales'], [], [], []))->body();
+    $fbUi = $kernel->handle(new Request('GET', '/department', ['name' => 'Feedback'], [], [], []))->body();
+    $rtoUi = $kernel->handle(new Request('GET', '/department', ['name' => 'RTO'], [], [], []))->body();
+    $t->assertTrue(str_contains($fcUi, '+918064272204') && str_contains($fcUi, 'Sales +Failed Payment'), 'Final Customer Sales UI must attach to Sales + Failed Payment agent/number');
+    $t->assertTrue(str_contains($fbUi, '+918064272299') && str_contains($fbUi, 'Feedback + RTO'), 'Feedback UI must show shared Feedback + RTO number');
+    $t->assertTrue(str_contains($rtoUi, '+918064272299') && str_contains($rtoUi, 'Feedback + RTO'), 'RTO UI must show shared Feedback + RTO number');
+
+    // 2. Auto-discovery & sync unifies Final Customer Sales onto ag_sales_shared and Feedback + Complaints + RTO onto ag_fb_rto
+    $c->syncService->bindDiscoveredAgentsToDepartments($vozon->agents);
+    $t->assertSame('ag_sales_shared', $c->deptRepo->findByName('Final Customer Sales')['vozon_agent_id']);
+    $t->assertSame('ag_fb_rto', $c->deptRepo->findByName('Feedback')['vozon_agent_id']);
+    $t->assertSame('ag_fb_rto', $c->deptRepo->findByName('RTO')['vozon_agent_id']);
+    if ($complaintsDept !== null) {
+        $t->assertSame('ag_fb_rto', $c->deptRepo->findByName('Complaints')['vozon_agent_id']);
+    }
+
+    // 3. Re-test dispatch override even if Final Customer Sales was temporarily bound to ag_fc_separate
+    $c->deptRepo->updateSettings((int) $fcDept['id'], '00:00', '23:59', 'ag_fc_separate', true);
+    $fcLead = (int) $c->ingestionService->ingest(['name' => 'Final Laptop Buyer', 'phone' => '9876810001', 'source' => 'Client CRM', 'department' => 'Final Customer Sales'], true)['lead_id'];
+    $fbLead = (int) $c->ingestionService->ingest([
+        'name' => 'Feedback Customer', 'phone' => '9876810002', 'source' => 'Client CRM', 'department' => 'Feedback',
+        'custom_fields' => ['order_id' => 'ORD-FB-99', 'order_status' => 'completed', 'delivered_at' => gmdate('Y-m-d\TH:i:s\Z', time() - 14400)],
+    ], true)['lead_id'];
+    $rtoLead = (int) $c->ingestionService->ingest([
+        'name' => 'RTO Customer', 'phone' => '9876810003', 'source' => 'Client CRM', 'department' => 'RTO',
+        'custom_fields' => ['order_id' => 'ORD-RTO-77', 'parcel_status' => 'RTO'],
+    ], true)['lead_id'];
+
+    $d1 = $c->dispatchService->dispatchDueJobs(10);
+    // Round 1: Final Customer Sales dispatches on ag_sales_shared; Feedback dispatches on ag_fb_rto -> 2 sent (1 concurrency/agent)
+    $t->assertSame(2, $d1['sent']);
+    $c->db->pdo()->exec("UPDATE calls SET status = 'completed', duration_sec = 25");
+    // Round 2: RTO dispatches on the exact same ag_fb_rto agent!
+    $d2 = $c->dispatchService->dispatchDueJobs(10);
+    $t->assertSame(1, $d2['sent']);
+
+    $reqByLead = [];
+    foreach ($vozon->outboundRequests as $req) {
+        $reqByLead[(int) ($req['metadata']['leadId'] ?? 0)] = $req;
+    }
+    $t->assertSame('ag_sales_shared', $reqByLead[$fcLead]['agent_id'] ?? '', 'Final Customer Sales auto-call must use Sales/Failed Payment shared agent');
+    $t->assertSame('pn_sales_shared', $reqByLead[$fcLead]['phone_number_id'] ?? '', 'Final Customer Sales auto-call must use Sales/Failed Payment shared phone');
+    $t->assertSame('ag_fb_rto', $reqByLead[$fbLead]['agent_id'] ?? '', 'Feedback auto-call must use shared Feedback + RTO agent');
+    $t->assertSame('pn_fb_rto', $reqByLead[$fbLead]['phone_number_id'] ?? '');
+    $t->assertSame('post_delivery_feedback', $reqByLead[$fbLead]['metadata']['variables']['call_purpose'] ?? '');
+    $t->assertTrue(str_contains((string) ($reqByLead[$fbLead]['metadata']['variables']['data_guidance'] ?? ''), 'POST-DELIVERY FEEDBACK'));
+    $t->assertSame('ag_fb_rto', $reqByLead[$rtoLead]['agent_id'] ?? '', 'RTO auto-call must use shared Feedback + RTO agent');
+    $t->assertSame('pn_fb_rto', $reqByLead[$rtoLead]['phone_number_id'] ?? '');
+    $t->assertSame('rto_confirmation', $reqByLead[$rtoLead]['metadata']['variables']['call_purpose'] ?? '');
+    $t->assertTrue(str_contains((string) ($reqByLead[$rtoLead]['metadata']['variables']['data_guidance'] ?? ''), 'RTO CONFIRMATION MODE'));
+
+    // Manual call on Final Customer Sales also strictly uses Sales/Failed Payment agent + number
+    $fcManualLead = (int) $c->ingestionService->ingest(['name' => 'Manual Final Buyer', 'phone' => '9876810004', 'source' => 'Manual', 'department' => 'Final Customer Sales'], false)['lead_id'];
+    $manRes = $c->dispatchService->triggerManualCall($fcManualLead, 1, 'admin', '127.0.0.1');
+    $t->assertTrue($manRes['success']);
+    $lastReq = $vozon->outboundRequests[count($vozon->outboundRequests) - 1] ?? [];
+    $t->assertSame('ag_sales_shared', $lastReq['agent_id'] ?? '', 'Final Customer Sales manual call must use Sales/Failed Payment shared agent');
+    $t->assertSame('pn_sales_shared', $lastReq['phone_number_id'] ?? '');
+
+    // 4. Webhook/sync without metadata.department keeps RTO call inside RTO and Feedback call inside Feedback on shared agent
+    $rtoCallId = (string) $c->db->pdo()->query("SELECT provider_call_id FROM calls WHERE lead_id = {$rtoLead} LIMIT 1")->fetchColumn();
+    $vozon->detailCalls[$rtoCallId] = [
+        'id' => $rtoCallId, 'agentId' => 'ag_fb_rto', 'status' => 'completed', 'durationSeconds' => 33,
+        'calledNumber' => '+919876810003', 'metadata' => ['leadId' => (string) $rtoLead],
+    ];
+    $c->syncService->refreshSingleCallById($rtoCallId);
+    $t->assertSame((int) $rtoDept['id'], (int) $c->callRepo->findByProviderCallId($rtoCallId)['department_id'], 'Synced RTO call on shared agent must stay in RTO');
+
+    // 5. Settings page shows shared group hints & binding Feedback syncs RTO cleanly
+    $settingsHtml = $kernel->handle(new Request('GET', '/department-settings', [], [], [], []))->body();
+    $t->assertTrue(str_contains($settingsHtml, 'Shared number: uses Sales + Failed Payment Vozon agent/number'));
+    $t->assertTrue(str_contains($settingsHtml, 'Shared: Feedback &amp; Complaints + RTO use 1 agent/number'));
+
+    $bindRes = $kernel->handle(new Request('POST', '/department/bind-agent', [], [
+        '_csrf' => $csrf, 'department' => 'RTO', 'vozon_agent_id' => 'ag_fb_rto', 'redirect_to' => '/department?name=RTO',
+    ], [], []));
+    $t->assertSame(302, $bindRes->status());
+    $t->assertSame('ag_fb_rto', $c->deptRepo->findByName('Feedback')['vozon_agent_id'], 'Binding RTO must sync Feedback');
+    $t->assertSame('ag_fb_rto', $c->deptRepo->findByName('RTO')['vozon_agent_id']);
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

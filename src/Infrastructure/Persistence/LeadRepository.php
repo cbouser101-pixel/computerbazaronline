@@ -628,11 +628,11 @@ final class LeadRepository
         } elseif ($datePreset === 'today') {
             [$startUtc, $endUtc] = Clock::istDayRangeUtc();
         } elseif ($datePreset === 'yesterday') {
-            $day = (new \DateTimeImmutable('-1 day', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            $day = Clock::istNow()->modify('-1 day')->format('Y-m-d');
             [$startUtc, $endUtc] = Clock::istDayRangeUtc($day);
         } elseif (in_array($datePreset, ['7d', '30d'], true)) {
             $days = $datePreset === '7d' ? 6 : 29;
-            $from = (new \DateTimeImmutable('-' . $days . ' days', new \DateTimeZone('Asia/Kolkata')))->format('Y-m-d');
+            $from = Clock::istNow()->modify('-' . $days . ' days')->format('Y-m-d');
             [$startUtc, $endUtc] = Clock::istRangeUtc($from, Clock::istTodayDate());
         }
         $callDateMode = $hrCallingDeptId > 0 && ($filters['date_mode'] ?? '') === 'call';

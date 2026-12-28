@@ -7,6 +7,7 @@ use LeadOps\Core\Clock;
 use LeadOps\Core\Database;
 use LeadOps\Core\Logger;
 use LeadOps\Domain\Call\CallClassifier;
+use LeadOps\Domain\Department\SharedAgentGroups;
 use LeadOps\Domain\Department\StageCatalog;
 use LeadOps\Domain\Interview\ScheduleEvidence;
 use LeadOps\Domain\Lead\PhoneNormalizer;
@@ -850,11 +851,21 @@ final class VozonSyncService
                 $existingLead = null;
                 $matchedByMeta = false;
             }
+            $hasExplicitMetaDept = trim((string) ($metadata['department'] ?? '')) !== '';
             if ($existingLead !== null && $deptId !== null && (int) $existingLead['department_id'] !== $deptId) {
-                // Only keep cross-dept match if HR Calling lead moved into HR Interview
-                $hrIntDept = $deptName === 'HR Calling' ? $this->departments->findByName('HR Interview') : null;
-                $isHrInterview = $hrIntDept !== null && (int) $existingLead['department_id'] === (int) $hrIntDept['id'];
-                if (!$isHrInterview) {
+                $existingLeadDeptName = (string) ($existingLead['department_name'] ?? '');
+                if ($existingLeadDeptName === '') {
+                    $existingLeadDeptRow = $this->departments->findById((int) $existingLead['department_id']);
+                    $existingLeadDeptName = (string) ($existingLeadDeptRow['name'] ?? '');
+                }
+                if (SharedAgentGroups::arePeers((string) $deptName, $existingLeadDeptName)) {
+                    if (!$hasExplicitMetaDept && $existingLeadDeptName !== ''
+                        && (SharedAgentGroups::isSalesSharedMember((string) $deptName)
+                            || SharedAgentGroups::isFeedbackOrRto((string) $deptName))) {
+                        $deptId = (int) $existingLead['department_id'];
+                        $deptName = $existingLeadDeptName;
+                    }
+                } else {
                     $existingLead = null;
                     $matchedByMeta = false;
                 }
@@ -862,18 +873,27 @@ final class VozonSyncService
             if ($existingLead === null) {
                 if ($deptId !== null) {
                     $searchDepts = [$deptId];
-                    if ($deptName === 'HR Calling') {
-                        $hrIntDept = $this->departments->findByName('HR Interview');
-                        if ($hrIntDept !== null) {
-                            $searchDepts[] = (int) $hrIntDept['id'];
-                        }
-                    } elseif ($deptName === 'Sales') {
-                        $fpDept = $this->departments->findByName('Field Payment');
-                        if ($fpDept !== null) {
-                            $searchDepts[] = (int) $fpDept['id'];
+                    foreach (SharedAgentGroups::peerNames((string) $deptName) as $peerDeptName) {
+                        $peerDept = $this->departments->findByName($peerDeptName);
+                        if ($peerDept !== null) {
+                            $searchDepts[] = (int) $peerDept['id'];
                         }
                     }
                     $existingLead = $this->leads->findByPhoneInDepartments($phoneE164, $searchDepts);
+                    if ($existingLead !== null && !$hasExplicitMetaDept) {
+                        $matchedDeptName = (string) ($existingLead['department_name'] ?? '');
+                        if ($matchedDeptName === '') {
+                            $matchedDeptRow = $this->departments->findById((int) $existingLead['department_id']);
+                            $matchedDeptName = (string) ($matchedDeptRow['name'] ?? '');
+                        }
+                        if ($matchedDeptName !== ''
+                            && SharedAgentGroups::arePeers((string) $deptName, $matchedDeptName)
+                            && (SharedAgentGroups::isSalesSharedMember((string) $deptName)
+                                || SharedAgentGroups::isFeedbackOrRto((string) $deptName))) {
+                            $deptId = (int) $existingLead['department_id'];
+                            $deptName = $matchedDeptName;
+                        }
+                    }
                 } else {
                     $existingLead = $this->leads->findByPhoneAndOptionalDepartment($phoneE164, null);
                 }
@@ -1151,7 +1171,20 @@ final class VozonSyncService
         if ($lead === null || $dept === null || (int) ($lead['department_id'] ?? 0) !== $deptId) {
             return;
         }
-        if ((int) ($lead['do_not_call'] ?? 0) === 1 || (int) ($dept['auto_call_enabled'] ?? 0) !== 1 || trim((string) ($dept['vozon_agent_id'] ?? '')) === '') {
+        $effectiveAgent = trim((string) ($dept['vozon_agent_id'] ?? ''));
+        if ($effectiveAgent === ''
+            || SharedAgentGroups::isFinalCustomerSales((string) $dept['name'])
+            || SharedAgentGroups::isFeedbackOrRto((string) $dept['name'])) {
+            $deptAgentMap = [];
+            foreach ($this->departments->allEnabledWithCounts() as $dRow) {
+                $deptAgentMap[(string) $dRow['name']] = trim((string) ($dRow['vozon_agent_id'] ?? ''));
+            }
+            $sharedAgent = SharedAgentGroups::configuredAgentFallback((string) $dept['name'], $deptAgentMap);
+            if ($sharedAgent !== '') {
+                $effectiveAgent = $sharedAgent;
+            }
+        }
+        if ((int) ($lead['do_not_call'] ?? 0) === 1 || (int) ($dept['auto_call_enabled'] ?? 0) !== 1 || $effectiveAgent === '') {
             return;
         }
         $maxRetries = max(0, (int) ($dept['auto_retry_attempts'] ?? 1));
@@ -1324,7 +1357,9 @@ final class VozonSyncService
             }
             $isUsable = \LeadOps\Domain\Call\VozonAgentStatus::isUsable((string) ($agent['status'] ?? ''));
             $hasPhone = trim((string) ($agent['phone'] ?? '')) !== '';
-            $targetDeptName = $this->inferDepartmentNameFromAgentName($aname);
+            $targetDeptName = SharedAgentGroups::isCombinedFeedbackRtoAgentName($aname)
+                ? 'Feedback'
+                : $this->inferDepartmentNameFromAgentName($aname);
             if ($targetDeptName === '') {
                 continue;
             }
@@ -1335,16 +1370,18 @@ final class VozonSyncService
             $curAgent = trim((string) ($deptRow['vozon_agent_id'] ?? ''));
             $curAgentObj = $curAgent !== '' ? ($agentById[$curAgent] ?? null) : null;
             $curHasPhone = $curAgentObj !== null && trim((string) ($curAgentObj['phone'] ?? '')) !== '';
-            $explicitRoute = match (strtolower($aname)) {
-                'ai hr calling', 'ai hr calling/interview' => 'HR Calling',
-                'hr interview calling' => 'HR Interview',
-                'parcel on the wey', 'parcel on the way', 'parcel on wey/hold', 'parcel on the wey/hold' => 'Parcel',
-                'sales +order failed', 'sales +failed payment', 'sales customer', 'sales/failed payment' => 'Sales',
-                'final customer sales', 'final customer' => 'Final Customer Sales',
-                default => '',
-            };
+            $explicitRoute = SharedAgentGroups::isCombinedFeedbackRtoAgentName($aname)
+                ? 'Feedback'
+                : match (strtolower($aname)) {
+                    'ai hr calling', 'ai hr calling/interview' => 'HR Calling',
+                    'hr interview calling' => 'HR Interview',
+                    'parcel on the wey', 'parcel on the way', 'parcel on wey/hold', 'parcel on the wey/hold' => 'Parcel',
+                    'sales +order failed', 'sales +failed payment', 'sales customer', 'sales/failed payment' => 'Sales',
+                    'final customer sales', 'final customer' => 'Final Customer Sales',
+                    default => '',
+                };
             $shouldUpgradeWithPhone = $isUsable && $hasPhone && !$curHasPhone
-                && in_array($targetDeptName, ['HR Calling', 'HR Interview', 'Parcel', 'Sales', 'Accounts', 'Field Payment', 'Feedback', 'Complaints'], true);
+                && in_array($targetDeptName, ['HR Calling', 'HR Interview', 'Parcel', 'Sales', 'Accounts', 'Field Payment', 'Feedback', 'Complaints', 'RTO'], true);
             $shouldUpgradeHrInterview = $targetDeptName === 'HR Interview' && $isUsable && !$curHasPhone && stripos($aname, 'interview') !== false
                 && ($curAgentObj === null || stripos((string) ($curAgentObj['name'] ?? ''), 'interview') === false);
             $allowExplicitOverride = $isUsable && $explicitRoute === $targetDeptName && $curAgent !== $aid && (!$curHasPhone || $hasPhone);
@@ -1361,6 +1398,127 @@ final class VozonSyncService
                 }
                 $boundAgentIds[$aid] = true;
                 $byName[$targetDeptName]['vozon_agent_id'] = $aid;
+            }
+        }
+        $this->syncSharedDepartmentAgentBindings($byName, $agentById, $liveIds);
+    }
+
+    /**
+     * Keep shared agent groups unified onto one active phone-connected Vozon agent:
+     * - Sales + Field Payment + Final Customer Sales
+     * - Feedback (Feedback & Complaints) + Complaints + RTO
+     *
+     * @param array<string, array<string, mixed>> $byName
+     * @param array<string, array<string, mixed>> $agentById
+     * @param array<string, bool> $liveIds
+     */
+    private function syncSharedDepartmentAgentBindings(array $byName, array $agentById, array $liveIds): void
+    {
+        $isLiveAgent = static fn (string $aid): bool => $aid !== ''
+            && isset($liveIds[$aid], $agentById[$aid])
+            && \LeadOps\Domain\Call\VozonAgentStatus::isUsable((string) ($agentById[$aid]['status'] ?? ''));
+        $isPhoneLive = static fn (string $aid): bool => $isLiveAgent($aid)
+            && trim((string) ($agentById[$aid]['phone'] ?? '')) !== '';
+
+        $salesSharedId = '';
+        foreach (['Sales', 'Field Payment'] as $m) {
+            $cand = trim((string) ($byName[$m]['vozon_agent_id'] ?? ''));
+            if ($isPhoneLive($cand)) {
+                $salesSharedId = $cand;
+                break;
+            }
+        }
+        if ($salesSharedId === '') {
+            foreach ($agentById as $aid => $ag) {
+                $aid = (string) $aid;
+                if ($isPhoneLive($aid) && stripos((string) ($ag['name'] ?? ''), 'sales') !== false) {
+                    $salesSharedId = $aid;
+                    break;
+                }
+            }
+        }
+        if ($salesSharedId === '') {
+            foreach (['Sales', 'Field Payment'] as $m) {
+                $cand = trim((string) ($byName[$m]['vozon_agent_id'] ?? ''));
+                if ($isLiveAgent($cand)) {
+                    $salesSharedId = $cand;
+                    break;
+                }
+            }
+        }
+        if ($salesSharedId !== '') {
+            foreach (SharedAgentGroups::SALES_GROUP as $memberName) {
+                $row = $byName[$memberName] ?? null;
+                if ($row === null) {
+                    continue;
+                }
+                $cur = trim((string) ($row['vozon_agent_id'] ?? ''));
+                $mustAlign = SharedAgentGroups::isFinalCustomerSales($memberName)
+                    ? ($cur !== $salesSharedId)
+                    : ($cur === '' || !$isLiveAgent($cur) || ($isPhoneLive($salesSharedId) && !$isPhoneLive($cur)));
+                if ($mustAlign && $cur !== $salesSharedId) {
+                    $this->departments->updateSettings(
+                        (int) $row['id'],
+                        (string) $row['calling_start'],
+                        (string) $row['calling_end'],
+                        $salesSharedId,
+                        (int) $row['auto_call_enabled'] === 1
+                    );
+                }
+            }
+        }
+
+        $fbRtoSharedId = '';
+        foreach ($agentById as $aid => $ag) {
+            $aid = (string) $aid;
+            if ($isPhoneLive($aid) && SharedAgentGroups::isCombinedFeedbackRtoAgentName((string) ($ag['name'] ?? ''))) {
+                $fbRtoSharedId = $aid;
+                break;
+            }
+        }
+        if ($fbRtoSharedId === '') {
+            foreach (SharedAgentGroups::FEEDBACK_RTO_GROUP as $m) {
+                $cand = trim((string) ($byName[$m]['vozon_agent_id'] ?? ''));
+                if ($isPhoneLive($cand)) {
+                    $fbRtoSharedId = $cand;
+                    break;
+                }
+            }
+        }
+        if ($fbRtoSharedId === '') {
+            foreach ($agentById as $aid => $ag) {
+                $aid = (string) $aid;
+                if ($isPhoneLive($aid) && SharedAgentGroups::agentMatchesFeedbackRto((string) ($ag['name'] ?? ''))) {
+                    $fbRtoSharedId = $aid;
+                    break;
+                }
+            }
+        }
+        if ($fbRtoSharedId === '') {
+            foreach (SharedAgentGroups::FEEDBACK_RTO_GROUP as $m) {
+                $cand = trim((string) ($byName[$m]['vozon_agent_id'] ?? ''));
+                if ($isLiveAgent($cand)) {
+                    $fbRtoSharedId = $cand;
+                    break;
+                }
+            }
+        }
+        if ($fbRtoSharedId !== '') {
+            foreach (SharedAgentGroups::FEEDBACK_RTO_GROUP as $memberName) {
+                $row = $byName[$memberName] ?? null;
+                if ($row === null) {
+                    continue;
+                }
+                $cur = trim((string) ($row['vozon_agent_id'] ?? ''));
+                if ($cur !== $fbRtoSharedId) {
+                    $this->departments->updateSettings(
+                        (int) $row['id'],
+                        (string) $row['calling_start'],
+                        (string) $row['calling_end'],
+                        $fbRtoSharedId,
+                        (int) $row['auto_call_enabled'] === 1
+                    );
+                }
             }
         }
     }
