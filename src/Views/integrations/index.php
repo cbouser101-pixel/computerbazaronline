@@ -605,11 +605,11 @@ foreach ($keysByDept as $list) {
 
         <div class="grid-2">
             <div class="field">
-                <label for="waName">Workflow Name *</label>
-                <input id="waName" name="name" type="text" class="form-control" required placeholder="e.g. <?= $activeSlug === 'sales' ? 'GoZone Sales WhatsApp' : 'Field Payment WhatsApp' ?>">
+                <label for="waWebhookUrl">GoZone / Flow Webhook URL *</label>
+                <input id="waWebhookUrl" name="webhook_url" type="url" class="form-control mono" required placeholder="https://... (paste your GoZone / Vozon Flow URL here)">
             </div>
             <div class="field">
-                <label for="waLeadTypeFilter">Lead Type / Stage Filter (optional)</label>
+                <label for="waLeadTypeFilter">Which Leads to Send</label>
                 <select id="waLeadTypeFilter" name="lead_type_filter" class="form-control">
                     <option value="">All leads in <?= $e($activeDeptName) ?></option>
                     <?php if ($activeSlug === 'sales'): ?>
@@ -626,60 +626,62 @@ foreach ($keysByDept as $list) {
             </div>
         </div>
 
-        <div class="grid-2">
-            <div class="field">
-                <label for="waTemplateName">Pre-Approved WhatsApp Template Name *</label>
-                <input id="waTemplateName" name="template_name" type="text" class="form-control mono" required placeholder="e.g. <?= $activeSlug === 'sales' ? 'gozone_welcome' : 'field_payment_reminder' ?>">
+        <details class="integration-details mb-12">
+            <summary>Optional: Label, Template Name &amp; Auth (leave blank if GoZone handles it)</summary>
+            <div class="mt-12">
+                <div class="grid-3">
+                    <div class="field">
+                        <label for="waName">Workflow Label</label>
+                        <input id="waName" name="name" type="text" class="form-control" placeholder="Auto-filled if blank">
+                    </div>
+                    <div class="field">
+                        <label for="waTemplateName">Template Name</label>
+                        <input id="waTemplateName" name="template_name" type="text" class="form-control mono" placeholder="Optional">
+                    </div>
+                    <div class="field">
+                        <label for="waTemplateLang">Language</label>
+                        <input id="waTemplateLang" name="template_language" type="text" class="form-control mono" value="en" placeholder="en">
+                    </div>
+                </div>
+                <div class="grid-2">
+                    <div class="field">
+                        <label for="waMethod">HTTP Method</label>
+                        <select id="waMethod" name="http_method" class="form-control">
+                            <option value="POST" selected>POST (JSON payload)</option>
+                            <option value="GET">GET (Query params)</option>
+                        </select>
+                    </div>
+                    <div class="field">
+                        <label for="waAuthType">Authentication</label>
+                        <select id="waAuthType" name="auth_type" class="form-control">
+                            <option value="none">None</option>
+                            <option value="bearer">Bearer Token</option>
+                            <option value="api_key_header">Custom Header</option>
+                            <option value="basic">Basic Auth</option>
+                        </select>
+                    </div>
+                </div>
+                <div class="grid-2">
+                    <div class="field">
+                        <label for="waAuthHeader">Auth Header Name</label>
+                        <input id="waAuthHeader" name="auth_header_name" type="text" class="form-control mono" value="Authorization">
+                    </div>
+                    <div class="field">
+                        <label for="waAuthSecret">Auth Secret / Token</label>
+                        <input id="waAuthSecret" name="auth_secret" type="password" class="form-control" autocomplete="off" placeholder="Optional API token">
+                    </div>
+                </div>
             </div>
-            <div class="field">
-                <label for="waTemplateLang">Template Language</label>
-                <input id="waTemplateLang" name="template_language" type="text" class="form-control mono" value="en" placeholder="en">
-            </div>
-        </div>
-
-        <div class="field">
-            <label for="waWebhookUrl">WhatsApp Flow / BAV API Webhook URL *</label>
-            <input id="waWebhookUrl" name="webhook_url" type="url" class="form-control mono" required placeholder="https://api.vozon.ai/... or your WhatsApp Flow webhook URL">
-        </div>
-
-        <div class="grid-2">
-            <div class="field">
-                <label for="waMethod">HTTP Method</label>
-                <select id="waMethod" name="http_method" class="form-control">
-                    <option value="POST" selected>POST (JSON payload)</option>
-                    <option value="GET">GET (Query params)</option>
-                </select>
-            </div>
-            <div class="field">
-                <label for="waAuthType">Authentication</label>
-                <select id="waAuthType" name="auth_type" class="form-control">
-                    <option value="none">None</option>
-                    <option value="bearer">Bearer Token</option>
-                    <option value="api_key_header">Custom Header</option>
-                    <option value="basic">Basic Auth</option>
-                </select>
-            </div>
-        </div>
-
-        <div class="grid-2">
-            <div class="field">
-                <label for="waAuthHeader">Auth Header Name</label>
-                <input id="waAuthHeader" name="auth_header_name" type="text" class="form-control mono" value="Authorization">
-            </div>
-            <div class="field">
-                <label for="waAuthSecret">Auth Secret / Token (AES-256-GCM encrypted)</label>
-                <input id="waAuthSecret" name="auth_secret" type="password" class="form-control" autocomplete="off" placeholder="Optional API token">
-            </div>
-        </div>
+        </details>
 
         <div class="flex-gap mb-12">
             <label class="integration-checkbox">
                 <input type="checkbox" name="is_active" id="waIsActive" value="1" checked>
-                <span>Trigger immediately when a new lead arrives</span>
+                <span>Auto-send immediately when a lead arrives</span>
             </label>
         </div>
 
-        <button type="submit" class="btn btn-primary">Save WhatsApp Workflow</button>
+        <button type="submit" class="btn btn-primary">Save &amp; Auto-Forward Leads</button>
     </form>
 </section>
 

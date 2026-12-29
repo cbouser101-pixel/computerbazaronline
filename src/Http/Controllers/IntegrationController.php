@@ -358,12 +358,10 @@ final class IntegrationController
 
         $name = Sanitizer::cleanString($req->post('name', ''), 120);
         $templateName = Sanitizer::cleanString($req->post('template_name', ''), 120);
-        if ($templateName === '') {
-            $_SESSION['flash_err'] = 'Enter the pre-approved WhatsApp template name.';
-            return Response::redirect('/integrations?dept=' . rawurlencode($deptSlug));
-        }
+        $leadTypeFilter = Sanitizer::cleanString($req->post('lead_type_filter', ''), 60);
         if ($name === '') {
-            $name = (string) $dept['name'] . ' — ' . $templateName;
+            $suffix = $templateName !== '' ? $templateName : ($leadTypeFilter !== '' ? $leadTypeFilter : 'GoZone Forward');
+            $name = (string) $dept['name'] . ' — ' . $suffix;
         }
 
         $webhookUrl = trim($req->post('webhook_url', ''));
@@ -388,7 +386,6 @@ final class IntegrationController
             return Response::redirect('/integrations?dept=' . rawurlencode($deptSlug));
         }
 
-        $leadTypeFilter = Sanitizer::cleanString($req->post('lead_type_filter', ''), 60);
         $templateLang = Sanitizer::cleanString($req->post('template_language', 'en'), 20);
         if ($templateLang === '') {
             $templateLang = 'en';
@@ -413,12 +410,12 @@ final class IntegrationController
             $this->c->whatsappWorkflowRepo->update($wfId, $payload);
             $action = 'whatsapp_workflow.updated';
             $entityId = (string) $wfId;
-            $_SESSION['flash_msg'] = 'WhatsApp template workflow updated for ' . (string) $dept['name'] . '.';
+            $_SESSION['flash_msg'] = 'GoZone / WhatsApp webhook updated for ' . (string) $dept['name'] . '.';
         } else {
             $newId = $this->c->whatsappWorkflowRepo->create($payload, isset($actor['id']) ? (int) $actor['id'] : null);
             $action = 'whatsapp_workflow.created';
             $entityId = (string) $newId;
-            $_SESSION['flash_msg'] = 'WhatsApp template workflow saved! New leads will now trigger "' . $templateName . '" immediately.';
+            $_SESSION['flash_msg'] = 'Saved! New leads in ' . (string) $dept['name'] . ' will now be sent to this URL immediately.';
         }
 
         $this->c->auditRepo->log(
