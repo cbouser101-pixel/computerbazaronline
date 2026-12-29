@@ -26,6 +26,8 @@ final class IntegrationController
         $connectors = $this->c->crmConnectorRepo->listAll();
         $logs = $this->c->crmConnectorRepo->recentLogs(40);
         $stats = $this->c->crmConnectorRepo->summaryStats();
+        $whatsappWorkflows = $this->c->whatsappWorkflowRepo->listAll();
+        $whatsappLogs = $this->c->whatsappWorkflowRepo->recentLogs(30);
 
         $keysByDept = [];
         foreach ($apiKeys as $k) {
@@ -37,6 +39,12 @@ final class IntegrationController
         foreach ($connectors as $conn) {
             $deptId = (int) ($conn['department_id'] ?? 0);
             $connectorsByDept[$deptId][] = $conn;
+        }
+
+        $waByDept = [];
+        foreach ($whatsappWorkflows as $wf) {
+            $deptId = (int) ($wf['department_id'] ?? 0);
+            $waByDept[$deptId][] = $wf;
         }
 
         $newPlainApiKey = (string) ($_SESSION['new_integration_api_key'] ?? '');
@@ -73,6 +81,9 @@ final class IntegrationController
             'keysByDept' => $keysByDept,
             'connectors' => $connectors,
             'connectorsByDept' => $connectorsByDept,
+            'whatsappWorkflows' => $whatsappWorkflows,
+            'waByDept' => $waByDept,
+            'whatsappLogs' => $whatsappLogs,
             'logs' => $logs,
             'stats' => $stats,
             'baseUrl' => $baseUrl,
@@ -331,5 +342,141 @@ final class IntegrationController
         }
 
         return Response::json(['ok' => false, 'error' => 'Save the connector first, then click Test Fetch.'], 400);
+    }
+
+    public function saveWhatsAppWorkflow(Request $req): Response
+    {
+        $actor = $this->c->auth->user() ?? [];
+        $wfId = (int) $req->post('workflow_id', '0');
+        $deptId = (int) $req->post('department_id', '0');
+        $dept = $deptId > 0 ? $this->c->deptRepo->findById($deptId) : null;
+        if ($dept === null) {
+            $_SESSION['flash_err'] = 'Select a valid department for this WhatsApp workflow.';
+            return Response::redirect('/integrations');
+        }
+        $deptSlug = (string) $dept['slug'];
+
+        $name = Sanitizer::cleanString($req->post('name', ''), 120);
+        $templateName = Sanitizer::cleanString($req->post('template_name', ''), 120);
+        if ($templateName === '') {
+            $_SESSION['flash_err'] = 'Enter the pre-approved WhatsApp template name.';
+            return Response::redirect('/integrations?dept=' . rawurlencode($deptSlug));
+        }
+        if ($name === '') {
+            $name = (string) $dept['name'] . ' — ' . $templateName;
+        }
+
+        $webhookUrl = trim($req->post('webhook_url', ''));
+        $urlCheck = $this->c->whatsappService->validateUrl($webhookUrl);
+        if (!$urlCheck['ok']) {
+            $_SESSION['flash_err'] = (string) ($urlCheck['error'] ?? 'Invalid webhook URL.');
+            return Response::redirect('/integrations?dept=' . rawurlencode($deptSlug));
+        }
+
+        $httpMethod = strtoupper($req->post('http_method', 'POST')) === 'GET' ? 'GET' : 'POST';
+        $authType = $req->post('auth_type', 'none');
+        if (!in_array($authType, ['none', 'bearer', 'api_key_header', 'basic'], true)) {
+            $authType = 'none';
+        }
+        $authHeaderName = Sanitizer::cleanString($req->post('auth_header_name', 'Authorization'), 80);
+        if ($authHeaderName === '') {
+            $authHeaderName = 'Authorization';
+        }
+        $authSecret = trim($req->post('auth_secret', ''));
+        if ($authType !== 'none' && $authSecret !== '' && !$this->c->crypto->isConfigured()) {
+            $_SESSION['flash_err'] = 'Set APP_KEY in .env before storing encrypted WhatsApp auth credentials.';
+            return Response::redirect('/integrations?dept=' . rawurlencode($deptSlug));
+        }
+
+        $leadTypeFilter = Sanitizer::cleanString($req->post('lead_type_filter', ''), 60);
+        $templateLang = Sanitizer::cleanString($req->post('template_language', 'en'), 20);
+        if ($templateLang === '') {
+            $templateLang = 'en';
+        }
+        $isActive = $req->post('is_active', '1') === '1';
+
+        $payload = [
+            'department_id' => (int) $dept['id'],
+            'lead_type_filter' => $leadTypeFilter,
+            'name' => $name,
+            'webhook_url' => $webhookUrl,
+            'http_method' => $httpMethod,
+            'auth_type' => $authType,
+            'auth_header_name' => $authHeaderName,
+            'auth_secret' => $authSecret,
+            'template_name' => $templateName,
+            'template_language' => $templateLang,
+            'is_active' => $isActive,
+        ];
+
+        if ($wfId > 0) {
+            $this->c->whatsappWorkflowRepo->update($wfId, $payload);
+            $action = 'whatsapp_workflow.updated';
+            $entityId = (string) $wfId;
+            $_SESSION['flash_msg'] = 'WhatsApp template workflow updated for ' . (string) $dept['name'] . '.';
+        } else {
+            $newId = $this->c->whatsappWorkflowRepo->create($payload, isset($actor['id']) ? (int) $actor['id'] : null);
+            $action = 'whatsapp_workflow.created';
+            $entityId = (string) $newId;
+            $_SESSION['flash_msg'] = 'WhatsApp template workflow saved! New leads will now trigger "' . $templateName . '" immediately.';
+        }
+
+        $this->c->auditRepo->log(
+            isset($actor['id']) ? (int) $actor['id'] : null,
+            (string) ($actor['username'] ?? 'admin'),
+            $action,
+            'whatsapp_workflow',
+            $entityId,
+            ['department' => $dept['name'], 'template_name' => $templateName, 'lead_type_filter' => $leadTypeFilter],
+            $req->ip()
+        );
+
+        return Response::redirect('/integrations?dept=' . rawurlencode($deptSlug));
+    }
+
+    public function toggleWhatsAppWorkflow(Request $req): Response
+    {
+        $wfId = (int) $req->post('workflow_id', '0');
+        $deptSlug = Sanitizer::cleanString($req->post('dept_slug', ''), 60);
+        $wf = $wfId > 0 ? $this->c->whatsappWorkflowRepo->findById($wfId) : null;
+        if ($wf !== null) {
+            $next = (int) $wf['is_active'] !== 1;
+            $this->c->whatsappWorkflowRepo->toggleActive($wfId, $next);
+            $_SESSION['flash_msg'] = 'WhatsApp workflow ' . ($next ? 'activated.' : 'paused.');
+        }
+        return Response::redirect('/integrations' . ($deptSlug !== '' ? ('?dept=' . rawurlencode($deptSlug)) : ''));
+    }
+
+    public function deleteWhatsAppWorkflow(Request $req): Response
+    {
+        $actor = $this->c->auth->user() ?? [];
+        $wfId = (int) $req->post('workflow_id', '0');
+        $deptSlug = Sanitizer::cleanString($req->post('dept_slug', ''), 60);
+        if ($wfId > 0) {
+            $this->c->whatsappWorkflowRepo->delete($wfId);
+            $this->c->auditRepo->log(
+                isset($actor['id']) ? (int) $actor['id'] : null,
+                (string) ($actor['username'] ?? 'admin'),
+                'whatsapp_workflow.deleted',
+                'whatsapp_workflow',
+                (string) $wfId,
+                [],
+                $req->ip()
+            );
+            $_SESSION['flash_msg'] = 'WhatsApp workflow deleted.';
+        }
+        return Response::redirect('/integrations' . ($deptSlug !== '' ? ('?dept=' . rawurlencode($deptSlug)) : ''));
+    }
+
+    public function testWhatsAppWorkflow(Request $req): Response
+    {
+        $wfId = (int) $req->post('workflow_id', '0');
+        $testPhone = trim($req->post('test_phone', ''));
+        $testName = trim($req->post('test_name', 'Sumit Test'));
+        if ($testPhone === '') {
+            return Response::json(['ok' => false, 'error' => 'Enter a test WhatsApp phone number (e.g. +919876543210).'], 400);
+        }
+        $res = $this->c->whatsappService->testWorkflow($wfId, $testPhone, $testName, ['order_id' => 'TEST-1001', 'amount_due' => 1500]);
+        return Response::json($res, !empty($res['ok']) ? 200 : 400);
     }
 }

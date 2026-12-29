@@ -6392,5 +6392,100 @@ $t->run('SaaS dashboard audit: every Update Status option exists in top filter, 
     $t->assertTrue(str_contains($callsPage, 'name="outcome_stage"'), '/calls page must expose Outcome filter dropdown');
 });
 
+$t->run('WhatsApp template workflows trigger immediately on Sales and Field Payment lead arrival and support live test API', function () use ($root, $t): void {
+    [$c] = makeTestContainer($root);
+    $c->db->pdo()->exec("UPDATE departments SET calling_start = '00:00', calling_end = '23:59' WHERE slug = 'sales'");
+    $sentRequests = [];
+    $waService = new \LeadOps\Services\WhatsAppWorkflowService(
+        $c->whatsappWorkflowRepo,
+        $c->logger,
+        false,
+        static function (string $url, string $method, array $headers, string $body) use (&$sentRequests): array {
+            $sentRequests[] = ['url' => $url, 'method' => $method, 'headers' => $headers, 'body' => json_decode($body, true)];
+            return ['ok' => true, 'http_code' => 200, 'body' => '{"status":"queued"}', 'error' => ''];
+        }
+    );
+    $ingestion = new \LeadOps\Services\LeadIngestionService($c->db, $c->leadRepo, $c->deptRepo, $c->jobRepo, $c->auditRepo, $waService);
+
+    $salesDept = $c->deptRepo->findBySlug('sales');
+    $fpDept = $c->deptRepo->findBySlug('field-payment');
+    $salesWfId = $c->whatsappWorkflowRepo->create([
+        'department_id' => (int) $salesDept['id'],
+        'lead_type_filter' => '',
+        'name' => 'GoZone Sales Template',
+        'webhook_url' => 'https://wa.vozon.ai/flow/gozone-sales',
+        'http_method' => 'POST',
+        'auth_type' => 'bearer',
+        'auth_secret' => 'wa_secret_123',
+        'template_name' => 'gozone_welcome',
+        'template_language' => 'en',
+        'is_active' => true,
+    ], null);
+    $fpWfId = $c->whatsappWorkflowRepo->create([
+        'department_id' => (int) $fpDept['id'],
+        'lead_type_filter' => '',
+        'name' => 'Field Payment Template',
+        'webhook_url' => 'https://wa.vozon.ai/flow/field-payment',
+        'http_method' => 'POST',
+        'auth_type' => 'none',
+        'template_name' => 'field_payment_reminder',
+        'template_language' => 'en',
+        'is_active' => true,
+    ], null);
+
+    // Sales lead triggers GoZone template immediately
+    $sRes = $ingestion->ingest([
+        'external_id' => 'wa:sales:1',
+        'name' => 'Sumit Buyer',
+        'phone' => '+919876511111',
+        'department' => 'Sales',
+        'custom_fields' => ['order_id' => 'ORD-S1'],
+    ], false);
+    $t->assertSame(1, $sRes['whatsapp_sent']);
+    $t->assertSame(1, count($sentRequests));
+    $t->assertSame('gozone_welcome', $sentRequests[0]['body']['template_name'] ?? '');
+    $t->assertSame('+919876511111', $sentRequests[0]['body']['phone'] ?? '');
+
+    // Duplicate Sales lead must not re-send
+    $sDup = $ingestion->ingest([
+        'external_id' => 'wa:sales:1',
+        'name' => 'Sumit Buyer',
+        'phone' => '+919876511111',
+        'department' => 'Sales',
+    ], false);
+    $t->assertSame(0, $sDup['whatsapp_sent']);
+    $t->assertSame(1, count($sentRequests));
+
+    // Field Payment lead triggers Field Payment template immediately
+    $fpRes = $ingestion->ingest([
+        'external_id' => 'wa:fp:1',
+        'name' => 'Rohan Payer',
+        'phone' => '+919876522222',
+        'department' => 'Field Payment',
+        'custom_fields' => ['order_id' => 'INV-F1', 'amount_due' => 4500],
+    ], false);
+    $t->assertSame(1, $fpRes['whatsapp_sent']);
+    $t->assertSame(2, count($sentRequests));
+    $t->assertSame('field_payment_reminder', $sentRequests[1]['body']['template_name'] ?? '');
+    $t->assertSame('4500', (string) ($sentRequests[1]['body']['variables']['amount'] ?? ''));
+
+    // Test API endpoint works via workflow_id
+    $testRes = $waService->testWorkflow($salesWfId, '9876533333', 'Test User');
+    $t->assertTrue($testRes['ok']);
+    $t->assertSame(3, count($sentRequests));
+    $t->assertSame('lead.whatsapp.test', $sentRequests[2]['body']['event'] ?? '');
+    $t->assertTrue(count($c->whatsappWorkflowRepo->recentLogs(10)) >= 3);
+
+    // Integrations page renders WhatsApp section cleanly
+    $c->userRepo->create('wa_admin', 'wa@test.local', 'Admin', 'VeryStrongPass123!', RbacPolicy::ROLE_ADMIN, null);
+    $_SESSION = [];
+    $c->auth->attemptLogin('wa_admin', 'VeryStrongPass123!', '127.0.0.1');
+    $kernel = new AppKernel($c);
+    $ui = $kernel->handle(new Request('GET', '/integrations', ['dept' => 'sales'], [], [], []));
+    $t->assertSame(200, $ui->status());
+    $t->assertTrue(str_contains($ui->body(), 'WhatsApp Flow &amp; Template Webhook'));
+    $t->assertTrue(str_contains($ui->body(), 'gozone_welcome'));
+});
+
 echo PHP_EOL . "Summary: {$t->passed} passed, {$t->failed} failed." . PHP_EOL;
 exit($t->failed > 0 ? 1 : 0);

@@ -1,0 +1,41 @@
+CREATE TABLE IF NOT EXISTS `whatsapp_workflows` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `department_id` INT UNSIGNED NOT NULL,
+    `lead_type_filter` VARCHAR(60) NOT NULL DEFAULT '',
+    `name` VARCHAR(120) NOT NULL,
+    `webhook_url` TEXT NOT NULL,
+    `http_method` VARCHAR(10) NOT NULL DEFAULT 'POST',
+    `auth_type` VARCHAR(20) NOT NULL DEFAULT 'none',
+    `auth_header_name` VARCHAR(80) NOT NULL DEFAULT 'Authorization',
+    `auth_secret_encrypted` TEXT NOT NULL,
+    `template_name` VARCHAR(120) NOT NULL,
+    `template_language` VARCHAR(20) NOT NULL DEFAULT 'en',
+    `is_active` TINYINT(1) NOT NULL DEFAULT 1,
+    `sent_count` INT UNSIGNED NOT NULL DEFAULT 0,
+    `last_triggered_at` DATETIME NULL,
+    `last_status` VARCHAR(20) NOT NULL DEFAULT 'idle',
+    `last_error` TEXT NOT NULL,
+    `created_by` BIGINT UNSIGNED NULL,
+    `created_at` DATETIME NOT NULL,
+    `updated_at` DATETIME NOT NULL,
+    INDEX `idx_wa_workflows_dept` (`department_id`, `is_active`),
+    CONSTRAINT `fk_wa_workflows_dept` FOREIGN KEY (`department_id`) REFERENCES `departments`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE IF NOT EXISTS `whatsapp_dispatch_logs` (
+    `id` BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    `workflow_id` BIGINT UNSIGNED NOT NULL,
+    `lead_id` BIGINT UNSIGNED NULL,
+    `department_id` INT UNSIGNED NULL,
+    `phone_e164` VARCHAR(32) NOT NULL DEFAULT '',
+    `template_name` VARCHAR(120) NOT NULL DEFAULT '',
+    `status` VARCHAR(20) NOT NULL DEFAULT 'sent',
+    `http_code` INT UNSIGNED NOT NULL DEFAULT 0,
+    `response_body` TEXT NOT NULL,
+    `error_message` TEXT NOT NULL,
+    `is_test` TINYINT(1) NOT NULL DEFAULT 0,
+    `created_at` DATETIME NOT NULL,
+    INDEX `idx_wa_logs_workflow_lead` (`workflow_id`, `lead_id`, `is_test`),
+    INDEX `idx_wa_logs_created` (`created_at`),
+    CONSTRAINT `fk_wa_logs_workflow` FOREIGN KEY (`workflow_id`) REFERENCES `whatsapp_workflows`(`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

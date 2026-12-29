@@ -76,6 +76,8 @@ final class ApiController
             'do_not_call' => !empty($res['do_not_call']),
             'automatic_call_reason' => $res['auto_call_reason'] ?? '',
             'automatic_call_due_at_utc' => $res['auto_call_due_at'] ?? null,
+            'whatsapp_triggered' => (int) ($res['whatsapp_triggered'] ?? 0),
+            'whatsapp_sent' => (int) ($res['whatsapp_sent'] ?? 0),
         ], !empty($res['deduplicated']) ? 200 : 202);
     }
 
@@ -283,6 +285,8 @@ final class ApiController
             'do_not_call' => !empty($res['do_not_call']),
             'automatic_call_reason' => $res['auto_call_reason'] ?? '',
             'automatic_call_due_at_utc' => $res['auto_call_due_at'] ?? null,
+            'whatsapp_triggered' => (int) ($res['whatsapp_triggered'] ?? 0),
+            'whatsapp_sent' => (int) ($res['whatsapp_sent'] ?? 0),
         ];
         if ($forcedStage !== '') {
             $singleResp['department_stage'] = $forcedStage;
@@ -668,5 +672,34 @@ final class ApiController
             $res['calls_analyzed'] = $this->c->callAnalysisService->processPending($full ? 50 : 15, $full);
         }
         return Response::json($res, $res['success'] ? 200 : 503);
+    }
+
+    public function testWhatsAppWebhook(Request $req): Response
+    {
+        $payload = $req->json() ?? $req->allPost();
+        if (!is_array($payload)) {
+            return Response::json(['success' => false, 'error' => 'Invalid JSON payload.'], 400);
+        }
+
+        $workflowId = (int) ($payload['workflow_id'] ?? 0);
+        $phone = trim((string) ($payload['phone'] ?? ''));
+        $name = trim((string) ($payload['name'] ?? 'Sumit Test'));
+        $extra = is_array($payload['custom_fields'] ?? null) ? $payload['custom_fields'] : [];
+
+        if ($workflowId <= 0 || $phone === '') {
+            return Response::json([
+                'success' => false,
+                'error' => 'Both workflow_id and phone are required to test a WhatsApp workflow.',
+            ], 400);
+        }
+
+        $res = $this->c->whatsappService->testWorkflow($workflowId, $phone, $name, $extra);
+        return Response::json([
+            'success' => !empty($res['ok']),
+            'http_code' => $res['http_code'],
+            'error' => $res['error'],
+            'response_body' => $res['body'],
+            'sent_payload' => $res['payload'] ?? null,
+        ], !empty($res['ok']) ? 200 : 400);
     }
 }

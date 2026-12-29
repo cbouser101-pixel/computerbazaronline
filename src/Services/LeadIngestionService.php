@@ -24,19 +24,22 @@ final class LeadIngestionService
     private DepartmentRepository $departments;
     private JobRepository $jobs;
     private AuditRepository $audit;
+    private ?WhatsAppWorkflowService $whatsapp;
 
     public function __construct(
         Database $db,
         LeadRepository $leads,
         DepartmentRepository $departments,
         JobRepository $jobs,
-        AuditRepository $audit
+        AuditRepository $audit,
+        ?WhatsAppWorkflowService $whatsapp = null
     ) {
         $this->db = $db;
         $this->leads = $leads;
         $this->departments = $departments;
         $this->jobs = $jobs;
         $this->audit = $audit;
+        $this->whatsapp = $whatsapp;
     }
 
     /**
@@ -453,7 +456,19 @@ final class LeadIngestionService
         );
 
         $persistedLead = $this->leads->findById((int) $result['lead_id']);
-        $autoPlan = OrderWorkflow::callPlan($resolvedDeptName, json_decode((string) ($persistedLead['custom_fields_json'] ?? '{}'), true) ?: [], (string) ($persistedLead['department_stage'] ?? ''));
+        $persistedCustom = json_decode((string) ($persistedLead['custom_fields_json'] ?? '{}'), true);
+        if (!is_array($persistedCustom)) {
+            $persistedCustom = [];
+        }
+        $waStats = ['triggered' => 0, 'sent' => 0, 'failed' => 0];
+        if ($this->whatsapp !== null && $persistedLead !== null && !$result['do_not_call']) {
+            try {
+                $waStats = $this->whatsapp->triggerForLead($persistedLead, $persistedCustom);
+            } catch (\Throwable $e) {
+                // Never block lead ingestion if a WhatsApp workflow webhook fails.
+            }
+        }
+        $autoPlan = OrderWorkflow::callPlan($resolvedDeptName, $persistedCustom, (string) ($persistedLead['department_stage'] ?? ''));
         return [
             'ok' => true,
             'lead_id' => $result['lead_id'],
@@ -465,6 +480,8 @@ final class LeadIngestionService
             'do_not_call' => $result['do_not_call'],
             'auto_call_reason' => $autoPlan['reason'],
             'auto_call_due_at' => $autoPlan['run_after'],
+            'whatsapp_triggered' => $waStats['triggered'],
+            'whatsapp_sent' => $waStats['sent'],
         ];
     }
 

@@ -1691,6 +1691,100 @@
             if (resetBtn2) resetBtn2.classList.add('hidden');
             var formTitle2 = document.getElementById('connectorFormTitle');
             if (formTitle2) formTitle2.textContent = 'Add CRM Pull Connector';
+            return;
+        }
+
+        var testWaBtn = e.target.closest('[data-test-wa-workflow]');
+        if (testWaBtn) {
+            var wfId = testWaBtn.getAttribute('data-test-wa-workflow') || '0';
+            var phoneInput = document.getElementById('waTestPhone_' + wfId);
+            var testPhone = phoneInput ? phoneInput.value.trim() : '';
+            var waBox = document.getElementById('waTestPreview');
+            if (!waBox) return;
+            if (!testPhone) {
+                waBox.classList.remove('hidden');
+                waBox.textContent = 'Enter a phone number (e.g. +919876543210) next to Test Send.';
+                if (phoneInput) phoneInput.focus();
+                return;
+            }
+            waBox.classList.remove('hidden');
+            waBox.textContent = 'Sending test WhatsApp webhook...';
+            testWaBtn.disabled = true;
+
+            var waBody = new URLSearchParams();
+            waBody.set('_csrf', csrfToken());
+            waBody.set('workflow_id', wfId);
+            waBody.set('test_phone', testPhone);
+
+            fetch('/integrations/whatsapp/test', {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: {
+                    'Content-Type': 'application/x-www-form-urlencoded;charset=UTF-8',
+                    'Accept': 'application/json',
+                    'X-CSRF-Token': csrfToken()
+                },
+                body: waBody.toString()
+            })
+                .then(function (r) { return r.json(); })
+                .then(function (data) {
+                    waBox.replaceChildren();
+                    var title = document.createElement('strong');
+                    if (data && data.ok) {
+                        title.textContent = 'WhatsApp Webhook Triggered (HTTP ' + (data.http_code || 200) + ')';
+                        waBox.appendChild(title);
+                    } else {
+                        title.textContent = 'Test failed (HTTP ' + ((data && data.http_code) || 0) + '): ' + ((data && data.error) || 'Failed');
+                        waBox.appendChild(title);
+                    }
+                    var pre = document.createElement('pre');
+                    pre.className = 'integration-code mono mt-8';
+                    pre.textContent = JSON.stringify({ response: data.body || '', payload_sent: data.payload || {} }, null, 2);
+                    waBox.appendChild(pre);
+                })
+                .catch(function (err) {
+                    waBox.textContent = 'Test failed: ' + String(err);
+                })
+                .finally(function () {
+                    testWaBtn.disabled = false;
+                });
+            return;
+        }
+
+        var editWaBtn = e.target.closest('[data-edit-wa-workflow]');
+        if (editWaBtn) {
+            try {
+                var w = JSON.parse(editWaBtn.getAttribute('data-edit-wa-workflow') || '{}');
+                document.getElementById('waId').value = String(w.id || 0);
+                document.getElementById('waName').value = w.name || '';
+                document.getElementById('waLeadTypeFilter').value = w.lead_type_filter || '';
+                document.getElementById('waTemplateName').value = w.template_name || '';
+                document.getElementById('waTemplateLang').value = w.template_language || 'en';
+                document.getElementById('waWebhookUrl').value = w.webhook_url || '';
+                document.getElementById('waMethod').value = w.http_method || 'POST';
+                document.getElementById('waAuthType').value = w.auth_type || 'none';
+                document.getElementById('waAuthHeader').value = w.auth_header_name || 'Authorization';
+                document.getElementById('waAuthSecret').value = '';
+                document.getElementById('waIsActive').checked = !!w.is_active;
+                var wt = document.getElementById('waFormTitle');
+                if (wt) wt.textContent = 'Edit WhatsApp Workflow #' + (w.id || '');
+                var rb = document.getElementById('btnResetWaForm');
+                if (rb) rb.classList.remove('hidden');
+                var wfEl = document.getElementById('waWorkflowForm');
+                if (wfEl) wfEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+            } catch (err) {}
+            return;
+        }
+
+        if (e.target.closest('[data-reset-wa-form]')) {
+            var wfForm = document.getElementById('waWorkflowForm');
+            if (wfForm) wfForm.reset();
+            var waIdEl = document.getElementById('waId');
+            if (waIdEl) waIdEl.value = '0';
+            var rb2 = document.getElementById('btnResetWaForm');
+            if (rb2) rb2.classList.add('hidden');
+            var wt2 = document.getElementById('waFormTitle');
+            if (wt2) wt2.textContent = 'Add WhatsApp Template Webhook';
         }
     });
 

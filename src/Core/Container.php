@@ -15,6 +15,7 @@ use LeadOps\Infrastructure\Persistence\JobRepository;
 use LeadOps\Infrastructure\Persistence\LeadRepository;
 use LeadOps\Infrastructure\Persistence\SettingsRepository;
 use LeadOps\Infrastructure\Persistence\UserRepository;
+use LeadOps\Infrastructure\Persistence\WhatsAppWorkflowRepository;
 use LeadOps\Infrastructure\Vozon\VozonClient;
 use LeadOps\Infrastructure\Vozon\VozonClientInterface;
 use LeadOps\Security\AuthService;
@@ -29,6 +30,7 @@ use LeadOps\Services\LeadIngestionService;
 use LeadOps\Services\OrderAutomationService;
 use LeadOps\Services\OpenAiCallAnalysisService;
 use LeadOps\Services\VozonSyncService;
+use LeadOps\Services\WhatsAppWorkflowService;
 
 final class Container
 {
@@ -53,6 +55,7 @@ final class Container
     public InterviewRepository $interviewRepo;
     public CampaignRepository $campaignRepo;
     public JobRepository $jobRepo;
+    public WhatsAppWorkflowRepository $whatsappWorkflowRepo;
 
     public RateLimiter $rateLimiter;
     public AuthService $auth;
@@ -68,6 +71,7 @@ final class Container
     public CsvImportService $csvImportService;
     public AnalyticsService $analyticsService;
     public OpenAiCallAnalysisService $callAnalysisService;
+    public WhatsAppWorkflowService $whatsappService;
 
     public string $cspNonce = '';
 
@@ -102,6 +106,12 @@ final class Container
         $this->interviewRepo = new InterviewRepository($pdo);
         $this->campaignRepo = new CampaignRepository($pdo);
         $this->jobRepo = new JobRepository($pdo);
+        $this->whatsappWorkflowRepo = new WhatsAppWorkflowRepository($pdo, $this->crypto);
+        $this->whatsappService = new WhatsAppWorkflowService(
+            $this->whatsappWorkflowRepo,
+            $logger,
+            (string) $appConfig->get('env', 'production') === 'production'
+        );
         $this->orderAutomationService = new OrderAutomationService($pdo, $this->leadRepo, $this->deptRepo, $this->jobRepo, $this->settingsRepo);
 
         $this->rateLimiter = new RateLimiter($pdo);
@@ -120,7 +130,7 @@ final class Container
         $maxWorkspaceConc = max(1, (int) $appConfig->get('vozon.max_workspace_concurrency', 3));
         $minDispatchIntervalMs = $isTesting ? 0 : max(0, (int) $appConfig->get('vozon.min_dispatch_interval_ms', 2500));
 
-        $this->ingestionService = new LeadIngestionService($db, $this->leadRepo, $this->deptRepo, $this->jobRepo, $this->auditRepo);
+        $this->ingestionService = new LeadIngestionService($db, $this->leadRepo, $this->deptRepo, $this->jobRepo, $this->auditRepo, $this->whatsappService);
         $this->dispatchService = new CallDispatchService(
             $db,
             $this->jobRepo,

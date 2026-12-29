@@ -187,6 +187,10 @@ final class AppKernel
         $r->post('/integrations/connectors/delete', [$integrationCtrl, 'deleteConnector'], $auth('api_keys.manage'));
         $r->post('/integrations/connectors/sync', [$integrationCtrl, 'syncConnectorNow'], $auth('api_keys.manage'));
         $r->post('/integrations/connectors/test', [$integrationCtrl, 'testConnector'], $auth('api_keys.manage'));
+        $r->post('/integrations/whatsapp/save', [$integrationCtrl, 'saveWhatsAppWorkflow'], $auth('api_keys.manage'));
+        $r->post('/integrations/whatsapp/toggle', [$integrationCtrl, 'toggleWhatsAppWorkflow'], $auth('api_keys.manage'));
+        $r->post('/integrations/whatsapp/delete', [$integrationCtrl, 'deleteWhatsAppWorkflow'], $auth('api_keys.manage'));
+        $r->post('/integrations/whatsapp/test', [$integrationCtrl, 'testWhatsAppWorkflow'], $auth('api_keys.manage'));
 
         // Authenticated internal JSON endpoints
         $r->get('/api/v1/vozon/agents', [$apiCtrl, 'vozonAgents'], $auth('campaigns.view'));
@@ -204,6 +208,7 @@ final class AppKernel
         // Worker endpoints (Worker Token or Admin+CSRF)
         $r->post('/api/v1/worker/dispatch', [$apiCtrl, 'dispatchWorker'], [MiddlewareStack::requireWorkerOrAdmin($c)]);
         $r->post('/api/v1/worker/sync', [$apiCtrl, 'syncVozon'], [MiddlewareStack::requireWorkerOrAdmin($c)]);
+        $r->post('/api/v1/whatsapp/test', [$apiCtrl, 'testWhatsAppWebhook'], [MiddlewareStack::requireApiKey($c, 'leads:ingest')]);
         $r->post('/auto_call_worker.php', [$apiCtrl, 'dispatchWorker'], [MiddlewareStack::requireWorkerOrAdmin($c)]);
 
         return $r;

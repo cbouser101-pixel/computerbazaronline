@@ -28,6 +28,8 @@ $activeDeptName = strcasecmp($activeDeptRawName, 'Field Payment') === 0
 $activeSlug = $activeDept ? (string) $activeDept['slug'] : 'hr-calling';
 $deptKeys = $keysByDept[$activeDeptId] ?? [];
 $deptConnectors = $connectorsByDept[$activeDeptId] ?? [];
+$deptWaWorkflows = ($waByDept ?? [])[$activeDeptId] ?? [];
+$whatsappLogs = $whatsappLogs ?? [];
 $endpointUrl = rtrim((string) $baseUrl, '/') . '/api/v1/crm/' . $activeSlug;
 
 $sampleCustomBySlug = [
@@ -515,6 +517,215 @@ foreach ($keysByDept as $list) {
         </form>
     </section>
 </div>
+
+<!-- 3. WHATSAPP FLOW & TEMPLATE WEBHOOK (IMMEDIATE TRIGGER) -->
+<section class="software-card" id="whatsappWorkflowsSection">
+    <div class="card-header-clean mb-12">
+        <div>
+            <h2 class="card-title-clean">3. WhatsApp Flow &amp; Template Webhook — <?= $e($activeDeptName) ?> (Immediate on Lead Arrival)</h2>
+            <p class="text-muted">Connect your Vozon.ai / BAV / WhatsApp Flow trigger URL and pre-approved template name. Whenever a lead arrives in <?= $e($activeDeptName) ?>, LeadOps triggers this webhook immediately.</p>
+        </div>
+        <span class="badge badge-info mono">POST /api/v1/whatsapp/test</span>
+    </div>
+
+    <?php if ($deptWaWorkflows !== []): ?>
+        <div class="integration-connector-list mb-12">
+            <?php foreach ($deptWaWorkflows as $wf):
+                $wId = (int) $wf['id'];
+                $wActive = (int) $wf['is_active'] === 1;
+                $wStatus = (string) ($wf['last_status'] ?? 'idle');
+                $wBadge = $wStatus === 'sent' ? 'badge-success' : ($wStatus === 'failed' ? 'badge-danger' : 'badge-neutral');
+                $editWaJson = (string) json_encode([
+                    'id' => $wId,
+                    'department_id' => (int) $wf['department_id'],
+                    'lead_type_filter' => (string) ($wf['lead_type_filter'] ?? ''),
+                    'name' => (string) $wf['name'],
+                    'webhook_url' => (string) $wf['webhook_url'],
+                    'http_method' => (string) $wf['http_method'],
+                    'auth_type' => (string) $wf['auth_type'],
+                    'auth_header_name' => (string) $wf['auth_header_name'],
+                    'template_name' => (string) $wf['template_name'],
+                    'template_language' => (string) ($wf['template_language'] ?? 'en'),
+                    'is_active' => $wActive,
+                ], JSON_UNESCAPED_SLASHES);
+                ?>
+                <div class="integration-connector-card">
+                    <div class="card-header-clean mb-8">
+                        <div>
+                            <strong><?= $e((string) $wf['name']) ?></strong>
+                            <span class="badge <?= $wActive ? 'badge-success' : 'badge-neutral' ?>"><?= $wActive ? 'Active' : 'Paused' ?></span>
+                            <span class="badge <?= $wBadge ?>">Last: <?= $e(strtoupper($wStatus)) ?></span>
+                            <?php if ((string) ($wf['lead_type_filter'] ?? '') !== ''): ?>
+                                <span class="badge badge-info">Filter: <?= $e((string) $wf['lead_type_filter']) ?></span>
+                            <?php endif; ?>
+                        </div>
+                        <span class="text-muted">Sent: <strong><?= (int) ($wf['sent_count'] ?? 0) ?></strong></span>
+                    </div>
+                    <div class="mono integration-conn-url mb-8">
+                        <span class="badge badge-info"><?= $e((string) $wf['http_method']) ?></span>
+                        <span>Template: <strong><?= $e((string) $wf['template_name']) ?></strong> (<?= $e((string) ($wf['template_language'] ?? 'en')) ?>)</span>
+                        <span>· <?= $e((string) $wf['webhook_url']) ?></span>
+                    </div>
+                    <?php if ((string) ($wf['last_error'] ?? '') !== ''): ?>
+                        <div class="text-danger mb-8">Error: <?= $e((string) $wf['last_error']) ?></div>
+                    <?php endif; ?>
+                    <div class="flex-gap">
+                        <input type="tel" class="form-control wa-test-phone-input" id="waTestPhone_<?= $wId ?>" placeholder="+919876543210" style="max-width:170px;">
+                        <button type="button" class="btn btn-primary btn-sm" data-test-wa-workflow="<?= $wId ?>">Test Send</button>
+                        <button type="button" class="btn btn-secondary btn-sm" data-edit-wa-workflow="<?= $e($editWaJson) ?>">Edit</button>
+                        <form method="POST" action="/integrations/whatsapp/toggle" class="inline-form">
+                            <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                            <input type="hidden" name="workflow_id" value="<?= $wId ?>">
+                            <input type="hidden" name="dept_slug" value="<?= $e($activeSlug) ?>">
+                            <button type="submit" class="btn btn-secondary btn-sm"><?= $wActive ? 'Pause' : 'Resume' ?></button>
+                        </form>
+                        <form method="POST" action="/integrations/whatsapp/delete" class="inline-form" data-confirm="Delete WhatsApp workflow '<?= $e((string) $wf['name']) ?>'?">
+                            <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+                            <input type="hidden" name="workflow_id" value="<?= $wId ?>">
+                            <input type="hidden" name="dept_slug" value="<?= $e($activeSlug) ?>">
+                            <button type="submit" class="btn btn-danger btn-sm">Delete</button>
+                        </form>
+                    </div>
+                </div>
+            <?php endforeach; ?>
+        </div>
+    <?php endif; ?>
+
+    <div id="waTestPreview" class="integration-test-box hidden mb-12" role="status" aria-live="polite"></div>
+
+    <div class="card-header-clean mb-8">
+        <h3 class="card-title-clean" id="waFormTitle">Add WhatsApp Template Webhook for <?= $e($activeDeptName) ?></h3>
+        <button type="button" class="btn btn-secondary btn-sm hidden" id="btnResetWaForm" data-reset-wa-form>New Workflow</button>
+    </div>
+
+    <form method="POST" action="/integrations/whatsapp/save" id="waWorkflowForm" data-validate="true">
+        <input type="hidden" name="_csrf" value="<?= $e($csrf) ?>">
+        <input type="hidden" name="workflow_id" id="waId" value="0">
+        <input type="hidden" name="department_id" id="waDeptId" value="<?= $activeDeptId ?>">
+
+        <div class="grid-2">
+            <div class="field">
+                <label for="waName">Workflow Name *</label>
+                <input id="waName" name="name" type="text" class="form-control" required placeholder="e.g. <?= $activeSlug === 'sales' ? 'GoZone Sales WhatsApp' : 'Field Payment WhatsApp' ?>">
+            </div>
+            <div class="field">
+                <label for="waLeadTypeFilter">Lead Type / Stage Filter (optional)</label>
+                <select id="waLeadTypeFilter" name="lead_type_filter" class="form-control">
+                    <option value="">All leads in <?= $e($activeDeptName) ?></option>
+                    <?php if ($activeSlug === 'sales'): ?>
+                        <option value="Sales Customer">Sales Customer only (GoZone)</option>
+                        <option value="Failed Payment">Failed Payment only</option>
+                    <?php elseif ($activeSlug === 'parcel'): ?>
+                        <option value="On the Way">On the Way only</option>
+                        <option value="Hold">Hold only</option>
+                    <?php elseif ($activeSlug === 'field-payment'): ?>
+                        <option value="Pending Payment">Pending Payment only</option>
+                        <option value="Payment Failed">Payment Failed only</option>
+                    <?php endif; ?>
+                </select>
+            </div>
+        </div>
+
+        <div class="grid-2">
+            <div class="field">
+                <label for="waTemplateName">Pre-Approved WhatsApp Template Name *</label>
+                <input id="waTemplateName" name="template_name" type="text" class="form-control mono" required placeholder="e.g. <?= $activeSlug === 'sales' ? 'gozone_welcome' : 'field_payment_reminder' ?>">
+            </div>
+            <div class="field">
+                <label for="waTemplateLang">Template Language</label>
+                <input id="waTemplateLang" name="template_language" type="text" class="form-control mono" value="en" placeholder="en">
+            </div>
+        </div>
+
+        <div class="field">
+            <label for="waWebhookUrl">WhatsApp Flow / BAV API Webhook URL *</label>
+            <input id="waWebhookUrl" name="webhook_url" type="url" class="form-control mono" required placeholder="https://api.vozon.ai/... or your WhatsApp Flow webhook URL">
+        </div>
+
+        <div class="grid-2">
+            <div class="field">
+                <label for="waMethod">HTTP Method</label>
+                <select id="waMethod" name="http_method" class="form-control">
+                    <option value="POST" selected>POST (JSON payload)</option>
+                    <option value="GET">GET (Query params)</option>
+                </select>
+            </div>
+            <div class="field">
+                <label for="waAuthType">Authentication</label>
+                <select id="waAuthType" name="auth_type" class="form-control">
+                    <option value="none">None</option>
+                    <option value="bearer">Bearer Token</option>
+                    <option value="api_key_header">Custom Header</option>
+                    <option value="basic">Basic Auth</option>
+                </select>
+            </div>
+        </div>
+
+        <div class="grid-2">
+            <div class="field">
+                <label for="waAuthHeader">Auth Header Name</label>
+                <input id="waAuthHeader" name="auth_header_name" type="text" class="form-control mono" value="Authorization">
+            </div>
+            <div class="field">
+                <label for="waAuthSecret">Auth Secret / Token (AES-256-GCM encrypted)</label>
+                <input id="waAuthSecret" name="auth_secret" type="password" class="form-control" autocomplete="off" placeholder="Optional API token">
+            </div>
+        </div>
+
+        <div class="flex-gap mb-12">
+            <label class="integration-checkbox">
+                <input type="checkbox" name="is_active" id="waIsActive" value="1" checked>
+                <span>Trigger immediately when a new lead arrives</span>
+            </label>
+        </div>
+
+        <button type="submit" class="btn btn-primary">Save WhatsApp Workflow</button>
+    </form>
+</section>
+
+<section class="software-card flush">
+    <div class="card-header-padded">
+        <h2 class="card-title-clean">Recent WhatsApp Template Triggers</h2>
+    </div>
+    <div tabindex="0" role="region" aria-label="WhatsApp dispatch logs" class="table-wrapper">
+        <table class="la-table">
+            <thead>
+                <tr>
+                    <th>Time (IST)</th>
+                    <th>Workflow</th>
+                    <th>Department</th>
+                    <th>Phone</th>
+                    <th>Template</th>
+                    <th>Type</th>
+                    <th>HTTP</th>
+                    <th>Status</th>
+                    <th>Details</th>
+                </tr>
+            </thead>
+            <tbody>
+                <?php if ($whatsappLogs === []): ?>
+                    <tr><td colspan="9" class="text-muted">No WhatsApp template triggers recorded yet.</td></tr>
+                <?php else: ?>
+                    <?php foreach ($whatsappLogs as $wl):
+                        $wOk = (string) ($wl['status'] ?? '') === 'sent';
+                        ?>
+                        <tr>
+                            <td><?= $e(Clock::formatUtcToIst((string) $wl['created_at'])) ?></td>
+                            <td><strong><?= $e((string) ($wl['workflow_name'] ?? '')) ?></strong></td>
+                            <td><?= $e((string) ($wl['department_name'] ?? '—')) ?></td>
+                            <td class="mono"><?= $e((string) ($wl['phone_e164'] ?? '')) ?></td>
+                            <td class="mono"><?= $e((string) ($wl['template_name'] ?? '')) ?></td>
+                            <td><span class="badge <?= (int) ($wl['is_test'] ?? 0) === 1 ? 'badge-info' : 'badge-neutral' ?>"><?= (int) ($wl['is_test'] ?? 0) === 1 ? 'TEST' : 'LIVE' ?></span></td>
+                            <td class="mono"><?= (int) ($wl['http_code'] ?? 0) ?></td>
+                            <td><span class="badge <?= $wOk ? 'badge-success' : 'badge-danger' ?>"><?= $e(strtoupper((string) ($wl['status'] ?? ''))) ?></span></td>
+                            <td><?= $e((string) (($wl['error_message'] ?? '') !== '' ? $wl['error_message'] : ($wl['response_body'] ?? ''))) ?></td>
+                        </tr>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            </tbody>
+        </table>
+    </div>
+</section>
 
 <section class="software-card flush">
     <div class="card-header-padded">
